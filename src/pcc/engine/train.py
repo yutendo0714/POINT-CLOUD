@@ -73,7 +73,25 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
     centers_path = out_dir / f"Centers_{K}.npy"
     bcfg = cfg.get("boe", {})
     src = bcfg.get("centers", "compute")
-    if centers_path.exists():
+    init_from = cfg.get("init_from")  # "official:SemanticKITTI" | "official:Ford" | path to a state_dict
+    if init_from:
+        # fine-tuning protocol (M6): start from trained ELiC weights (incl. BoE centres); context modules are
+        # zero-initialised residuals, so the starting function is exactly the pretrained ELiC.
+        from pcc.models.elic import load_official_checkpoint
+
+        if init_from.startswith("official:"):
+            path = REPO_ROOT / "third_party/ELiCv1/model" / init_from.split(":", 1)[1] / f"ELiCv1_K{K}.pt"
+            load_official_checkpoint(model, str(path))
+        else:
+            sd = torch.load(REPO_ROOT / init_from if not Path(init_from).is_absolute() else init_from,
+                            map_location=device)
+            missing, unexpected = model.load_state_dict(sd, strict=False)
+            if unexpected or [k for k in missing if ".ctx_s" not in k]:
+                raise RuntimeError(f"init_from mismatch: missing={missing} unexpected={unexpected}")
+        model.to(device)
+        np.save(centers_path, model.centers.cpu().numpy())
+        print(f"[train] initialised from {init_from}", flush=True)
+    elif centers_path.exists():
         centers = np.load(centers_path)
     elif src == "compute":
         stride = int(bcfg.get("stride", 10))
@@ -83,8 +101,9 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
     else:
         centers = np.load(Path(src) if Path(src).is_absolute() else REPO_ROOT / src)
         np.save(centers_path, centers)
-    model.centers.copy_(torch.from_numpy(centers).to(device))
-    model.copy_params_from_first()
+    if not init_from:
+        model.centers.copy_(torch.from_numpy(centers).to(device))
+        model.copy_params_from_first()
 
     lr = float(tcfg.get("lr", 5e-4))
     opt = torch.optim.Adam(model.parameters(), lr=lr)
