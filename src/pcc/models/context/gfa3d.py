@@ -135,14 +135,15 @@ class GFA3D(nn.Module):
     def _aggregate(self, x, src, dst, indptr, geo):
         N, C, H = x.shape[0], self.C, self.H
         h = self.norm1(x)
-        q = self.q(h).view(N, H, C // H)
+        # normalise per node (N rows) instead of per edge (E rows): cosine logits become plain dot products
+        q = F.normalize(self.q(h).view(N, H, C // H).float(), dim=-1)
         kv = self.kv(h).view(N, 2, H, C // H)
-        qe, ke, ve = q[dst], kv[src, 0], kv[src, 1]
+        k = F.normalize(kv[:, 0].float(), dim=-1)
+        v = kv[:, 1]
         scale = torch.exp(torch.clamp(self.logit_scale, max=math.log(100.0)))
-        logits = F.cosine_similarity(qe.float(), ke.float(), dim=-1) * scale
-        logits = logits + 16 * torch.sigmoid(self.rpb(geo).float())
+        logits = (q[dst] * k[src]).sum(-1) * scale + 16 * torch.sigmoid(self.rpb(geo).float())
         alpha = segment_softmax(logits, dst, indptr)
-        out = segment_csr(alpha[..., None] * ve.float(), indptr, reduce="sum").reshape(N, C)
+        out = segment_csr(alpha[..., None] * v[src].float(), indptr, reduce="sum").reshape(N, C)
         x = x + self.proj(out.to(x.dtype))
         return x + self.ffn(self.norm2(x))
 
