@@ -36,6 +36,8 @@ ELiC（CVPR 2026）級の実時間コーデックより良い RD 性能を出す
 | M6 | 本番の学習、評価（BD-rate、速度）、アブレーション | 未着手 |
 
 ## 関連ドキュメント
+- [proposal_GLIC_sparse_lidar_2026-11-18.txt](proposal_GLIC_sparse_lidar_2026-11-18.txt): 研究方針の原典（ユーザー作成の提案書）。**ベース、A / B、可逆 / 非可逆は固定せず探索する**
+- [04_design_space_coverage.md](04_design_space_coverage.md): 提案書の設計空間のうち、何を試し、何がまだ空白か
 - [01_literature.md](01_literature.md): 関連研究と新規性マップ
 - [02_idea_evaluation.md](02_idea_evaluation.md): 研究案（アイデア）の評価
 - [03_plan.md](03_plan.md): 手法設計の叩き台、実験の段階、go/no-go 基準

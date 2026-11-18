@@ -3,6 +3,7 @@
 疎な LiDAR 点群のジオメトリ圧縮を研究・実験するプロジェクト。
 現在のテーマ: GLIC 型の適応グラフ文脈（どこを見るか・何点見るか）を ELiC 級の実時間コーデックに持ち込み、性能を上げる。
 全体像は [docs/research/00_overview.md](docs/research/00_overview.md)。
+方針の原典は [提案書](docs/research/proposal_GLIC_sparse_lidar_2026-11-18.txt)。ベース、A（特徴変換）/ B（占有予測）、可逆 / 非可逆は**まだ固定せず、可能性を探りながら**進める。試したことと空白は [04_design_space_coverage](docs/research/04_design_space_coverage.md) で管理する。
 
 ## 参照範囲
 - /workspace 以下で参照してよい研究プロジェクトは POINT-CLOUD だけ。他のディレクトリは読まず、/workspace 全体の検索もしない。

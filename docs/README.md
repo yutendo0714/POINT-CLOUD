@@ -14,6 +14,8 @@
 - [01_literature](research/01_literature.md): 関連研究マップと新規性
 - [02_idea_evaluation](research/02_idea_evaluation.md): 研究案の評価
 - [03_plan](research/03_plan.md): GFA-3D の設計の叩き台、実験の段階、go/no-go
+- [04_design_space_coverage](research/04_design_space_coverage.md): 提案書の設計空間のカバー状況（試したこと、まだ空白のこと）
+- [proposal（原典）](research/proposal_GLIC_sparse_lidar_2026-11-18.txt): ユーザー作成の研究提案書
 
 ## 実験
 | ID | 内容 | 状態 | wandb |
