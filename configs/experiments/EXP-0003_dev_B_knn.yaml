@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0003
+description: "B: + GFA-3D with plain kNN graph (Cartesian candidates, distance selection, uniform degree 12)"
+tags: [B, gfa3d, knn]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist, degree: uniform, k_mean: 12}

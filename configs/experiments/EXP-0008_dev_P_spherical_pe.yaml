@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0008
+description: "P: graph-free control - absolute spherical positional encoding at the same insertion points"
+tags: [P, spe, control]
+model:
+  ctx: {name: spe, min_bitdepth: 11, where: [s0, s1]}

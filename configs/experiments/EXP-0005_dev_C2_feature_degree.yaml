@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0005
+description: "C2: C1 + GLIC adaptive degree (feature-difference RMS, mean 12)"
+tags: [C2, gfa3d, scan, cos, adaptive-degree]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: feature, k_mean: 12}

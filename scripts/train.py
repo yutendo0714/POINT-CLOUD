@@ -2,6 +2,9 @@
 
   source env/activate.sh
   scripts/tmux/launch.sh pcc-<exp> outputs/logs/exp/<EXP-ID>.log python scripts/train.py configs/experiments/<EXP>.yaml
+
+Configs may inherit: `base: configs/experiments/_dev_base.yaml` (deep-merged, the child wins).
+Quick overrides: --set train.max_steps=100 exp_id=TEST
 """
 import argparse
 import sys
@@ -9,9 +12,26 @@ from pathlib import Path
 
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
 
 from pcc.engine.train import run_training  # noqa: E402
+
+
+def deep_merge(base: dict, child: dict) -> dict:
+    out = dict(base)
+    for k, v in child.items():
+        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def load_config(path: str) -> dict:
+    cfg = yaml.safe_load(Path(path).read_text())
+    if "base" in cfg:
+        base_path = Path(cfg.pop("base"))
+        base_path = base_path if base_path.is_absolute() else ROOT / base_path
+        cfg = deep_merge(load_config(str(base_path)), cfg)
+    return cfg
 
 
 def main() -> None:
@@ -20,8 +40,8 @@ def main() -> None:
     ap.add_argument("--no-wandb", action="store_true")
     ap.add_argument("--set", nargs="*", default=[], help="overrides, e.g. train.max_steps=100 exp_id=TEST")
     args = ap.parse_args()
-    cfg = yaml.safe_load(Path(args.config).read_text())
-    for kv in args.set:  # dotted-key overrides for quick tests
+    cfg = load_config(args.config)
+    for kv in args.set:
         key, val = kv.split("=", 1)
         node = cfg
         *parents, leaf = key.split(".")

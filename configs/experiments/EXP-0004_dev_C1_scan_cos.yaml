@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0004
+description: "C1: + scan (column-major) candidates and GLIC cosine selection, uniform degree 12"
+tags: [C1, gfa3d, scan, cos]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: uniform, k_mean: 12}

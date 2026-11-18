@@ -131,7 +131,8 @@ class ELiC(nn.Module):
         with torch.no_grad():
             src_state = self.BoE[0].state_dict()
             for i in range(1, len(self.BoE)):
-                self.BoE[i].load_state_dict(src_state)
+                dst_keys = self.BoE[i].state_dict().keys()  # the base core may lack context modules
+                self.BoE[i].load_state_dict({k: v for k, v in src_state.items() if k in dst_keys})
                 if noise_std > 0.0:
                     for p in self.BoE[i].parameters():
                         p.add_(torch.randn_like(p) * noise_std)
