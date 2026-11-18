@@ -34,3 +34,4 @@
 | [ADR-0001](decisions/ADR-0001_base_codec.md) | ベースのコーデックに ELiC を使う |
 | [ADR-0002](decisions/ADR-0002_environment.md) | 実行環境（Python 3.10.20 + torch 2.2.1+cu118 + TorchSparse） |
 | [ADR-0003](decisions/ADR-0003_datasets_protocol.md) | データセットと評価プロトコル |
+| [ADR-0004](decisions/ADR-0004_gfa3d_design.md) | GFA-3D（グラフ文脈モジュール）の設計 |
