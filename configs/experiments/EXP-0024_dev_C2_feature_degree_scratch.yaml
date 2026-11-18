@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0024
+description: "C2 from scratch (dev protocol, 40k): C1 + GLIC adaptive degree (feature-difference RMS, mean 12)"
+tags: [C2, gfa3d, scan, cos, adaptive-degree, scratch]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: feature, k_mean: 12}

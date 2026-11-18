@@ -13,7 +13,7 @@
 - **D**: 適応次数（C2 / C3）は、素朴な距離比例の割当に勝つか。
 - **P**: グラフなしの絶対球面位置エンコーディングで、どこまで取れるか。GFA-3D は P に勝つ必要がある（ANA-0003）。
 
-注（2026-11-18 19:10）: 網羅的に探索するため、未実行だった EXP-0005〜0007 と EXP-0012〜0014 は、A から 10k ステップ追加学習するスクリーニングに切り替えた（[05_exploration](../research/05_exploration.md)）。ゼロからの学習は A / B / C1 / P の 4 本で、スクリーニングの較正にも使う。
+注（2026-11-18 19:10 / 19:20 更新）: 網羅的に探索するため、未実行だった EXP-0005〜0007 と EXP-0012〜0014 は、A から 10k ステップ追加学習するスクリーニングに切り替えた（[05_exploration](../research/05_exploration.md)）。ゼロからの学習は A / B / C1 / P の 4 本で、スクリーニングの較正にも使う。19:20 に、適応次数の 3 方式（C2 / C3 / D）をゼロからも回すことにし（EXP-0024〜0026）、A の seed 違い（EXP-0027）も加えた。結論はゼロからの比較で出す。
 
 ## 共通設定
 | 項目 | 値 |
@@ -37,6 +37,10 @@
 | EXP-0012 | B2（分解）: B + 球面の相対幾何 | select=dist degree=uniform rpb_spherical=true | — | **スクリーニングに切り替え** | — |
 | EXP-0013 | C1g（分解）: C1 の候補 + 距離による選別 | select=dist_all degree=uniform | — | **スクリーニングに切り替え** | — |
 | EXP-0014 | C1 を bit depth ≥ 9 から適用 | select=cos degree=uniform min_bitdepth=9 | — | **スクリーニングに切り替え** | — |
+| EXP-0024 | C2（ゼロから）: GLIC の適応次数 | select=cos degree=feature | — | 予約（q6） | — |
+| EXP-0025 | C3（ゼロから）: 親の符号量による次数 | select=cos degree=parent_bits | — | 予約（q4） | — |
+| EXP-0026 | D（ゼロから）: 距離比例の次数 | select=cos degree=range | — | 予約（q5） | — |
+| EXP-0027 | A（seed 1）: seed によるばらつきの測定 | なし | — | 予約（q6） | — |
 
 ## 実行コマンド
 ```bash

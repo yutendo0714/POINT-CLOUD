@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0025
+description: "C3 from scratch (dev protocol, 40k): C1 + compression-specific adaptive degree (parent code bits, mean 12)"
+tags: [C3, gfa3d, scan, cos, adaptive-degree, scratch]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: parent_bits, k_mean: 12}
