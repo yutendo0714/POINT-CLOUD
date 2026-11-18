@@ -118,13 +118,14 @@ class ELiC(nn.Module):
         self.channels, self.kernel_size, self.K = channels, kernel_size, K
         self.ctx_min_bitdepth = ctx_min_bitdepth
         self.register_buffer("centers", torch.zeros(K, 32))
-        cores = []
-        for i in range(K + 1):
-            # the base core (index K) only codes bit depths <= 6: no context modules unless they are used there
-            use_ctx = ctx_builder is not None and (i < K or ctx_min_bitdepth <= 6)
-            s0, s1 = ctx_builder(channels) if use_ctx else (None, None)
-            cores.append(ELiCCore(channels, kernel_size, s0, s1))
-        self.BoE = nn.ModuleList(cores)
+        # Build all ELiC cores first so that their initialisation consumes the RNG exactly as plain ELiC does
+        # (fair A-vs-B/C comparisons: identical ELiC weights at init), then attach the context modules.
+        self.BoE = nn.ModuleList([ELiCCore(channels, kernel_size) for _ in range(K + 1)])
+        if ctx_builder is not None:
+            for i, core in enumerate(self.BoE):
+                # the base core (index K) only codes bit depths <= 6: no context modules unless used there
+                if i < K or ctx_min_bitdepth <= 6:
+                    core.ctx_s0, core.ctx_s1 = ctx_builder(channels)
 
     # ---------------------------------------------------------------- upstream helpers
     def copy_params_from_first(self, noise_std: float = 0.0) -> None:

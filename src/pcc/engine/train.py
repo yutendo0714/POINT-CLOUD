@@ -109,9 +109,12 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
     run = init_wandb(exp, job_type="train", group=cfg.get("group"), tags=cfg.get("tags"),
                      notes=cfg.get("description"), config=resolved, enabled=use_wandb)
 
+    # dedicated generator: identical data order and augmentation seeds for every variant of a protocol
+    # (the global RNG is advanced differently by different model initialisations)
     loader = DataLoader(lidar.LidarFrameDataset(train_files, posq=posq, augment=bool(dcfg.get("augment", True))),
                         batch_size=1, shuffle=True, num_workers=int(dcfg.get("num_workers", 6)),
-                        collate_fn=lidar.collate_single, persistent_workers=True, prefetch_factor=4)
+                        collate_fn=lidar.collate_single, persistent_workers=True, prefetch_factor=4,
+                        generator=torch.Generator().manual_seed(int(cfg.get("seed", 0))))
     log_every, val_every = int(tcfg.get("log_every", 100)), int(tcfg.get("val_every", 5000))
     ckpt_every = int(tcfg.get("ckpt_every", 5000))
     val_posq = [float(q) for q in cfg.get("val", {}).get("posq", [4, 16, 64])]
