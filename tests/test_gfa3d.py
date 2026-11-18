@@ -1,0 +1,81 @@
+"""GFA-3D sanity: identity at init, trainable under AMP, deterministic graph construction."""
+from pathlib import Path
+
+import pytest
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+UP = ROOT / "third_party" / "ELiCv1"
+SAMPLE = UP / "data" / "SemanticKITTIExample" / "sample_0001.ply"
+CKPT = UP / "model" / "SemanticKITTI" / "ELiCv1_K5.pt"
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+
+CTX = dict(name="gfa3d", min_bitdepth=11, where=["s0", "s1"], k_mean=12, select="cos", degree="feature")
+
+
+def _models():
+    from pcc.models.elic import ELiC, load_official_checkpoint
+    from pcc.models.factory import build_model
+
+    base = ELiC(32, 3, 5).cuda().eval()
+    load_official_checkpoint(base, str(CKPT))
+    ours = build_model(dict(channels=32, kernel_size=3, K=5, ctx=CTX)).cuda().eval()
+    load_official_checkpoint(ours, str(CKPT))
+    return base, ours
+
+
+@pytest.mark.parametrize("posq", [4, 16])
+def test_identity_at_init(posq):
+    from pcc.engine.evaluate import frame_bxyz
+
+    base, ours = _models()
+    bxyz = frame_bxyz(str(SAMPLE), posq, False, "cuda")
+    with torch.no_grad():
+        a = base(bxyz, posq=posq)["bpp"].item()
+        b = ours(bxyz, posq=posq)["bpp"].item()
+    assert abs(a - b) <= 1e-6 * a, (a, b)
+
+
+@pytest.mark.parametrize("select,degree", [("dist", "uniform"), ("cos", "uniform"), ("cos", "feature"),
+                                           ("cos", "parent_bits"), ("cos", "range"), ("dist_all", "sparsity")])
+def test_train_step_amp(select, degree):
+    from pcc.engine.evaluate import frame_bxyz
+    from pcc.models.factory import build_model
+
+    ctx = dict(CTX, select=select, degree=degree)
+    model = build_model(dict(channels=32, kernel_size=3, K=5, ctx=ctx)).cuda().train()
+    opt = torch.optim.Adam(model.parameters(), lr=1e-3)
+    scaler = torch.cuda.amp.GradScaler()
+    bxyz = frame_bxyz(str(SAMPLE), 4, False, "cuda")
+    losses = []
+    for _ in range(3):
+        with torch.autocast("cuda", dtype=torch.float16):
+            loss = model(bxyz, posq=4)["bpp"]
+        opt.zero_grad()
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
+        losses.append(loss.item())
+    assert all(torch.isfinite(torch.tensor(losses)))
+    # untrained BoE centres are all equal -> core 0 codes every level >= 7
+    g = model.BoE[0].ctx_s0
+    assert g.last_stats["edges"] > 0
+    # after the first update the residual projection is no longer zero
+    assert any(p.abs().sum() > 0 for p in g.proj.parameters())
+    assert model.BoE[model.K].ctx_s0 is None  # base core (bit depth <= 6) gets no context module
+
+
+def test_graph_deterministic():
+    from pcc.engine.evaluate import frame_bxyz
+    from pcc.models.context import GFA3D
+    from pcc.models.elic import ELiC, LevelInfo
+
+    bxyz = frame_bxyz(str(SAMPLE), 4, False, "cuda")
+    levels = ELiC.build_hierarchy(bxyz)
+    x_C, _ = levels[-1]
+    lv = lambda: LevelInfo(coords=x_C[:, 1:], bitdepth=2 + len(levels) - 1, total_bitdepth=2 + len(levels), posq=4)
+    g = GFA3D(32, select="cos", degree="feature").cuda()
+    x = torch.randn(x_C.shape[0], 32, device="cuda")
+    s1, d1, p1, _ = g.build_graph(x, lv())
+    s2, d2, p2, _ = g.build_graph(x, lv())
+    assert torch.equal(s1, s2) and torch.equal(d1, d2) and torch.equal(p1, p2)

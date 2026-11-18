@@ -1,0 +1,164 @@
+"""GFA-3D: GLIC-style graph feature aggregation for sparse LiDAR occupancy coding.
+
+Correspondence with GLIC (third_party/GLIC/glic_model/layers/graph_*.py):
+  candidates     local window + global lattice      -> Cartesian kNN (Morton windows) + scan (column-major) windows
+  selection      cosine similarity, per-node top-k_i -> same ("cos"); "dist" = plain kNN baseline (B)
+  degree k_i     Sobel-RMS-proportional             -> pcc.graph.degree policies (uniform/feature/parent_bits/...)
+  aggregation    cosine attention * learnable scale + CPB relative-position bias, then FFN
+                 -> same on an edge list, bias from log-scaled Cartesian + spherical deltas
+
+Graph construction runs under no_grad from decoder-known data (coordinates, sensor origin, features
+that the decoder recomputes); aggregation uses CSR segment reductions (deterministic, no atomics).
+The residual branches are zero-initialised, so an untrained GFA-3D is the identity and training starts
+exactly from the ELiC function.
+"""
+from __future__ import annotations
+
+import math
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
+from torch_scatter import segment_csr
+
+from pcc.graph import degree as deg
+from pcc.graph.neighbors import build_candidates
+
+
+def _slog(x: torch.Tensor) -> torch.Tensor:
+    return torch.sign(x) * torch.log2(1.0 + x.abs())
+
+
+def edge_geometry(coords, src, dst, sph=None) -> torch.Tensor:
+    """(E, 4 or 7) log-scaled relative geometry of edge src -> dst (voxel units of the level)."""
+    d = (coords[src] - coords[dst]).float()
+    feats = [_slog(d), torch.log2(1.0 + d.norm(dim=1, keepdim=True))]
+    if sph is not None:
+        rng, az, el = sph
+        r = rng[dst]
+        daz = torch.remainder(az[src] - az[dst] + math.pi, 2 * math.pi) - math.pi
+        feats += [_slog(rng[src] - r)[:, None], _slog(daz * r)[:, None], _slog((el[src] - el[dst]) * r)[:, None]]
+    return torch.cat(feats, dim=1)
+
+
+def segment_softmax(logits: torch.Tensor, dst: torch.Tensor, indptr: torch.Tensor) -> torch.Tensor:
+    """Softmax over the incoming edges of each node (edges sorted by dst; CSR indptr)."""
+    mx = segment_csr(logits.detach(), indptr, reduce="max")
+    ex = torch.exp(logits - mx[dst])
+    den = segment_csr(ex, indptr, reduce="sum")
+    return ex / den[dst].clamp_min(1e-12)
+
+
+class GFA3D(nn.Module):
+    def __init__(self, channels: int, heads: int = 4, k_mean: float = 12, select: str = "cos",
+                 degree: str = "uniform", diff_scale: float = 1.5, k_min: int = 1,
+                 k_local: int = 16, morton_window: int = 16, morton_shift: int = 1,
+                 scan_window: int = 8, col_deg: float = 0.4, rpb_hidden: int = 32, rpb_spherical: bool = True,
+                 ffn_ratio: float = 2.0, use_checkpoint: bool = True, share_graph: bool = True):
+        super().__init__()
+        assert channels % heads == 0
+        assert select in ("cos", "dist", "dist_all"), select
+        assert degree in deg.POLICIES, degree
+        self.C, self.H = channels, heads
+        self.k_mean, self.select, self.degree = float(k_mean), select, degree
+        self.diff_scale, self.k_min = float(diff_scale), int(k_min)
+        self.cand_kw = dict(k_local=k_local, morton_window=morton_window, morton_shift=morton_shift,
+                            scan_window=scan_window if select != "dist" else 0, col_deg=col_deg)
+        self.rpb_spherical = rpb_spherical
+        self.use_checkpoint = use_checkpoint
+        # GLIC builds the graph once per GFA block and reuses it in every layer; likewise the stage-2 module
+        # of a level reuses the graph built (from stage-1 features) by the stage-1 module.
+        self.share_graph = share_graph
+
+        self.norm1 = nn.LayerNorm(channels)
+        self.norm2 = nn.LayerNorm(channels)
+        self.q = nn.Linear(channels, channels)
+        self.kv = nn.Linear(channels, 2 * channels)
+        self.proj = nn.Linear(channels, channels)
+        self.logit_scale = nn.Parameter(torch.log(10 * torch.ones(heads)))
+        self.rpb = nn.Sequential(nn.Linear(7 if rpb_spherical else 4, rpb_hidden), nn.ReLU(inplace=True),
+                                 nn.Linear(rpb_hidden, heads, bias=False))
+        hid = int(channels * ffn_ratio)
+        self.ffn = nn.Sequential(nn.Linear(channels, hid), nn.GELU(), nn.Linear(hid, channels))
+        for m in (self.proj, self.ffn[-1]):  # identity at initialisation
+            nn.init.zeros_(m.weight)
+            nn.init.zeros_(m.bias)
+        self.last_stats: dict = {}
+
+    # ------------------------------------------------------------------ graph construction
+    @torch.no_grad()
+    def build_graph(self, x: torch.Tensor, level) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, tuple | None]:
+        key = ("cand",) + tuple(sorted(self.cand_kw.items()))
+        if key not in level.cache:
+            level.cache[key] = build_candidates(level.coords, level.origin(), **self.cand_kw)
+        c = level.cache[key]
+        cand, local = c["cand"], c["local"]
+        valid = cand >= 0
+        if self.select == "dist":
+            valid = valid & local
+        n_valid = valid.sum(1)
+        sph = (c["rng"], c["az"], c["el"]) if "rng" in c else None
+
+        cplx = deg.complexity(self.degree, x=x, cand=cand, local=local, coords=level.coords,
+                              parent_bits=level.parent_bits, rng=c.get("rng"))
+        k = deg.allocate(cplx, self.k_mean, n_valid, self.diff_scale, self.k_min)
+
+        N, M = cand.shape
+        if self.select == "cos":  # GLIC: rank candidates by cosine similarity of the block input
+            xn = F.normalize(x.float(), dim=1)
+            score = torch.empty((N, M), device=x.device)
+            step = 1 << 16
+            for s in range(0, N, step):
+                e = min(N, s + step)
+                score[s:e] = (xn[s:e, None, :] * xn[cand[s:e].clamp_min(0)]).sum(-1)
+        else:  # geometric: rank by Euclidean distance (closest first)
+            dvec = level.coords[cand.clamp_min(0)].float() - level.coords[:, None, :].float()
+            score = -dvec.pow(2).sum(-1)
+        score = torch.where(valid, score, torch.full_like(score, -float("inf")))
+        _, order = torch.sort(score, dim=1, descending=True, stable=True)
+        rank = torch.empty_like(order)
+        rank.scatter_(1, order, torch.arange(M, device=x.device).expand(N, M).contiguous())
+        keep = valid & (rank < k[:, None])
+        dst, col = keep.nonzero(as_tuple=True)          # row-major -> sorted by dst
+        src = cand[dst, col]
+        counts = torch.bincount(dst, minlength=N)
+        indptr = torch.zeros(N + 1, dtype=torch.long, device=x.device)
+        indptr[1:] = torch.cumsum(counts, 0)
+        n_scan = (keep & ~local).sum()
+        self.last_stats = dict(bitdepth=level.bitdepth, nodes=N, edges=int(dst.numel()),
+                               mean_degree=float(dst.numel()) / max(N, 1),
+                               scan_edge_frac=float(n_scan) / max(int(dst.numel()), 1))
+        return src, dst, indptr, sph
+
+    # ------------------------------------------------------------------ aggregation
+    def _aggregate(self, x, src, dst, indptr, geo):
+        N, C, H = x.shape[0], self.C, self.H
+        h = self.norm1(x)
+        q = self.q(h).view(N, H, C // H)
+        kv = self.kv(h).view(N, 2, H, C // H)
+        qe, ke, ve = q[dst], kv[src, 0], kv[src, 1]
+        scale = torch.exp(torch.clamp(self.logit_scale, max=math.log(100.0)))
+        logits = F.cosine_similarity(qe.float(), ke.float(), dim=-1) * scale
+        logits = logits + 16 * torch.sigmoid(self.rpb(geo).float())
+        alpha = segment_softmax(logits, dst, indptr)
+        out = segment_csr(alpha[..., None] * ve.float(), indptr, reduce="sum").reshape(N, C)
+        x = x + self.proj(out.to(x.dtype))
+        return x + self.ffn(self.norm2(x))
+
+    def forward(self, x: torch.Tensor, level) -> torch.Tensor:
+        gkey = ("graph", self.select, self.degree, self.k_mean, self.rpb_spherical) + tuple(sorted(self.cand_kw.items()))
+        if self.share_graph and gkey in level.cache:
+            src, dst, indptr, geo = level.cache[gkey]
+        else:
+            src, dst, indptr, sph = self.build_graph(x.detach(), level)
+            geo = edge_geometry(level.coords, src, dst, sph if self.rpb_spherical else None)
+            if self.rpb_spherical and sph is None:  # origin unknown (posq not given): zero spherical deltas
+                geo = torch.cat([geo, geo.new_zeros(geo.shape[0], 3)], dim=1)
+            if self.share_graph:
+                level.cache[gkey] = (src, dst, indptr, geo)
+        if dst.numel() == 0:
+            return x
+        if self.use_checkpoint and self.training and torch.is_grad_enabled():
+            return checkpoint(self._aggregate, x, src, dst, indptr, geo, use_reentrant=False)
+        return self._aggregate(x, src, dst, indptr, geo)
