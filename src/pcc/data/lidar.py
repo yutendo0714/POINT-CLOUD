@@ -31,8 +31,19 @@ def semantickitti_files(root: str | Path, seqs: list[str], stride: int = 1, offs
     return files
 
 
+def nuscenes_files(root: str | Path, kinds: tuple[str, ...] = ("samples", "sweeps"), stride: int = 1) -> list[str]:
+    """Sorted LIDAR_TOP scans of a nuScenes release directory (e.g. /dpl/nuscenes/v1.0-mini)."""
+    files: list[str] = []
+    for k in kinds:
+        files += sorted(glob(str(Path(root) / k / "LIDAR_TOP" / "*.pcd.bin")))[::stride]
+    return files
+
+
 def read_points(path: str) -> np.ndarray:
-    """xyz of one frame: KITTI .bin (float32 x,y,z,i) or ASCII .ply (same parser semantics as upstream)."""
+    """xyz of one frame: KITTI .bin (float32 x,y,z,i), nuScenes .pcd.bin (float32 x,y,z,i,ring) or ASCII .ply
+    (same parser semantics as upstream)."""
+    if path.endswith(".pcd.bin"):
+        return np.fromfile(path, dtype=np.float32).reshape(-1, 5)[:, :3]
     if path.endswith(".bin"):
         return np.fromfile(path, dtype=np.float32).reshape(-1, 4)[:, :3]
     with open(path) as f:
