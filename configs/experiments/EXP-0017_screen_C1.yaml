@@ -1,0 +1,6 @@
+base: configs/experiments/_screen_base.yaml
+exp_id: EXP-0017
+description: "S-C1: scan candidates + cosine selection + spherical geometry, uniform 12, at s0/s1"
+tags: [screen, S-C1, scan, cos]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: uniform, k_mean: 12}

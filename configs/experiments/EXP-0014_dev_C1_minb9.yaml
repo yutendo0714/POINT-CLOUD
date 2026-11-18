@@ -1,6 +1,6 @@
-base: configs/experiments/_dev_base.yaml
+base: configs/experiments/_screen_base.yaml
 exp_id: EXP-0014
-description: "C1 with GFA-3D from bit depth 9 (<= 512 mm voxels) - does covering coarser levels help low rates?"
-tags: [C1, gfa3d, scan, cos, min-bitdepth]
+description: "S-C1-b9: C1 from bit depth 9 (<= 512 mm voxels) - does covering coarser levels help low rates?"
+tags: [screen, S-C1-b9, scan, cos, multi-scale]
 model:
   ctx: {name: gfa3d, min_bitdepth: 9, where: [s0, s1], select: cos, degree: uniform, k_mean: 12}

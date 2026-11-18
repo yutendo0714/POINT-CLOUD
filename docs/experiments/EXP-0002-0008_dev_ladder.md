@@ -13,6 +13,8 @@
 - **D**: 適応次数（C2 / C3）は、素朴な距離比例の割当に勝つか。
 - **P**: グラフなしの絶対球面位置エンコーディングで、どこまで取れるか。GFA-3D は P に勝つ必要がある（ANA-0003）。
 
+注（2026-11-18 19:10）: 網羅的に探索するため、未実行だった EXP-0005〜0007 と EXP-0012〜0014 は、A から 10k ステップ追加学習するスクリーニングに切り替えた（[05_exploration](../research/05_exploration.md)）。ゼロからの学習は A / B / C1 / P の 4 本で、スクリーニングの較正にも使う。
+
 ## 共通設定
 | 項目 | 値 |
 |---|---|
@@ -28,13 +30,13 @@
 | EXP-0002 | A: ELiC | なし | [53xviw9e](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/53xviw9e) | 完了（40k） | 12.043 / 7.145 / 2.927 |
 | EXP-0003 | B: kNN（直交座標のみ。先行研究相当） | gfa3d select=dist degree=uniform rpb_spherical=false | [otctabr5](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/otctabr5) | 実行中 | 20k: 11.885 / 7.209 / 2.975 |
 | EXP-0004 | C1: 走査候補 + cos + 球面の相対幾何 | select=cos degree=uniform | [lqf2iu64](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/lqf2iu64) | 実行中 | 20k: 11.518 / 7.092 / 2.961 |
-| EXP-0005 | C2: + feature 次数 | select=cos degree=feature | — | 未実行 | — |
-| EXP-0006 | C3: + 親の符号量の次数 | select=cos degree=parent_bits | — | 未実行 | — |
-| EXP-0007 | D: 距離比例の次数 | select=cos degree=range | — | 未実行 | — |
+| EXP-0005 | C2: + feature 次数 | select=cos degree=feature | — | **スクリーニングに切り替え**（[EXP-S](EXP-S_screening.md)） | — |
+| EXP-0006 | C3: + 親の符号量の次数 | select=cos degree=parent_bits | — | **スクリーニングに切り替え** | — |
+| EXP-0007 | D: 距離比例の次数 | select=cos degree=range | — | **スクリーニングに切り替え** | — |
 | EXP-0008 | P: 球面 PE（グラフなし） | spe | [o7i8ltwo](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o7i8ltwo) | 実行中 | — |
-| EXP-0012 | B2（分解）: B + 球面の相対幾何 | select=dist degree=uniform rpb_spherical=true | — | 予約（q2 の後） | — |
-| EXP-0013 | C1g（分解）: C1 の候補 + 距離による選別 | select=dist_all degree=uniform | — | 予約（q3 の後） | — |
-| EXP-0014 | C1 を bit depth ≥ 9 から適用 | select=cos degree=uniform min_bitdepth=9 | — | 予約（q1 の後） | — |
+| EXP-0012 | B2（分解）: B + 球面の相対幾何 | select=dist degree=uniform rpb_spherical=true | — | **スクリーニングに切り替え** | — |
+| EXP-0013 | C1g（分解）: C1 の候補 + 距離による選別 | select=dist_all degree=uniform | — | **スクリーニングに切り替え** | — |
+| EXP-0014 | C1 を bit depth ≥ 9 から適用 | select=cos degree=uniform min_bitdepth=9 | — | **スクリーニングに切り替え** | — |
 
 ## 実行コマンド
 ```bash

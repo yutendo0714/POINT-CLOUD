@@ -56,7 +56,7 @@ class GFA3D(nn.Module):
                  k_local: int = 16, morton_window: int = 16, morton_shift: int = 1,
                  scan_window: int = 8, col_deg: float = 0.4, rpb_hidden: int = 32, rpb_spherical: bool = True,
                  rel_pos_value: bool = True, ffn_ratio: float = 2.0, use_checkpoint: bool = True,
-                 share_graph: bool = True):
+                 share_graph: bool = True, use_local: bool = True, global_k: int = 0):
         super().__init__()
         assert channels % heads == 0
         assert select in ("cos", "dist", "dist_all"), select
@@ -64,8 +64,10 @@ class GFA3D(nn.Module):
         self.C, self.H = channels, heads
         self.k_mean, self.select, self.degree = float(k_mean), select, degree
         self.diff_scale, self.k_min = float(diff_scale), int(k_min)
+        # select="dist" is the plain kNN baseline: Cartesian candidates only
         self.cand_kw = dict(k_local=k_local, morton_window=morton_window, morton_shift=morton_shift,
-                            scan_window=scan_window if select != "dist" else 0, col_deg=col_deg)
+                            scan_window=scan_window if select != "dist" else 0, col_deg=col_deg,
+                            use_local=use_local or select == "dist", global_k=global_k if select == "cos" else 0)
         self.rpb_spherical = rpb_spherical
         self.use_checkpoint = use_checkpoint
         # GLIC builds the graph once per GFA block and reuses it in every layer; likewise the stage-2 module
@@ -100,42 +102,69 @@ class GFA3D(nn.Module):
         if key not in level.cache:
             level.cache[key] = build_candidates(level.coords, level.origin(), **self.cand_kw)
         c = level.cache[key]
-        cand, local = c["cand"], c["local"]
+        cand, local, glob = c["cand"], c["local"], c["glob"]
+        N, dev = x.shape[0], x.device
         valid = cand >= 0
         if self.select == "dist":
             valid = valid & local
-        n_valid = valid.sum(1)
+        if glob is not None:  # shared global lattice: valid for every node except the lattice node itself
+            valid_all = torch.cat([valid, glob[None, :] != torch.arange(N, device=dev)[:, None]], dim=1)
+        else:
+            valid_all = valid
+        n_valid = valid_all.sum(1)
         sph = (c["rng"], c["az"], c["el"]) if "rng" in c else None
 
-        cplx = deg.complexity(self.degree, x=x, cand=cand, local=local, coords=level.coords,
+        c_cand, c_local = cand, local
+        if self.degree in ("feature", "sparsity") and not bool(local.any()):
+            # global-only graph (GLIC "GS" layer): the quota still comes from the node's local complexity,
+            # as in GLIC where one Sobel map drives both the local and the global graph
+            lk = ("cand_local16",)
+            if lk not in level.cache:
+                level.cache[lk] = build_candidates(level.coords, None, k_local=16, scan_window=0)
+            c_cand, c_local = level.cache[lk]["cand"], level.cache[lk]["local"]
+        cplx = deg.complexity(self.degree, x=x, cand=c_cand, local=c_local, coords=level.coords,
                               parent_bits=level.parent_bits, rng=c.get("rng"))
         k = deg.allocate(cplx, self.k_mean, n_valid, self.diff_scale, self.k_min)
 
-        N, M = cand.shape
+        M1 = cand.shape[1]
         if self.select == "cos":  # GLIC: rank candidates by cosine similarity of the block input
             xn = F.normalize(x.float(), dim=1)
-            score = torch.empty((N, M), device=x.device)
-            step = 1 << 16
-            for s in range(0, N, step):
-                e = min(N, s + step)
-                score[s:e] = (xn[s:e, None, :] * xn[cand[s:e].clamp_min(0)]).sum(-1)
-        else:  # geometric: rank by Euclidean distance (closest first)
+            parts = []
+            if M1 > 0:
+                s_loc = torch.empty((N, M1), device=dev)
+                step = max(1024, (1 << 24) // max(1, M1 * x.shape[1]))  # ~64 MB per chunk regardless of M1
+                for s in range(0, N, step):
+                    e = min(N, s + step)
+                    s_loc[s:e] = (xn[s:e, None, :] * xn[cand[s:e].clamp_min(0)]).sum(-1)
+                parts.append(s_loc)
+            if glob is not None:
+                parts.append(xn @ xn[glob].T)  # one matmul: the lattice is shared by all nodes
+            score = torch.cat(parts, dim=1) if len(parts) > 1 else parts[0]
+        else:  # geometric: rank by Euclidean distance (closest first); no global lattice here
             dvec = level.coords[cand.clamp_min(0)].float() - level.coords[:, None, :].float()
             score = -dvec.pow(2).sum(-1)
-        score = torch.where(valid, score, torch.full_like(score, -float("inf")))
+        score = torch.where(valid_all, score, torch.full_like(score, -float("inf")))
+        M = score.shape[1]
         _, order = torch.sort(score, dim=1, descending=True, stable=True)
         rank = torch.empty_like(order)
-        rank.scatter_(1, order, torch.arange(M, device=x.device).expand(N, M).contiguous())
-        keep = valid & (rank < k[:, None])
+        rank.scatter_(1, order, torch.arange(M, device=dev).expand(N, M).contiguous())
+        keep = valid_all & (rank < k[:, None])
         dst, col = keep.nonzero(as_tuple=True)          # row-major -> sorted by dst
-        src = cand[dst, col]
+        if glob is None:
+            src = cand[dst, col]
+        else:
+            is_g = col >= M1
+            src = torch.empty_like(col)
+            src[~is_g] = cand[dst[~is_g], col[~is_g]]
+            src[is_g] = glob[col[is_g] - M1]
+            local = torch.cat([local, torch.zeros((N, glob.numel()), dtype=torch.bool, device=dev)], dim=1)
         counts = torch.bincount(dst, minlength=N)
-        indptr = torch.zeros(N + 1, dtype=torch.long, device=x.device)
+        indptr = torch.zeros(N + 1, dtype=torch.long, device=dev)
         indptr[1:] = torch.cumsum(counts, 0)
-        n_scan = (keep & ~local).sum()
+        n_nonlocal = (keep & ~local).sum()
         self.last_stats = dict(bitdepth=level.bitdepth, nodes=N, edges=int(dst.numel()),
                                mean_degree=float(dst.numel()) / max(N, 1),
-                               scan_edge_frac=float(n_scan) / max(int(dst.numel()), 1))
+                               nonlocal_edge_frac=float(n_nonlocal) / max(int(dst.numel()), 1))
         return src, dst, indptr, sph
 
     # ------------------------------------------------------------------ aggregation

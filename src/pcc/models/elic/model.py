@@ -62,7 +62,8 @@ class ELiCCore(nn.Module):
     """One coding network of the Bag-of-Encoders (upstream ``ELiCv1_Core``) with context hooks."""
 
     def __init__(self, channels: int = 32, kernel_size: int = 3,
-                 ctx_s0: nn.Module | None = None, ctx_s1: nn.Module | None = None):
+                 ctx_s0: nn.Module | None = None, ctx_s1: nn.Module | None = None,
+                 ctx_s2: nn.Module | None = None):
         super().__init__()
         self.local_net = LocalFeatureNet(channels)
         self.feat_resnet0 = ResNetV1(channels, kernel_size)
@@ -76,8 +77,12 @@ class ELiCCore(nn.Module):
         self.prior_s1_resnet0 = ResNetV1(channels, kernel_size)
         self.prior_s1_resnet1 = ResNetV1(channels, kernel_size)
         self.blend_weights = nn.Parameter(torch.full((2, channels), 1.0, dtype=torch.float32))
+        # context insertion sites: s0 = before the Q1 prediction, s1 = before the Q2 prediction (direction B:
+        # context / probability modelling), s2 = on the features propagated to the children (direction A-like:
+        # the feature "transform" of an occupancy codec).
         self.ctx_s0 = ctx_s0
         self.ctx_s1 = ctx_s1
+        self.ctx_s2 = ctx_s2
 
     # The three stages are exposed separately so that the real codec (pcc.coding.codec) can interleave
     # them with arithmetic coding exactly like upstream compress.py / decompress.py.
@@ -104,17 +109,19 @@ class ELiCCore(nn.Module):
             x.feats = self.ctx_s1(x.feats, level)
         return x, self.pred_net1(x.feats)
 
-    def stage3(self, x, x_O_s1):
+    def stage3(self, x, x_O_s1, level: LevelInfo | None = None):
         """Condition on the decoded Q2 -> features to propagate to the next bit depth."""
         x.feats = x.feats + self.prior_net1(x_O_s1)
         x = self.prior_s1_resnet0(x)
         x = self.prior_s1_resnet1(x)
+        if self.ctx_s2 is not None and level is not None:
+            return self.ctx_s2(x.feats, level)
         return x.feats
 
     def forward(self, x_C, x_O_s0, x_O_s1, feats_prop=None, level: LevelInfo | None = None):
         x, logits_s0 = self.stage1(x_C, feats_prop, level)
         x, logits_s1 = self.stage2(x, x_O_s0, level)
-        feats = self.stage3(x, x_O_s1)
+        feats = self.stage3(x, x_O_s1, level)
         return node_bits(logits_s0, x_O_s0), node_bits(logits_s1, x_O_s1), feats
 
 
@@ -137,7 +144,7 @@ class ELiC(nn.Module):
             for i, core in enumerate(self.BoE):
                 # the base core (index K) only codes bit depths <= 6: no context modules unless used there
                 if i < K or ctx_min_bitdepth <= 6:
-                    core.ctx_s0, core.ctx_s1 = ctx_builder(channels)
+                    core.ctx_s0, core.ctx_s1, core.ctx_s2 = ctx_builder(channels)
 
     # ---------------------------------------------------------------- upstream helpers
     def copy_params_from_first(self, noise_std: float = 0.0) -> None:

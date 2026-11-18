@@ -1,0 +1,11 @@
+base: configs/experiments/_screen_base.yaml
+exp_id: EXP-0022
+description: "S-C1+s2 (A + B): C1 at s0/s1 and also on the propagated features (s2); one graph per level shared by all sites"
+tags: [screen, S-C1s2, direction-A, direction-B, scan, cos]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: {name: gfa3d, select: cos, degree: uniform, k_mean: 12}
+      s1: {name: gfa3d, select: cos, degree: uniform, k_mean: 12}
+      s2: {name: gfa3d, select: cos, degree: uniform, k_mean: 12}

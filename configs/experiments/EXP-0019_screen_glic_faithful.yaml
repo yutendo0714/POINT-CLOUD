@@ -1,0 +1,10 @@
+base: configs/experiments/_screen_base.yaml
+exp_id: EXP-0019
+description: "S-GLIC: GLIC-faithful port - s0 = local (GN) graph over a dense Morton window, s1 = global (GS) graph over a 256-node lattice; cosine selection, Sobel-like feature degree (mean 16), Cartesian CPB only, no positional messages"
+tags: [screen, S-GLIC, glic-faithful, global-graph]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: {name: gfa3d, select: cos, degree: feature, k_mean: 16, k_local: 64, morton_window: 16, scan_window: 0, rpb_spherical: false, rel_pos_value: false}
+      s1: {name: gfa3d, select: cos, degree: feature, k_mean: 16, use_local: false, scan_window: 0, global_k: 256, rpb_spherical: false, rel_pos_value: false}

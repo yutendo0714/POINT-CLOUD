@@ -21,10 +21,14 @@ def complexity(policy: str, *, x: torch.Tensor, cand: torch.Tensor, local: torch
     N = cand.shape[0]
     if policy == "uniform":
         return torch.ones(N, device=cand.device)
+    if policy in ("feature", "sparsity"):  # both are properties of the node's *local* neighbourhood
+        cols = local.any(dim=0)
+        cand, local = cand[:, cols], local[:, cols]
     if policy == "feature":
         m = local & (cand >= 0)
         msd = torch.empty(N, device=cand.device)
-        step = 1 << 14  # chunked: the (rows, M, C) difference tensor is the memory peak of graph building
+        # chunked: the (rows, M, C) difference tensor is the memory peak of graph building (~64 MB per chunk)
+        step = max(1024, (1 << 24) // max(1, cand.shape[1] * x.shape[1]))
         for s in range(0, N, step):
             e = min(N, s + step)
             diff = x[cand[s:e].clamp_min(0)].float() - x[s:e, None, :].float()

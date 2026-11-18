@@ -1,0 +1,10 @@
+base: configs/experiments/_screen_base.yaml
+exp_id: EXP-0023
+description: "S-C1+P: spherical positional encoding followed by C1 at s0, C1 at s1 - are absolute angles and neighbours complementary?"
+tags: [screen, S-C1P, scan, cos, spe]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: spe}, {name: gfa3d, select: cos, degree: uniform, k_mean: 12}]
+      s1: {name: gfa3d, select: cos, degree: uniform, k_mean: 12}

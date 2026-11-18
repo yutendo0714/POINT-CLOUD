@@ -85,31 +85,47 @@ def nearest_by_distance(coords: torch.Tensor, cand: torch.Tensor, k: int) -> tup
     return idx, d2s
 
 
+def global_lattice(N: int, k: int, device) -> torch.Tensor:
+    """GLIC's global (strided) sampling for sparse voxels: k nodes evenly spaced along the Morton order,
+    i.e. spread over the whole scene. The same set serves every node, so it is returned once, shape (k,)."""
+    return torch.unique(torch.linspace(0, N - 1, steps=min(k, N), device=device).round().long())
+
+
 @torch.no_grad()
 def build_candidates(coords: torch.Tensor, origin: torch.Tensor | None, *, k_local: int = 16,
                      morton_window: int = 16, morton_shift: int = 1, scan_window: int = 8,
-                     col_deg: float = 0.4) -> dict:
+                     col_deg: float = 0.4, use_local: bool = True, global_k: int = 0) -> dict:
     """Candidate set of one level.
 
     Returns dict with
-      cand  : (N, M) int64 candidate node indices (-1 = padding), M = k_local (+ 2*scan_window)
+      cand  : (N, M) int64 per-node candidates (-1 = padding)
+              = [k_local Cartesian neighbours] + [2*scan_window scan neighbours]
       local : (N, M) bool, True for Cartesian-local candidates
+      glob  : (G,) int64 global lattice shared by all nodes, or None (scored with one matmul downstream)
       rng, az, el : (N,) spherical coordinates (if origin is given)
     """
-    N = coords.shape[0]
-    wins = [_window_from_order(torch.arange(N, device=coords.device), morton_window)]  # input is Morton-sorted
-    if morton_shift:
-        wins.append(_window_from_order(morton_order(coords, shift=morton_shift), morton_window))
-    cand_local = dedup_rows(torch.cat(wins, dim=1))
-    local_idx, _ = nearest_by_distance(coords, cand_local, k_local)
-    out = dict(cand=local_idx, local=local_idx >= 0)
+    N, dev = coords.shape[0], coords.device
+    parts, local_n = [], 0
+    if use_local:
+        wins = [_window_from_order(torch.arange(N, device=dev), morton_window)]  # input is Morton-sorted
+        if morton_shift:
+            wins.append(_window_from_order(morton_order(coords, shift=morton_shift), morton_window))
+        local_idx, _ = nearest_by_distance(coords, dedup_rows(torch.cat(wins, dim=1)), k_local)
+        parts.append(local_idx)
+        local_n = local_idx.shape[1]
+    out = dict(glob=global_lattice(N, global_k, dev) if global_k > 0 else None)
     if origin is not None:
         rng, az, el = spherical(coords, origin)
         out.update(rng=rng, az=az, el=el)
         if scan_window > 0:
-            scan = _window_from_order(column_major_order(az, el, col_deg), scan_window)
-            both = dedup_rows(torch.cat([local_idx, scan], dim=1))
-            is_local = torch.zeros_like(both, dtype=torch.bool)
-            is_local[:, :local_idx.shape[1]] = both[:, :local_idx.shape[1]] >= 0
-            out.update(cand=both, local=is_local)
+            parts.append(_window_from_order(column_major_order(az, el, col_deg), scan_window))
+    if parts:
+        cand = dedup_rows(torch.cat(parts, dim=1)) if len(parts) > 1 else parts[0]
+    elif out["glob"] is not None:
+        cand = torch.full((N, 0), -1, dtype=torch.long, device=dev)
+    else:
+        raise ValueError("empty candidate set (use_local=False, no scan window, global_k=0)")
+    is_local = torch.zeros_like(cand, dtype=torch.bool)
+    is_local[:, :local_n] = cand[:, :local_n] >= 0
+    out.update(cand=cand, local=is_local)
     return out

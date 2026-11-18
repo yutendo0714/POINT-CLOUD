@@ -1,6 +1,6 @@
-base: configs/experiments/_dev_base.yaml
+base: configs/experiments/_screen_base.yaml
 exp_id: EXP-0007
-description: "D: C1 + naive range-proportional degree (mean 12) - adaptive degree must beat this"
-tags: [D, gfa3d, scan, cos, range-degree]
+description: "S-D (screening; was planned from scratch): C1 + naive range-proportional degree (mean 12)"
+tags: [screen, S-D, scan, cos, range-degree]
 model:
   ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: range, k_mean: 12}

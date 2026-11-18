@@ -1,0 +1,13 @@
+# Screening protocol (docs/research/05_exploration.md): start from A = ELiC trained 40k steps under the dev
+# protocol (EXP-0002), add the candidate module (zero-initialised -> identical starting function for every
+# variant) and fine-tune ELiC + module jointly for 10k steps. Compare against S-A (same fine-tune, no module).
+base: configs/experiments/_dev_base.yaml
+group: M5-screen-ft
+init_from: outputs/runs/EXP-0002/model_final.pt
+train:
+  max_steps: 10000
+  lr: 1.0e-4
+  lr_decay: 0.1
+  lr_decay_steps: [8000]
+  val_every: 5000
+  ckpt_every: 2500

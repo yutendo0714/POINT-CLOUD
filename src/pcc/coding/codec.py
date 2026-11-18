@@ -72,7 +72,7 @@ def encode(model: ELiC, bxyz: torch.Tensor, posq: int) -> bytes:
         enc.encode_chunk(cdf16(lg1), s1.to(torch.int16).cpu())
         enc_idx.append(k)
         if i < len(levels) - 1:
-            feats_prop = mt.upscale_feature(x_O, core.stage3(x, s1))
+            feats_prop = mt.upscale_feature(x_O, core.stage3(x, s1, level))
             nb = node_bits(lg0, s0) + node_bits(lg1, s1)
             parent_bits = mt.upscale_feature(x_O, nb[:, None]).squeeze(1)
     payload = enc.finish()
@@ -109,7 +109,7 @@ def decode(model: ELiC, data: bytes, device: str = "cuda") -> tuple[torch.Tensor
         s1 = dec.decode_chunk(cdf16(lg1)).to(device).long()
         x_O = (s1 * 16 + s0).int()
         if i < n_lv - 1:
-            feats = core.stage3(x, s1)
+            feats = core.stage3(x, s1, level)
             nb = node_bits(lg0, s0) + node_bits(lg1, s1)
             parent_bits = mt.upscale_feature(x_O, nb[:, None]).squeeze(1)
             x_C, feats_prop = mt.upscale_coordinate_feature(x_C, x_O, feats)

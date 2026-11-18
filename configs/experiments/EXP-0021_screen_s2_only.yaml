@@ -1,0 +1,9 @@
+base: configs/experiments/_screen_base.yaml
+exp_id: EXP-0021
+description: "S-s2 (direction A-like): C1-type GFA-3D only on the features propagated to the children (feature transform), not before the predictions"
+tags: [screen, S-s2, direction-A, scan, cos]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s2: {name: gfa3d, select: cos, degree: uniform, k_mean: 12}
