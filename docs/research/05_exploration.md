@@ -40,6 +40,14 @@
 | 計算予算の制御（レベルごとの k̄） | 設定のみ |
 | 速度（融合カーネル） | Triton。効果が確定してから |
 
+## 方向 A（本格的な非可逆）のベース候補（2026-11-18 調査）
+| 候補 | 内容 | 依存 | 所感 |
+|---|---|---|---|
+| SparsePCGC（NJUVISION、TPAMI 2022、MIT） | マルチスケールの sparse tensor。可逆・非可逆の両方。LiDAR（KITTI、Ford）の結果あり。学習済みモデルとテストデータを公開 | PyTorch 1.10 + MinkowskiEngine 0.5（Docker イメージあり） | 方向 A の第一候補。別の venv（torch 1.x + ME）が必要 |
+| Unicorn v1 / v2（NJUVISION、TPAMI 2024。2025-12 にコード公開） | SparsePCGC の後継。lossy_geometry、lossless_geometry、dynamic_geometry_lidar の各パイプライン | PyTorch + MinkowskiEngine（Docker） | 最新で強い。規模が大きいので、まず SparsePCGC で手順を確立する |
+| 自作の軽量オートエンコーダ（PCGCv2 型を TorchSparse で） | 変換（ダウン / アップサンプル）+ 潜在のエントロピーモデル + 占有の分類 | 今の環境のまま | 環境の手間はないが、RD の作り込みが要る |
+| DAFM-JP-PCC（2026-09） | JPEG Pleno PCC の変換を、密度記述子でチャネルごとに変調（LiDAR、KITTI / Ford） | JP-PCC VM（JPEG から別途入手） | **方向 A × 密度適応（案2）の先行研究。** 比較・差別化の対象 |
+
 ## 判定ルール（スクリーニング）
 - S-A 比で、16 bit と 14 bit の検証 bpp がどれだけ下がるかで並べる。
 - 差が小さい（< 0.5%）ものは、追加の試行（seed）で確かめるまで結論にしない。

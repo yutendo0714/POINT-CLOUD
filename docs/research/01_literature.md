@@ -70,6 +70,13 @@ BD-rate はマイナスほど良い。
 | S2C context (TIP 2026) | 文脈モデル |
 | PACE / SPEM の GPE | kNN EdgeConv による位置符号化 |
 
+### 方向 A（非可逆の変換）系（2026-11-18 追記）
+| 手法 | 内容 |
+|---|---|
+| SparsePCGC（TPAMI 2022; github NJUVISION/SparsePCGC） | マルチスケールの sparse tensor、SOPA（占有確率の近似）、SLNE（局所近傍の埋め込み）。可逆・非可逆、密な点群と LiDAR |
+| Unicorn（TPAMI 2024; github NJUVISION/Unicorn） | SparsePCGC の後継。マルチスケールの条件付き符号化。静的・動的、可逆・非可逆 |
+| DAFM-JP-PCC（2026-09; github nnunobm/DAFM-JP-PCC） | JPEG Pleno PCC の解析・合成変換を、正規化したブロック占有記述子で変調する。**密度適応を変換側に入れる先行研究**（案2 × 方向 A） |
+
 ## 4. 画像側の元ネタ
 
 ### GLIC（CVPR 2026, SJTU ほか; arXiv 2603.25316; github UnoC-727/GLIC、MIT）
