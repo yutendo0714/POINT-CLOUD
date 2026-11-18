@@ -1,0 +1,9 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0021
+description: "(from scratch) C1-type GFA-3D only on the features propagated to the children (feature transform), not before the predictions"
+tags: [scratch, S-s2, direction-A, scan, cos]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s2: {name: gfa3d, select: cos, degree: uniform, k_mean: 12}

@@ -19,6 +19,8 @@ ELiC の論文の評価条件は次のとおり。
   - 00–10 で学習し、11–21 でテストする。ELiC と同じ条件。
   - ELiC 公式の重みも同じスクリプトで評価し、論文値と照合する。
 - **Ford**: MPEG のコンテンツリポジトリからの入手が必要。Hugging Face にミラーはない（2026-11-18 に確認）。
+  - 配布元は `mpegfs.int-evry.fr/ws-mpegcontent/.../Dynamic_Acquisition/Ford`。HTTP Basic 認証（"Restricted area for MPEG members"）がかかっている。
+  - MPEG の文書システム（dms.mpeg.expert）とは別のサーバで、MPEG 参加者向けのコンテンツ用 ID とパスワードが要る。Unicorn の README にも「MPEG password is required」とある。
   - 当面は ELiC 同梱の 2 フレームだけで動作を確認する。
 - **nuScenes など**: 登録が必要。汎化（ビーム数やセンサの違い）を確認する段階で検討する。
 

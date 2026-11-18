@@ -1,4 +1,0 @@
-base: configs/experiments/_screen_base.yaml
-exp_id: EXP-0015
-description: "S-A (screening control): A fine-tuned 10k steps, no context module"
-tags: [screen, S-A, control]

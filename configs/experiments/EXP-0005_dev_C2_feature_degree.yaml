@@ -1,6 +1,6 @@
-base: configs/experiments/_screen_base.yaml
+base: configs/experiments/_dev_base.yaml
 exp_id: EXP-0005
-description: "S-C2 (screening; was planned from scratch): C1 + GLIC adaptive degree (feature-difference RMS, mean 12)"
-tags: [screen, S-C2, scan, cos, adaptive-degree]
+description: "C2 (from scratch): C1 + GLIC adaptive degree (feature-difference RMS, mean 12)"
+tags: [scratch, S-C2, scan, cos, adaptive-degree]
 model:
   ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: feature, k_mean: 12}

@@ -1,0 +1,9 @@
+# Long-schedule check of the 40k dev protocol: same data/splits, 2.5x steps, LR decays at the same
+# relative positions (0.75 / 0.925 of training). Used to verify that rankings found at 40k hold longer.
+base: configs/experiments/_dev_base.yaml
+group: M4-dev-long
+train:
+  max_steps: 100000
+  lr_decay_steps: [75000, 92500]
+  val_every: 20000
+  ckpt_every: 5000

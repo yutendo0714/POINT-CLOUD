@@ -1,6 +1,0 @@
-base: configs/experiments/_screen_base.yaml
-exp_id: EXP-0018
-description: "S-P: graph-free control - absolute spherical positional encoding at s0/s1"
-tags: [screen, S-P, spe, control]
-model:
-  ctx: {name: spe, min_bitdepth: 11, where: [s0, s1]}

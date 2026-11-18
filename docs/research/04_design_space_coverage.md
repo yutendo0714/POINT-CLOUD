@@ -41,7 +41,7 @@
 | 実符号化・復号可能性 | 確認済み（EXP-0011） |
 
 ## 優先順位（2026-11-18 時点の案）
-探索の運用（スクリーニング → 確認）は [05_exploration](05_exploration.md)、結果は [EXP-S](../experiments/EXP-S_screening.md)。
+探索の運用は [05_exploration](05_exploration.md)（判断はすべてゼロからの適切な学習で。[ADR-0005](../decisions/ADR-0005_proper_training_for_decisions.md)）。実験の一覧は [EXP-0002〜](../experiments/EXP-0002-0008_dev_ladder.md)。
 
 1. 現在の比較実験（EXP-0002〜0008、0012〜0014）を完走させ、方向 B の当たりを確定する。
 2. GLIC に忠実な版を ELiC 上に作る（Global Graph の価値と、そのまま移植した場合の基準点）。

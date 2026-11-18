@@ -1,6 +1,0 @@
-base: configs/experiments/_dev_base.yaml
-exp_id: EXP-0026
-description: "D from scratch (dev protocol, 40k): C1 + naive range-proportional degree (mean 12)"
-tags: [D, gfa3d, scan, cos, range-degree, scratch]
-model:
-  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: range, k_mean: 12}

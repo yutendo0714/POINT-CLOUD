@@ -25,6 +25,7 @@
 - 状態は `scripts/tmux/status.sh` で確認する。
 
 ## 実験管理とドキュメント
+- **判断に使う実験は簡易版にしない。** 時間がかかってよいので、ゼロからの適切な学習（全変種で同じ初期値・データ順・予算、主要な比較は複数 seed）で行う。短い学習で判断するなら、長い学習で順位が保たれることを先に確かめる（[ADR-0005](docs/decisions/ADR-0005_proper_training_for_decisions.md)）。
 - 学習と評価は wandb の project `POINT-CLOUD` に記録し、run 名には実験 ID を使う。
 - 実験は docs/experiments/EXP-XXXX_<slug>.md に記録する（テンプレートは docs/templates/）。目的、設定、コマンド、wandb run、結果、考察を書く。
 - 分析は docs/analysis/ANA-XXXX_<slug>.md、設計判断は docs/decisions/ADR-XXXX_<slug>.md、日々の作業は docs/worklog/YYYY-MM-DD.md に書く。

@@ -1,6 +1,0 @@
-base: configs/experiments/_screen_base.yaml
-exp_id: EXP-0020
-description: "S-C1+G: C1 candidates + 64-node global lattice (GLIC global graph, chosen by cosine selection), uniform 12"
-tags: [screen, S-C1G, scan, cos, global-graph]
-model:
-  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: uniform, k_mean: 12, global_k: 64}

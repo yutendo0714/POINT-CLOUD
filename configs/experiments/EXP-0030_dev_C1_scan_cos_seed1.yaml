@@ -1,0 +1,7 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0030
+seed: 1
+description: "C1 from scratch with seed 1 (replicate of EXP-0004)"
+tags: [C1, gfa3d, scan, cos, seed-replicate, scratch]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: uniform, k_mean: 12}

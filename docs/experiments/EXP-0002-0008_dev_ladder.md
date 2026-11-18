@@ -13,7 +13,7 @@
 - **D**: 適応次数（C2 / C3）は、素朴な距離比例の割当に勝つか。
 - **P**: グラフなしの絶対球面位置エンコーディングで、どこまで取れるか。GFA-3D は P に勝つ必要がある（ANA-0003）。
 
-注（2026-11-18 19:10 / 19:20 更新）: 網羅的に探索するため、未実行だった EXP-0005〜0007 と EXP-0012〜0014 は、A から 10k ステップ追加学習するスクリーニングに切り替えた（[05_exploration](../research/05_exploration.md)）。ゼロからの学習は A / B / C1 / P の 4 本で、スクリーニングの較正にも使う。19:20 に、適応次数の 3 方式（C2 / C3 / D）をゼロからも回すことにし（EXP-0024〜0026）、A の seed 違い（EXP-0027）も加えた。結論はゼロからの比較で出す。
+注（2026-11-18 19:10 → 19:30 で撤回）: 一度、未実行だった EXP-0005〜0007 と EXP-0012〜0014 をスクリーニング（A から 10k ステップの追加学習）に切り替えたが、ユーザーの方針（判断に使う実験は時間をかけてでも適切に）で撤回し、**すべてゼロからの学習に戻した**（[ADR-0005](../decisions/ADR-0005_proper_training_for_decisions.md)）。
 
 ## 共通設定
 | 項目 | 値 |
@@ -24,23 +24,31 @@
 | 学習 | 40k ステップ、Adam 5e-4、30k / 37k で ×0.1、AMP、バッチ 1、seed 0 |
 | GFA-3D | bit depth ≥ 11 で s0 と s1 に挿入、k̄=12、ヘッド 4、グラフは s0 と s1 で共有、メッセージに相対位置を加算。B だけは辺の幾何を直交座標のみにする |
 
-## 実験一覧
-| ID | 変種 | ctx 設定 | wandb | 状態 | 検証 bpp（posQ 4 / 16 / 64） |
-|---|---|---|---|---|---|
-| EXP-0002 | A: ELiC | なし | [53xviw9e](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/53xviw9e) | 完了（40k） | 12.043 / 7.145 / 2.927 |
-| EXP-0003 | B: kNN（直交座標のみ。先行研究相当） | gfa3d select=dist degree=uniform rpb_spherical=false | [otctabr5](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/otctabr5) | 実行中 | 20k: 11.885 / 7.209 / 2.975 |
-| EXP-0004 | C1: 走査候補 + cos + 球面の相対幾何 | select=cos degree=uniform | [lqf2iu64](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/lqf2iu64) | 実行中 | 20k: 11.518 / 7.092 / 2.961 |
-| EXP-0005 | C2: + feature 次数 | select=cos degree=feature | — | **スクリーニングに切り替え**（[EXP-S](EXP-S_screening.md)） | — |
-| EXP-0006 | C3: + 親の符号量の次数 | select=cos degree=parent_bits | — | **スクリーニングに切り替え** | — |
-| EXP-0007 | D: 距離比例の次数 | select=cos degree=range | — | **スクリーニングに切り替え** | — |
-| EXP-0008 | P: 球面 PE（グラフなし） | spe | [o7i8ltwo](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o7i8ltwo) | 実行中 | — |
-| EXP-0012 | B2（分解）: B + 球面の相対幾何 | select=dist degree=uniform rpb_spherical=true | — | **スクリーニングに切り替え** | — |
-| EXP-0013 | C1g（分解）: C1 の候補 + 距離による選別 | select=dist_all degree=uniform | — | **スクリーニングに切り替え** | — |
-| EXP-0014 | C1 を bit depth ≥ 9 から適用 | select=cos degree=uniform min_bitdepth=9 | — | **スクリーニングに切り替え** | — |
-| EXP-0024 | C2（ゼロから）: GLIC の適応次数 | select=cos degree=feature | — | 予約（q6） | — |
-| EXP-0025 | C3（ゼロから）: 親の符号量による次数 | select=cos degree=parent_bits | — | 予約（q4） | — |
-| EXP-0026 | D（ゼロから）: 距離比例の次数 | select=cos degree=range | — | 予約（q5） | — |
-| EXP-0027 | A（seed 1）: seed によるばらつきの測定 | なし | — | 予約（q6） | — |
+## 実験一覧（すべてゼロからの学習。2026-11-18 19:30 時点）
+| ID | 変種 | 仮説 | ctx 設定 | seed | wandb | 状態 | 検証 bpp（posQ 4 / 16 / 64） |
+|---|---|---|---|---|---|---|---|
+| EXP-0002 | A: ELiC | 基準 | なし | 0 | [53xviw9e](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/53xviw9e) | 完了 | 12.043 / 7.145 / 2.927 |
+| EXP-0027 | A | 基準（ばらつき） | なし | 1 | — | 予約（q4） | — |
+| EXP-0028 | A | 基準（ばらつき） | なし | 2 | — | 予約（q6） | — |
+| EXP-0003 | B: 直交座標の kNN（先行研究相当） | H1 | select=dist degree=uniform rpb_spherical=false | 0 | [otctabr5](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/otctabr5) | 実行中 | 20k: 11.885 / 7.209 / 2.975 |
+| EXP-0029 | B | H1 | 同上 | 1 | — | 予約（q6） | — |
+| EXP-0004 | C1: 走査候補 + cos + 球面の相対幾何 | H2 | select=cos degree=uniform | 0 | [lqf2iu64](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/lqf2iu64) | 実行中 | 20k: 11.518 / 7.092 / 2.961 |
+| EXP-0030 | C1 | H2 | 同上 | 1 | — | 予約（q5） | — |
+| EXP-0012 | B2: B + 球面の相対幾何 | H2 の分解 | select=dist rpb_spherical=true | 0 | — | 予約（q4） | — |
+| EXP-0013 | C1g: C1 の候補 + 距離による選別 | H2 の分解 | select=dist_all | 0 | — | 予約（q5） | — |
+| EXP-0005 | C2: GLIC の適応次数（特徴の RMS） | H3 | select=cos degree=feature | 0 | — | 予約（q1） | — |
+| EXP-0006 | C3: 親の符号量による次数 | H3 | select=cos degree=parent_bits | 0 | — | 予約（q2） | — |
+| EXP-0007 | D: 距離比例の次数（素朴） | H3 | select=cos degree=range | 0 | — | 予約（q3） | — |
+| EXP-0020 | C1+G: C1 + 大域格子 64 | H4 | select=cos global_k=64 | 0 | — | 予約（q5） | — |
+| EXP-0019 | GLIC に忠実な版（s0: 局所 GN、s1: 大域 GS） | H4 / GLIC の移植 | sites（feature 次数、平均 16、直交座標の CPB のみ） | 0 | — | 予約（q4） | — |
+| EXP-0021 | s2 のみ（子へ伝える特徴。A 寄り） | H5 | sites: s2 = C1 | 0 | — | 予約（q4） | — |
+| EXP-0022 | C1 + s2（A と B） | H5 | sites: s0, s1, s2 = C1 | 0 | — | 予約（q5） | — |
+| EXP-0014 | C1-b9: bit depth 9 から適用 | H6 | min_bitdepth=9 | 0 | — | 予約（q6） | — |
+| EXP-0008 | P: 球面 PE（グラフなし） | H7 | spe | 0 | [o7i8ltwo](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o7i8ltwo) | 実行中 | — |
+| EXP-0023 | C1 + P | H7 | sites: s0 = [spe, C1], s1 = C1 | 0 | — | 予約（q6） | — |
+| EXP-0031 / 0032 / 0033 | A / B / C1 を 100k | プロトコルの妥当性 | `_dev100k_base.yaml` | 0 | — | 予約（q4 / q6 / q5） | — |
+
+- パラメータ数（文脈モジュール分）: B 98.9k、C 系 99.9k、s2 のみ 49.9k、C1 + s2 149.8k、GLIC に忠実な版 88.4k、C1 + P 123.7k、P 47.7k。比較の際に併記する。
 
 ## 実行コマンド
 ```bash

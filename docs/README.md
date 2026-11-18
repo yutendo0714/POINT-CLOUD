@@ -15,17 +15,17 @@
 - [02_idea_evaluation](research/02_idea_evaluation.md): 研究案の評価
 - [03_plan](research/03_plan.md): GFA-3D の設計の叩き台、実験の段階、go/no-go
 - [04_design_space_coverage](research/04_design_space_coverage.md): 提案書の設計空間のカバー状況（試したこと、まだ空白のこと）
-- [05_exploration](research/05_exploration.md): 探索の進め方（スクリーニング → 確認）、仮説と実験の対応
+- [05_exploration](research/05_exploration.md): 探索の進め方（仮説ごとにゼロからの適切な学習で確かめる）、仮説と実験の対応、ロードマップ
 - [proposal（原典）](research/proposal_GLIC_sparse_lidar_2026-11-18.txt): ユーザー作成の研究提案書
 
 ## 実験
 | ID | 内容 | 状態 | wandb |
 |---|---|---|---|
 | [EXP-0001](experiments/EXP-0001_elic_repro_samples.md) | ELiC 公式重みの動作確認（同梱サンプル） | 完了 | [KITTI](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o8qnk1zt) / [Ford](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/eo0anshv) |
-| [EXP-0002〜0008](experiments/EXP-0002-0008_dev_ladder.md) | 開発プロトコルでの比較（A / B / C1 / C2 / C3 / D / P） | 実行中（A は完了。途中経過で C1 が 16 bit で A 比 −6.5%） | group M4-dev-ablation |
+| [EXP-0002〜0033](experiments/EXP-0002-0008_dev_ladder.md) | 開発プロトコルでの比較（すべてゼロから。H1〜H7、seed 違い、100k での確認） | 実行中（A は完了。途中経過で C1 が 16 bit で A 比 −6.5%） | group M4-dev-ablation |
 | [EXP-0009 / 0010](experiments/EXP-0009-0010_m1_testset.md) | 公式 ELiC と G-PCC アンカー（テストセット） | 完了（ELiC は G-PCC 比 −24.3%。論文との差は未解決） | [0009](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/goqocqv5) / [0010](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/gz35eoxr) |
 | [EXP-0011](experiments/EXP-0011_codec_roundtrip.md) | 実符号化の往復検証（GFA-3D や球面 PE 込みで復号できるか） | 完了（すべて完全一致） | — |
-| [EXP-S](experiments/EXP-S_screening.md) | スクリーニング 15 本（H1〜H7: kNN / 走査 + cos / 適応次数 / Global Graph / GLIC に忠実な版 / A 寄りの位置 / マルチスケール / 絶対角） | 予約（今夜から自動実行） | group M5-screen-ft |
+| [EXP-S](experiments/EXP-S_screening.md) | スクリーニング（中止。実行前に取り消し、ADR-0005） | 中止 | — |
 
 ## 分析
 | ID | 内容 |
@@ -41,3 +41,4 @@
 | [ADR-0002](decisions/ADR-0002_environment.md) | 実行環境（Python 3.10.20 + torch 2.2.1+cu118 + TorchSparse） |
 | [ADR-0003](decisions/ADR-0003_datasets_protocol.md) | データセットと評価プロトコル |
 | [ADR-0004](decisions/ADR-0004_gfa3d_design.md) | GFA-3D（グラフ文脈モジュール）の設計 |
+| [ADR-0005](decisions/ADR-0005_proper_training_for_decisions.md) | 判断に使う実験は、簡易版にせずゼロからの適切な学習で行う |

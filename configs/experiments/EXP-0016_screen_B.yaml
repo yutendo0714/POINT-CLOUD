@@ -1,6 +1,0 @@
-base: configs/experiments/_screen_base.yaml
-exp_id: EXP-0016
-description: "S-B: plain Cartesian kNN graph (distance selection, uniform 12, Cartesian geometry) at s0/s1"
-tags: [screen, S-B, knn]
-model:
-  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist, degree: uniform, k_mean: 12, rpb_spherical: false}

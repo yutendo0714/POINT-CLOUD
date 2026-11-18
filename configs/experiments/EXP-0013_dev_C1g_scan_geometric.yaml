@@ -1,6 +1,6 @@
-base: configs/experiments/_screen_base.yaml
+base: configs/experiments/_dev_base.yaml
 exp_id: EXP-0013
-description: "S-C1g (decomposition): C1 candidates (Cartesian + scan) with geometric (distance) selection instead of cosine"
-tags: [screen, S-C1g, scan, geometric-selection, decomposition]
+description: "C1g (from scratch, decomposition): C1 candidates (Cartesian + scan) with geometric (distance) selection instead of cosine"
+tags: [scratch, S-C1g, scan, geometric-selection, decomposition]
 model:
   ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12}
