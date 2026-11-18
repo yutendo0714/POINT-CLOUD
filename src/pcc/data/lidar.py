@@ -1,0 +1,84 @@
+"""LiDAR frame loading and quantisation (identical arithmetic to upstream ELiC, but lazy loading).
+
+Upstream (`third_party/ELiCv1/src/dataset.py`) reads *all* training frames into RAM up front
+(~33 GB for SemanticKITTI 00-10); here each frame is read on demand inside DataLoader workers.
+"""
+from __future__ import annotations
+
+import math
+from glob import glob
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import Dataset
+
+SENSOR_OFFSET_MM = 131072
+
+# SemanticKITTI / KITTI odometry splits
+KITTI_TRAIN = [f"{i:02d}" for i in range(0, 11)]      # 00-10 (ELiC / RENO training split)
+KITTI_TEST = [f"{i:02d}" for i in range(11, 22)]      # 11-21 (ELiC test split)
+KITTI_DEV_TRAIN = [s for s in KITTI_TRAIN if s != "08"]  # development protocol (ADR-0003)
+KITTI_DEV_VAL = ["08"]
+
+
+def semantickitti_files(root: str | Path, seqs: list[str], stride: int = 1, offset: int = 0) -> list[str]:
+    """Sorted velodyne .bin paths of the given sequences, taking every `stride`-th scan per sequence."""
+    files: list[str] = []
+    for s in seqs:
+        seq_files = sorted(glob(str(Path(root) / "sequences" / s / "velodyne" / "*.bin")))
+        files += seq_files[offset::stride]
+    return files
+
+
+def read_points(path: str) -> np.ndarray:
+    """xyz of one frame: KITTI .bin (float32 x,y,z,i) or ASCII .ply (same parser semantics as upstream)."""
+    if path.endswith(".bin"):
+        return np.fromfile(path, dtype=np.float32).reshape(-1, 4)[:, :3]
+    with open(path) as f:
+        header_lines = 0
+        for line in f:
+            header_lines += 1
+            if line.strip() == "end_header":
+                break
+    return np.loadtxt(path, skiprows=header_lines, usecols=(0, 1, 2), dtype=np.float64).reshape(-1, 3)
+
+
+def quantize(xyz: torch.Tensor, posq: float, prequantized: bool = False) -> torch.Tensor:
+    """Upstream training quantisation: (m -> mm) + 2^17 offset, divide by posQ, round -> int32 (N, 3)."""
+    if not prequantized:
+        xyz = xyz / 0.001
+    return torch.round((xyz + SENSOR_OFFSET_MM) / posq).int()
+
+
+def rotate_z(xyz: torch.Tensor, angle_rad: float) -> torch.Tensor:
+    c, s = math.cos(angle_rad), math.sin(angle_rad)
+    R = torch.tensor([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=xyz.dtype)
+    return xyz @ R.T
+
+
+class LidarFrameDataset(Dataset):
+    """Returns (N, 4) int32 [0, x, y, z] quantised coordinates of one frame (duplicates kept, as upstream)."""
+
+    def __init__(self, files: list[str], posq: float = 4, prequantized: bool = False, augment: bool = False):
+        self.files = list(files)
+        self.posq = posq
+        self.prequantized = prequantized
+        self.augment = augment
+
+    def __len__(self) -> int:
+        return len(self.files)
+
+    def __getitem__(self, idx: int) -> dict:
+        xyz = torch.from_numpy(np.ascontiguousarray(read_points(self.files[idx]), dtype=np.float32))
+        if self.augment:  # random rotation about the sensor's z axis (upstream augmentation)
+            xyz = rotate_z(xyz, torch.rand(1).item() * 2 * math.pi)
+        q = quantize(xyz, self.posq, self.prequantized)
+        bxyz = torch.cat([torch.zeros_like(q[:, :1]), q], dim=1)
+        return {"bxyz": bxyz, "path": self.files[idx]}
+
+
+def collate_single(batch: list[dict]) -> dict:
+    """Batch size 1 only (as upstream)."""
+    assert len(batch) == 1, "only batch_size=1 is supported"
+    return batch[0]

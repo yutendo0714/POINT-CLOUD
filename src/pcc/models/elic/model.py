@@ -1,0 +1,208 @@
+"""ELiC (Kim et al., CVPR 2026) re-implemented on top of the vendored upstream layers.
+
+Differences from upstream `model.py` (behaviour with no context modules is identical):
+  * optional context modules (e.g. GFA-3D) before the stage-1 and stage-2 predictions of every core,
+    enabled for bit-depth levels >= ``ctx_min_bitdepth``; they receive a ``LevelInfo`` with everything
+    the decoder also knows at that point (coordinates, bit depth, sensor origin, parent coding cost);
+  * per-node bits are returned (``return_details=True``) for diagnostics;
+  * parameter names are unchanged, so official checkpoints load with ``load_official_checkpoint``.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Callable
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torchsparse import SparseTensor
+
+from . import morton as mt
+from .layers import LocalFeatureNet, OccGroupPredNet, OccGroupPriorNet, ResNetV1
+
+SENSOR_OFFSET_MM = 131072  # upstream adds 2^17 mm so that all coordinates are non-negative
+
+
+@dataclass
+class LevelInfo:
+    """Decoder-known information about one hierarchy level (all tensors on the model device)."""
+
+    coords: torch.Tensor            # (N, 3) int32 voxel coordinates at this level, Morton order
+    bitdepth: int                   # b: bit depth of this level's coordinates
+    total_bitdepth: int             # B: bit depth of the finest level of the frame
+    posq: float | None              # quantisation step of the finest level in mm (None if unknown)
+    parent_bits: torch.Tensor | None = None  # (N,) bits spent on each node's parent occupancy code
+    cache: dict = field(default_factory=dict)  # per-level cache shared by context modules (e.g. candidates)
+
+    @property
+    def scale(self) -> int:
+        """Finest-level voxels per voxel edge at this level (2^(B-b))."""
+        return 1 << (self.total_bitdepth - self.bitdepth)
+
+    @property
+    def voxel_mm(self) -> float:
+        return float("nan") if self.posq is None else self.posq * self.scale
+
+    def origin(self) -> torch.Tensor | None:
+        """Sensor origin in this level's voxel units (float, shape (3,)), or None if posq is unknown."""
+        if self.posq is None:
+            return None
+        o = SENSOR_OFFSET_MM / self.posq / self.scale
+        return torch.full((3,), o, dtype=torch.float32, device=self.coords.device)
+
+
+def node_bits(logits: torch.Tensor, symbols: torch.Tensor) -> torch.Tensor:
+    """Per-node code length in bits, computed exactly as upstream (softmax, +1e-10, clamp [0, 50])."""
+    p = F.softmax(logits, dim=-1).gather(1, symbols.view(-1, 1).long()).squeeze(1)
+    return torch.clamp(-1.0 * torch.log2(p + 1e-10), 0, 50)
+
+
+class ELiCCore(nn.Module):
+    """One coding network of the Bag-of-Encoders (upstream ``ELiCv1_Core``) with context hooks."""
+
+    def __init__(self, channels: int = 32, kernel_size: int = 3,
+                 ctx_s0: nn.Module | None = None, ctx_s1: nn.Module | None = None):
+        super().__init__()
+        self.local_net = LocalFeatureNet(channels)
+        self.feat_resnet0 = ResNetV1(channels, kernel_size)
+        self.feat_resnet1 = ResNetV1(channels, kernel_size)
+        self.pred_net0 = OccGroupPredNet(channels)
+        self.pred_net1 = OccGroupPredNet(channels)
+        self.prior_net0 = OccGroupPriorNet(channels)
+        self.prior_net1 = OccGroupPriorNet(channels)
+        self.prior_s0_resnet0 = ResNetV1(channels, kernel_size)
+        self.prior_s0_resnet1 = ResNetV1(channels, kernel_size)
+        self.prior_s1_resnet0 = ResNetV1(channels, kernel_size)
+        self.prior_s1_resnet1 = ResNetV1(channels, kernel_size)
+        self.blend_weights = nn.Parameter(torch.full((2, channels), 1.0, dtype=torch.float32))
+        self.ctx_s0 = ctx_s0
+        self.ctx_s1 = ctx_s1
+
+    def forward(self, x_C, x_O_s0, x_O_s1, feats_prop=None, level: LevelInfo | None = None):
+        x = SparseTensor(coords=x_C, feats=torch.ones((x_C.shape[0], 1), device=x_C.device))
+        feats = self.local_net(x)
+        if feats_prop is not None:
+            w = torch.softmax(self.blend_weights, dim=0)
+            feats = w[0][None, :] * feats + w[1][None, :] * feats_prop
+        x.feats = feats
+
+        x = self.feat_resnet0(x)
+        x = self.feat_resnet1(x)
+        if self.ctx_s0 is not None and level is not None:
+            x.feats = self.ctx_s0(x.feats, level)
+        logits_s0 = self.pred_net0(x.feats)
+
+        x.feats = x.feats + self.prior_net0(x_O_s0)
+        x = self.prior_s0_resnet0(x)
+        x = self.prior_s0_resnet1(x)
+        if self.ctx_s1 is not None and level is not None:
+            x.feats = self.ctx_s1(x.feats, level)
+        logits_s1 = self.pred_net1(x.feats)
+
+        x.feats = x.feats + self.prior_net1(x_O_s1)
+        x = self.prior_s1_resnet0(x)
+        x = self.prior_s1_resnet1(x)
+        return node_bits(logits_s0, x_O_s0), node_bits(logits_s1, x_O_s1), x.feats
+
+
+CtxBuilder = Callable[[int], "tuple[nn.Module | None, nn.Module | None]"]
+
+
+class ELiC(nn.Module):
+    """ELiC with Bag-of-Encoders (K selectable cores + 1 base core for bit depths <= 6)."""
+
+    def __init__(self, channels: int = 32, kernel_size: int = 3, K: int = 5,
+                 ctx_builder: CtxBuilder | None = None, ctx_min_bitdepth: int = 99):
+        super().__init__()
+        self.channels, self.kernel_size, self.K = channels, kernel_size, K
+        self.ctx_min_bitdepth = ctx_min_bitdepth
+        self.register_buffer("centers", torch.zeros(K, 32))
+        cores = []
+        for i in range(K + 1):
+            # the base core (index K) only codes bit depths <= 6: no context modules unless they are used there
+            use_ctx = ctx_builder is not None and (i < K or ctx_min_bitdepth <= 6)
+            s0, s1 = ctx_builder(channels) if use_ctx else (None, None)
+            cores.append(ELiCCore(channels, kernel_size, s0, s1))
+        self.BoE = nn.ModuleList(cores)
+
+    # ---------------------------------------------------------------- upstream helpers
+    def copy_params_from_first(self, noise_std: float = 0.0) -> None:
+        with torch.no_grad():
+            src_state = self.BoE[0].state_dict()
+            for i in range(1, len(self.BoE)):
+                self.BoE[i].load_state_dict(src_state)
+                if noise_std > 0.0:
+                    for p in self.BoE[i].parameters():
+                        p.add_(torch.randn_like(p) * noise_std)
+
+    def select_encoder_index(self, x_O_s0: torch.Tensor, x_O_s1: torch.Tensor) -> int:
+        h0 = torch.bincount(x_O_s0.int().view(-1), minlength=16)
+        h1 = torch.bincount(x_O_s1.int().view(-1), minlength=16)
+        h = torch.cat([h0, h1], dim=0).float()
+        h = h / h.sum()
+        return int(torch.argmin(torch.norm(self.centers - h[None, :], dim=1)).item())
+
+    @staticmethod
+    def compute_bitdepth(coords: torch.Tensor) -> int:
+        return math.ceil(math.log2(coords[:, 1:].max().item() + 1))
+
+    @staticmethod
+    def build_hierarchy(bxyz: torch.Tensor) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        """Morton-order-preserving hierarchy, coarsest (bit depth 2) first: [(coords_b, occ_b), ...]."""
+        bxyz, code = mt.morton3_sort(bxyz)
+        levels = []
+        while True:
+            bxyz, code, occ = mt.down_once(bxyz, code)
+            levels.append((bxyz.clone(), occ.clone()))
+            if ELiC.compute_bitdepth(bxyz) <= 2:
+                break
+        return levels[::-1]
+
+    # ---------------------------------------------------------------- forward
+    def forward(self, bxyz: torch.Tensor, posq: float | None = None, return_details: bool = False) -> dict:
+        """Estimated code length of one frame.
+
+        Args:
+            bxyz: (N, 4) int32 [batch=0, x, y, z] quantised coordinates (duplicates allowed, as upstream).
+            posq: quantisation step (mm) of these coordinates; needed by context modules that use the
+                  sensor origin (angles / range). Upstream training uses posQ=4.
+            return_details: also return per-level / per-node bits.
+        """
+        n_in = bxyz.shape[0]
+        levels = self.build_hierarchy(bxyz)
+        total_bitdepth = 2 + len(levels)
+        total_bits = bxyz.new_zeros((), dtype=torch.float32)
+        feats_prop, parent_bits = None, None
+        details = []
+        for i, (x_C, x_O) in enumerate(levels):
+            b = 2 + i
+            x_O_s0 = x_O & 0xF
+            x_O_s1 = x_O >> 4
+            enc_idx = self.K if b <= 6 else self.select_encoder_index(x_O_s0, x_O_s1)
+            level = None
+            if b >= self.ctx_min_bitdepth:
+                level = LevelInfo(coords=x_C[:, 1:], bitdepth=b, total_bitdepth=total_bitdepth,
+                                  posq=posq, parent_bits=parent_bits)
+            bits_s0, bits_s1, feats = self.BoE[enc_idx](x_C, x_O_s0, x_O_s1, feats_prop, level)
+            total_bits = total_bits + bits_s0.sum() + bits_s1.sum()
+            nb = (bits_s0 + bits_s1).detach()
+            if return_details:
+                details.append(dict(bitdepth=b, enc_idx=enc_idx, coords=x_C[:, 1:], occ=x_O,
+                                    bits_s0=bits_s0.detach(), bits_s1=bits_s1.detach(), parent_bits=parent_bits))
+            feats_prop = mt.upscale_feature(x_O, feats)
+            parent_bits = mt.upscale_feature(x_O, nb[:, None]).squeeze(1)
+        out = dict(bits=total_bits, n_points=n_in, bpp=total_bits / n_in, total_bitdepth=total_bitdepth)
+        if return_details:
+            out["levels"] = details
+        return out
+
+
+def load_official_checkpoint(model: ELiC, path: str, map_location="cpu") -> None:
+    """Load an upstream ELiCv1 state dict (drops the unused FOG/FCG helper weights)."""
+    sd = torch.load(path, map_location=map_location)
+    sd = {k: v for k, v in sd.items() if not k.startswith(("fog.", "fcg."))}
+    missing, unexpected = model.load_state_dict(sd, strict=False)
+    missing = [k for k in missing if ".ctx_s" not in k]  # context modules are new
+    if missing or unexpected:
+        raise RuntimeError(f"checkpoint mismatch: missing={missing} unexpected={unexpected}")
