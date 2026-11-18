@@ -79,31 +79,43 @@ class ELiCCore(nn.Module):
         self.ctx_s0 = ctx_s0
         self.ctx_s1 = ctx_s1
 
-    def forward(self, x_C, x_O_s0, x_O_s1, feats_prop=None, level: LevelInfo | None = None):
+    # The three stages are exposed separately so that the real codec (pcc.coding.codec) can interleave
+    # them with arithmetic coding exactly like upstream compress.py / decompress.py.
+    def stage1(self, x_C, feats_prop=None, level: LevelInfo | None = None):
+        """Features of the level's nodes -> (SparseTensor, logits of Q1 = O & 0xF)."""
         x = SparseTensor(coords=x_C, feats=torch.ones((x_C.shape[0], 1), device=x_C.device))
         feats = self.local_net(x)
         if feats_prop is not None:
             w = torch.softmax(self.blend_weights, dim=0)
             feats = w[0][None, :] * feats + w[1][None, :] * feats_prop
         x.feats = feats
-
         x = self.feat_resnet0(x)
         x = self.feat_resnet1(x)
         if self.ctx_s0 is not None and level is not None:
             x.feats = self.ctx_s0(x.feats, level)
-        logits_s0 = self.pred_net0(x.feats)
+        return x, self.pred_net0(x.feats)
 
+    def stage2(self, x, x_O_s0, level: LevelInfo | None = None):
+        """Condition on the decoded Q1 -> (SparseTensor, logits of Q2 = O >> 4)."""
         x.feats = x.feats + self.prior_net0(x_O_s0)
         x = self.prior_s0_resnet0(x)
         x = self.prior_s0_resnet1(x)
         if self.ctx_s1 is not None and level is not None:
             x.feats = self.ctx_s1(x.feats, level)
-        logits_s1 = self.pred_net1(x.feats)
+        return x, self.pred_net1(x.feats)
 
+    def stage3(self, x, x_O_s1):
+        """Condition on the decoded Q2 -> features to propagate to the next bit depth."""
         x.feats = x.feats + self.prior_net1(x_O_s1)
         x = self.prior_s1_resnet0(x)
         x = self.prior_s1_resnet1(x)
-        return node_bits(logits_s0, x_O_s0), node_bits(logits_s1, x_O_s1), x.feats
+        return x.feats
+
+    def forward(self, x_C, x_O_s0, x_O_s1, feats_prop=None, level: LevelInfo | None = None):
+        x, logits_s0 = self.stage1(x_C, feats_prop, level)
+        x, logits_s1 = self.stage2(x, x_O_s0, level)
+        feats = self.stage3(x, x_O_s1)
+        return node_bits(logits_s0, x_O_s0), node_bits(logits_s1, x_O_s1), feats
 
 
 CtxBuilder = Callable[[int], "tuple[nn.Module | None, nn.Module | None]"]

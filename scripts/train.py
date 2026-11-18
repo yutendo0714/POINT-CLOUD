@@ -7,10 +7,15 @@ Configs may inherit: `base: configs/experiments/_dev_base.yaml` (deep-merged, th
 Quick overrides: --set train.max_steps=100 exp_id=TEST
 """
 import argparse
+import os
 import sys
 from pathlib import Path
 
-import yaml
+# Several trainings share one 16 GB GPU: expandable segments keep the caching allocator from reserving
+# far more than it uses (fragmentation). Must be set before torch initialises CUDA.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+import yaml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))

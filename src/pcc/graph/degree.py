@@ -23,8 +23,12 @@ def complexity(policy: str, *, x: torch.Tensor, cand: torch.Tensor, local: torch
         return torch.ones(N, device=cand.device)
     if policy == "feature":
         m = local & (cand >= 0)
-        diff = x[cand.clamp_min(0)].float() - x[:, None, :].float()
-        msd = (diff.pow(2).mean(-1) * m).sum(1) / m.sum(1).clamp_min(1)
+        msd = torch.empty(N, device=cand.device)
+        step = 1 << 14  # chunked: the (rows, M, C) difference tensor is the memory peak of graph building
+        for s in range(0, N, step):
+            e = min(N, s + step)
+            diff = x[cand[s:e].clamp_min(0)].float() - x[s:e, None, :].float()
+            msd[s:e] = (diff.pow(2).mean(-1) * m[s:e]).sum(1) / m[s:e].sum(1).clamp_min(1)
         return msd.sqrt()
     if policy == "parent_bits":
         return torch.ones(N, device=cand.device) if parent_bits is None else parent_bits.float() + 0.1
