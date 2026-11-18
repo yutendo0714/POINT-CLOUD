@@ -48,7 +48,7 @@ def node_table(model, path: str, posq: float, prequant: bool) -> pd.DataFrame:
         scale = 2 ** (B - b)
         origin = SENSOR_OFFSET_MM / posq / scale
         rng_m = np.linalg.norm(c + 0.5 - origin, axis=1) * posq * scale / 1000.0
-        rows.append(pd.DataFrame(dict(file=Path(path).name, posq=posq, bitdepth=b, voxel_mm=posq * scale,
+        rows.append(pd.DataFrame(dict(file=path, posq=posq, bitdepth=b, voxel_mm=posq * scale,
                                       bits=bits, n3=n3, range_m=rng_m,
                                       children=popcount8(lv["occ"].cpu().numpy()), n_points=out["n_points"])))
     return pd.concat(rows, ignore_index=True)

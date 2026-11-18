@@ -19,14 +19,15 @@
 | ID | 内容 | 状態 | wandb |
 |---|---|---|---|
 | [EXP-0001](experiments/EXP-0001_elic_repro_samples.md) | ELiC 公式重みの動作確認（同梱サンプル） | 完了 | [KITTI](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o8qnk1zt) / [Ford](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/eo0anshv) |
-| [EXP-0002〜0008](experiments/EXP-0002-0008_dev_ladder.md) | 開発プロトコルでの比較（A / B / C1 / C2 / C3 / D / P） | 準備完了 | group M4-dev-ablation |
+| [EXP-0002〜0008](experiments/EXP-0002-0008_dev_ladder.md) | 開発プロトコルでの比較（A / B / C1 / C2 / C3 / D / P） | 実行中（A は完了。途中経過で C1 が 16 bit で A 比 −6.5%） | group M4-dev-ablation |
+| [EXP-0009 / 0010](experiments/EXP-0009-0010_m1_testset.md) | 公式 ELiC と G-PCC アンカー（テストセット） | 完了（ELiC は G-PCC 比 −24.3%。論文との差は未解決） | [0009](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/goqocqv5) / [0010](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/gz35eoxr) |
 
 ## 分析
 | ID | 内容 |
 |---|---|
 | [ANA-0001](analysis/ANA-0001_lidar_sparsity.md) | 疎な LiDAR で、固定近傍はどれだけ空振りするか |
 | [ANA-0002](analysis/ANA-0002_candidate_neighbourhoods.md) | 復号側で再現できる候補近傍の質とコスト |
-| [ANA-0003](analysis/ANA-0003_elic_bit_allocation.md) | ELiC はどこでビットを使っているか（M2 診断、予備） |
+| [ANA-0003](analysis/ANA-0003_elic_bit_allocation.md) | ELiC はどこでビットを使っているか（M2 診断。テストのサブセットでも再現） |
 
 ## 設計判断
 | ID | 内容 |

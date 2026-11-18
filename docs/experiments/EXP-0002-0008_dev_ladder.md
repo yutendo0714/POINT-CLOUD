@@ -5,7 +5,7 @@
 - 設定: `configs/experiments/_dev_base.yaml` と、実験ごとの `EXP-000N_*.yaml`
 - wandb: project `POINT-CLOUD`、group `M4-dev-ablation`（run 名 = 実験 ID）
 - 出力: `outputs/runs/EXP-000N/`（チェックポイント、検証 CSV、config.yaml）
-- 状態: 準備完了。SemanticKITTI の展開待ち
+- 状態: 実行中（2026-11-18 12:37 開始。3 本のキューで GPU を共有）
 
 ## 目的・仮説（[03_plan](../research/03_plan.md) の go/no-go）
 - **G2**: B（素の kNN グラフ）が A（ELiC）より推定 bpp で ≥ 2% 下がるか。下がらなければ受容野はボトルネックではない。
@@ -25,13 +25,13 @@
 ## 実験一覧
 | ID | 変種 | ctx 設定 | wandb | 状態 | 検証 bpp（posQ 4 / 16 / 64） |
 |---|---|---|---|---|---|
-| EXP-0002 | A: ELiC | なし | — | 未実行 | — |
-| EXP-0003 | B: kNN（直交座標のみ。先行研究相当） | gfa3d select=dist degree=uniform rpb_spherical=false | — | 未実行 | — |
-| EXP-0004 | C1: 走査候補 + cos + 球面の相対幾何 | select=cos degree=uniform | — | 未実行 | — |
+| EXP-0002 | A: ELiC | なし | [53xviw9e](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/53xviw9e) | 完了（40k） | 12.043 / 7.145 / 2.927 |
+| EXP-0003 | B: kNN（直交座標のみ。先行研究相当） | gfa3d select=dist degree=uniform rpb_spherical=false | [otctabr5](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/otctabr5) | 実行中 | 20k: 11.885 / 7.209 / 2.975 |
+| EXP-0004 | C1: 走査候補 + cos + 球面の相対幾何 | select=cos degree=uniform | [lqf2iu64](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/lqf2iu64) | 実行中 | 20k: 11.518 / 7.092 / 2.961 |
 | EXP-0005 | C2: + feature 次数 | select=cos degree=feature | — | 未実行 | — |
 | EXP-0006 | C3: + 親の符号量の次数 | select=cos degree=parent_bits | — | 未実行 | — |
 | EXP-0007 | D: 距離比例の次数 | select=cos degree=range | — | 未実行 | — |
-| EXP-0008 | P: 球面 PE（グラフなし） | spe | — | 未実行 | — |
+| EXP-0008 | P: 球面 PE（グラフなし） | spe | [o7i8ltwo](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o7i8ltwo) | 実行中 | — |
 
 ## 実行コマンド
 ```bash
@@ -42,7 +42,25 @@ scripts/tmux/launch.sh pcc-exp0002 outputs/logs/exp/EXP-0002.log python scripts/
 ```
 
 ## 結果
-（学習の完了ごとに追記）
 
-## 考察
-（追記）
+### 途中経過（2026-11-18 18:35。同じステップ数での検証 bpp。08 の 200 フレーム）
+| ステップ | 変種 | posQ4（16 bit） | posQ16（14 bit） | posQ64（12 bit） |
+|---|---|---|---|---|
+| 10k | A | 12.622 | 7.480 | 3.025 |
+| 10k | B | 12.186（−3.5%） | 7.363（−1.6%） | 3.012（−0.4%） |
+| 10k | C1 | 11.902（−5.7%） | 7.333（−2.0%） | 3.012（−0.4%） |
+| 20k | A | 12.323 | 7.308 | 2.981 |
+| 20k | B | 11.885（**−3.5%**） | 7.209（−1.4%） | 2.975（−0.2%） |
+| 20k | C1 | 11.518（**−6.5%**） | 7.092（**−3.0%**） | 2.961（−0.6%） |
+| 40k | A（最終、LR 減衰後） | 12.043 | 7.145 | 2.927 |
+
+- 括弧内は同じステップの A との比。
+- 速度（3 本を並行実行したとき）: A は 2.06 it/s（単独なら 7.7）、B と C1 は 1.06 it/s（単独なら約 2.5）。並行による総スループットの向上は約 13%。
+
+## 考察（途中経過の時点）
+- **G2（B が A より ≥ 2% 減）**: 16 bit では満たす（−3.5%）。14 bit では −1.4%、12 bit ではほぼ差がない。
+- **G3（C1 が B より ≥ 1% 減）**: 16 bit で −3.1%、14 bit で −1.6% と満たす。走査候補、コサイン選別、球面の相対幾何の組み合わせは、素の kNN より明確に良い。
+- 利得は高レートに集中している。ANA-0003 の予測（16 bit では孤立ノードが総ビットの 40%、14 bit では 15%）と整合する。
+- 12 bit で効かない理由の候補: GFA の挿入が bit depth ≥ 11（≤ 128 mm）だけなので、12 bit では 1 レベルにしか入らない。しかもそのレベルは孤立が少なく、子の多いノードが多い。
+- C1 と B の差は 3 要素（走査候補、cos 選別、球面の相対幾何）が混ざっている。分解には B + 球面幾何、C1 の距離選別版などの追加実験が要る。
+- 最終判断は、40k ステップ（LR 減衰後）の比較で行う。
