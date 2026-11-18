@@ -1,0 +1,12 @@
+[submodule "third_party/ELiCv1"]
+	path = third_party/ELiCv1
+	url = https://github.com/moolgom/ELiCv1
+	ignore = dirty
+[submodule "third_party/torchsparse"]
+	path = third_party/torchsparse
+	url = https://github.com/mit-han-lab/torchsparse
+	ignore = dirty
+[submodule "third_party/GLIC"]
+	path = third_party/GLIC
+	url = https://github.com/UnoC-727/GLIC
+	ignore = dirty

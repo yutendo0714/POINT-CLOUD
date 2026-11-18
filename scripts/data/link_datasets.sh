@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# (Re)create the data/ symlinks that point into $PCC_DATA_ROOT (default /dpl).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+DATA_ROOT="${PCC_DATA_ROOT:-/dpl}"
+link() {  # name  target
+  if [ -e "$2" ]; then ln -sfn "$2" "$ROOT/data/$1"; echo "data/$1 -> $2"; else echo "skip data/$1 ($2 missing)"; fi
+}
+link semantickitti "$DATA_ROOT/semantickitti/dataset"
+link lidar_samples "$DATA_ROOT/lidar_samples"
+link ford          "$DATA_ROOT/ford"

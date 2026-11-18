@@ -1,0 +1,30 @@
+# Python / environment
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Secrets (tokens live in ~/.cache/huggingface/token and ~/.netrc, never in the repo)
+.env
+*.token
+
+# Large / generated artefacts
+outputs/*
+!outputs/README.md
+data/*
+!data/README.md
+*.pt
+*.pth
+*.ckpt
+*.npz
+*.zip
+*.tar
+*.tar.gz
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store

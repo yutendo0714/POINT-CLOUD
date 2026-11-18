@@ -1,0 +1,35 @@
+# POINT-CLOUD — 作業ルール
+
+疎な LiDAR 点群のジオメトリ圧縮を研究・実験するプロジェクト。
+現在のテーマ: GLIC 型の適応グラフ文脈（どこを見るか・何点見るか）を ELiC 級の実時間コーデックに持ち込み、性能を上げる。
+全体像は [docs/research/00_overview.md](docs/research/00_overview.md)。
+
+## 参照範囲
+- /workspace 以下で参照してよい研究プロジェクトは POINT-CLOUD だけ。他のディレクトリは読まず、/workspace 全体の検索もしない。
+- /workspace の外（/dpl、Web、GitHub、Hugging Face、arXiv など）は参照してよい。ただし /dpl にある既存のデータセットには触らない。
+- 他の Claude チャットの履歴やメモリは参照しない（バイアスを避けるため）。知見はこのリポジトリの docs/ に残す。
+
+## 環境
+- Python 3.10.20（pyenv、`.python-version`）と venv `.venv`。実行前に必ず `source env/activate.sh` する。
+- 構築は `bash env/setup_env.sh`。torch 2.2.1+cu118 を入れ、TorchSparse は third_party/torchsparse から gcc-11 と CUDA 11.8 でビルドする。
+- GPU は RTX 4070 Ti SUPER 16GB。この研究専用のマシンなので、CPU と GPU は自由に使ってよい。
+
+## データ
+- データセットは /dpl/<name>/ に置き、リポジトリからは data/<name> のシンボリックリンクで参照する（`scripts/data/link_datasets.sh`）。
+- 取得スクリプトは scripts/data/ に置く。新しいデータを追加したら data/README.md に追記する。
+
+## ジョブ管理（tmux）
+- 長時間のジョブは `scripts/tmux/launch.sh pcc-<name> outputs/logs/<area>/<name>_<ts>.log <cmd...>` で起動する。
+- セッション名は必ず `pcc-` で始める。それ以外の tmux セッションには触れない。
+- 状態は `scripts/tmux/status.sh` で確認する。
+
+## 実験管理とドキュメント
+- 学習と評価は wandb の project `POINT-CLOUD` に記録し、run 名には実験 ID を使う。
+- 実験は docs/experiments/EXP-XXXX_<slug>.md に記録する（テンプレートは docs/templates/）。目的、設定、コマンド、wandb run、結果、考察を書く。
+- 分析は docs/analysis/ANA-XXXX_<slug>.md、設計判断は docs/decisions/ADR-XXXX_<slug>.md、日々の作業は docs/worklog/YYYY-MM-DD.md に書く。
+- 生成物は outputs/runs/<EXP-ID>/ に出す（git 管理外）。
+
+## Git
+- マイルストーンごとにブランチ `mN/<topic>` を切り、区切りがついたら main に `--no-ff` でマージする。
+- こまめにコミットする。秘密情報（HF トークンや wandb キー）は絶対にコミットしない。これらは ~/.cache/huggingface/token と ~/.netrc にある。
+- third_party/ の upstream は submodule でバージョンを固定し、直接は改変しない。改変が必要なものは src/pcc/ に移植してから変える。

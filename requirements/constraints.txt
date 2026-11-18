@@ -1,0 +1,6 @@
+# Global pip constraints (exported as PIP_CONSTRAINT by env/setup_env.sh).
+# Guards the CUDA 11.8 stack: nothing may silently upgrade torch (e.g. TorchSparse lists an unpinned
+# torchvision, whose latest release would pull torch 2.14 + CUDA 13, unusable with driver 570).
+torch==2.2.1+cu118
+numpy==1.26.4
+setuptools<70

@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=64,<70", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pcc"
+version = "0.0.1"
+description = "Sparse LiDAR point cloud geometry compression research (GLIC-style adaptive graph context on ELiC-class codecs)"
+requires-python = ">=3.10,<3.11"
+readme = "README.md"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"

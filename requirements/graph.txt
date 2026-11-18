@@ -1,0 +1,4 @@
+# Graph / neighbourhood ops for the GLIC-style context modules (wheels built for torch 2.2.x + cu118).
+-f https://data.pyg.org/whl/torch-2.2.0+cu118.html
+torch-scatter
+torch-cluster

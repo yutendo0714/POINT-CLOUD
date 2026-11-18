@@ -1,0 +1,34 @@
+# docs/ 索引
+
+| ディレクトリ | 内容 | 命名 |
+|---|---|---|
+| [research/](research/) | テーマ、関連研究、アイデアの評価、計画（随時更新） | `NN_<topic>.md` |
+| [experiments/](experiments/) | 実験の記録（1 実験 1 ファイル、wandb run と紐づける） | `EXP-XXXX_<slug>.md` |
+| [analysis/](analysis/) | データやモデルの分析レポート | `ANA-XXXX_<slug>.md` |
+| [decisions/](decisions/) | 設計判断の記録（ADR） | `ADR-XXXX_<slug>.md` |
+| [worklog/](worklog/) | 日々の作業ログ | `YYYY-MM-DD.md` |
+| [templates/](templates/) | 上記のテンプレート | — |
+
+## 研究
+- [00_overview](research/00_overview.md): テーマ、中心仮説、マイルストーン
+- [01_literature](research/01_literature.md): 関連研究マップと新規性
+- [02_idea_evaluation](research/02_idea_evaluation.md): 研究案の評価
+- [03_plan](research/03_plan.md): GFA-3D の設計の叩き台、実験の段階、go/no-go
+
+## 実験
+| ID | 内容 | 状態 | wandb |
+|---|---|---|---|
+| [EXP-0001](experiments/EXP-0001_elic_repro_samples.md) | ELiC 公式重みの動作確認（同梱サンプル） | 完了 | [KITTI](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o8qnk1zt) / [Ford](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/eo0anshv) |
+
+## 分析
+| ID | 内容 |
+|---|---|
+| [ANA-0001](analysis/ANA-0001_lidar_sparsity.md) | 疎な LiDAR で、固定近傍はどれだけ空振りするか |
+| [ANA-0002](analysis/ANA-0002_candidate_neighbourhoods.md) | 復号側で再現できる候補近傍の質とコスト |
+
+## 設計判断
+| ID | 内容 |
+|---|---|
+| [ADR-0001](decisions/ADR-0001_base_codec.md) | ベースのコーデックに ELiC を使う |
+| [ADR-0002](decisions/ADR-0002_environment.md) | 実行環境（Python 3.10.20 + torch 2.2.1+cu118 + TorchSparse） |
+| [ADR-0003](decisions/ADR-0003_datasets_protocol.md) | データセットと評価プロトコル |
