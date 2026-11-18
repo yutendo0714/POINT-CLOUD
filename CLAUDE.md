@@ -30,6 +30,7 @@
 - 生成物は outputs/runs/<EXP-ID>/ に出す（git 管理外）。
 
 ## Git
+- コミットの名義は `yutendo <mayuyuto0714@gmail.com>`（このリポジトリのローカル設定 `git config user.name/user.email`）。マシン全体のグローバル設定は変更しない。
 - マイルストーンごとにブランチ `mN/<topic>` を切り、区切りがついたら main に `--no-ff` でマージする。
 - こまめにコミットする。秘密情報（HF トークンや wandb キー）は絶対にコミットしない。これらは ~/.cache/huggingface/token と ~/.netrc にある。
 - third_party/ の upstream は submodule でバージョンを固定し、直接は改変しない。改変が必要なものは src/pcc/ に移植してから変える。
