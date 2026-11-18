@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0014
+description: "C1 with GFA-3D from bit depth 9 (<= 512 mm voxels) - does covering coarser levels help low rates?"
+tags: [C1, gfa3d, scan, cos, min-bitdepth]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 9, where: [s0, s1], select: cos, degree: uniform, k_mean: 12}

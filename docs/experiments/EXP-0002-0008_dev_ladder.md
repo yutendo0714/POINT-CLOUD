@@ -32,13 +32,20 @@
 | EXP-0006 | C3: + 親の符号量の次数 | select=cos degree=parent_bits | — | 未実行 | — |
 | EXP-0007 | D: 距離比例の次数 | select=cos degree=range | — | 未実行 | — |
 | EXP-0008 | P: 球面 PE（グラフなし） | spe | [o7i8ltwo](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o7i8ltwo) | 実行中 | — |
+| EXP-0012 | B2（分解）: B + 球面の相対幾何 | select=dist degree=uniform rpb_spherical=true | — | 予約（q2 の後） | — |
+| EXP-0013 | C1g（分解）: C1 の候補 + 距離による選別 | select=dist_all degree=uniform | — | 予約（q3 の後） | — |
+| EXP-0014 | C1 を bit depth ≥ 9 から適用 | select=cos degree=uniform min_bitdepth=9 | — | 予約（q1 の後） | — |
 
 ## 実行コマンド
 ```bash
 source env/activate.sh
 python scripts/compute_boe_centers.py --seqs dev_train --stride 10 --K 5 --out outputs/runs/BOE-dev/Centers_5.npy
 scripts/tmux/launch.sh pcc-exp0002 outputs/logs/exp/EXP-0002.log python scripts/train.py configs/experiments/EXP-0002_dev_A_elic.yaml
-# 以下同様（EXP-0003 … EXP-0008）
+# 以下同様（EXP-0003 … EXP-0008）。実際の起動は scripts/exp/start_dev_ladder.sh（q1〜q3）
+# 後続（現在のキューが終わると自動で開始）:
+scripts/tmux/launch.sh pcc-q4 outputs/logs/exp/queue4.log scripts/exp/after_session.sh pcc-q2 configs/experiments/EXP-0012_dev_B2_knn_spherical.yaml
+scripts/tmux/launch.sh pcc-q5 outputs/logs/exp/queue5.log scripts/exp/after_session.sh pcc-q3 configs/experiments/EXP-0013_dev_C1g_scan_geometric.yaml
+scripts/tmux/launch.sh pcc-q6 outputs/logs/exp/queue6.log scripts/exp/after_session.sh pcc-q1 configs/experiments/EXP-0014_dev_C1_minb9.yaml
 ```
 
 ## 結果

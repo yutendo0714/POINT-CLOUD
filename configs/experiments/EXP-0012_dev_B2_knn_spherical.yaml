@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0012
+description: "B2 (decomposition): B + spherical relative edge geometry (Cartesian kNN candidates, distance selection, uniform 12)"
+tags: [B2, gfa3d, knn, spherical-geometry, decomposition]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist, degree: uniform, k_mean: 12, rpb_spherical: true}
