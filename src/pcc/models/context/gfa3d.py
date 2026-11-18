@@ -55,7 +55,8 @@ class GFA3D(nn.Module):
                  degree: str = "uniform", diff_scale: float = 1.5, k_min: int = 1,
                  k_local: int = 16, morton_window: int = 16, morton_shift: int = 1,
                  scan_window: int = 8, col_deg: float = 0.4, rpb_hidden: int = 32, rpb_spherical: bool = True,
-                 ffn_ratio: float = 2.0, use_checkpoint: bool = True, share_graph: bool = True):
+                 rel_pos_value: bool = True, ffn_ratio: float = 2.0, use_checkpoint: bool = True,
+                 share_graph: bool = True):
         super().__init__()
         assert channels % heads == 0
         assert select in ("cos", "dist", "dist_all"), select
@@ -77,8 +78,14 @@ class GFA3D(nn.Module):
         self.kv = nn.Linear(channels, 2 * channels)
         self.proj = nn.Linear(channels, channels)
         self.logit_scale = nn.Parameter(torch.log(10 * torch.ones(heads)))
-        self.rpb = nn.Sequential(nn.Linear(7 if rpb_spherical else 4, rpb_hidden), nn.ReLU(inplace=True),
-                                 nn.Linear(rpb_hidden, heads, bias=False))
+        # Shared encoder of the edge geometry -> (a) relative-position bias of the attention logits (GLIC/Swin-v2
+        # CPB) and (b) a positional term added to the messages (Point-Transformer style). (b) matters for geometry
+        # coding: the content to transmit is *where* the neighbours are (e.g. mean elevation offset of same-ring
+        # neighbours ~ the node's sub-voxel z), which a bias on the weights alone cannot carry.
+        self.geo_mlp = nn.Sequential(nn.Linear(7 if rpb_spherical else 4, rpb_hidden), nn.ReLU(inplace=True))
+        self.rpb = nn.Linear(rpb_hidden, heads, bias=False)
+        self.rel_pos_value = rel_pos_value
+        self.pos_v = nn.Linear(rpb_hidden, channels) if rel_pos_value else None
         hid = int(channels * ffn_ratio)
         self.ffn = nn.Sequential(nn.Linear(channels, hid), nn.GELU(), nn.Linear(hid, channels))
         for m in (self.proj, self.ffn[-1]):  # identity at initialisation
@@ -141,9 +148,13 @@ class GFA3D(nn.Module):
         k = F.normalize(kv[:, 0].float(), dim=-1)
         v = kv[:, 1]
         scale = torch.exp(torch.clamp(self.logit_scale, max=math.log(100.0)))
-        logits = (q[dst] * k[src]).sum(-1) * scale + 16 * torch.sigmoid(self.rpb(geo).float())
+        g = self.geo_mlp(geo)
+        logits = (q[dst] * k[src]).sum(-1) * scale + 16 * torch.sigmoid(self.rpb(g).float())
         alpha = segment_softmax(logits, dst, indptr)
-        out = segment_csr(alpha[..., None] * v[src].float(), indptr, reduce="sum").reshape(N, C)
+        msg = v[src].float()
+        if self.pos_v is not None:
+            msg = msg + self.pos_v(g).float().view(-1, H, C // H)
+        out = segment_csr(alpha[..., None] * msg, indptr, reduce="sum").reshape(N, C)
         x = x + self.proj(out.to(x.dtype))
         return x + self.ffn(self.norm2(x))
 

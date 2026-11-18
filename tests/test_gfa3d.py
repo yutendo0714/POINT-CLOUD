@@ -42,10 +42,12 @@ def test_train_step_amp(select, degree):
     from pcc.engine.evaluate import frame_bxyz
     from pcc.models.factory import build_model
 
+    torch.manual_seed(0)
     ctx = dict(CTX, select=select, degree=degree)
     model = build_model(dict(channels=32, kernel_size=3, K=5, ctx=ctx)).cuda().train()
     opt = torch.optim.Adam(model.parameters(), lr=1e-3)
-    scaler = torch.cuda.amp.GradScaler()
+    # small initial scale: with the default 2^16 the first fp16 steps overflow and are skipped
+    scaler = torch.cuda.amp.GradScaler(init_scale=2.0 ** 8)
     bxyz = frame_bxyz(str(SAMPLE), 4, False, "cuda")
     losses = []
     for _ in range(3):
