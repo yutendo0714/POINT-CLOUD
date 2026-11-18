@@ -20,14 +20,14 @@
 | 検証データ | 08 を 10 スキャンおきに使い、先頭 200 枚。posQ = 4 / 16 / 64 |
 | BoE 中心 | 開発用の学習分割から 10 スキャンおきに k-means（K=5）。`outputs/runs/BOE-dev/Centers_5.npy` を全 run で共有 |
 | 学習 | 40k ステップ、Adam 5e-4、30k / 37k で ×0.1、AMP、バッチ 1、seed 0 |
-| GFA-3D | bit depth ≥ 11 で s0 と s1 に挿入、k̄=12、ヘッド 4、グラフは s0 と s1 で共有 |
+| GFA-3D | bit depth ≥ 11 で s0 と s1 に挿入、k̄=12、ヘッド 4、グラフは s0 と s1 で共有、メッセージに相対位置を加算。B だけは辺の幾何を直交座標のみにする |
 
 ## 実験一覧
 | ID | 変種 | ctx 設定 | wandb | 状態 | 検証 bpp（posQ 4 / 16 / 64） |
 |---|---|---|---|---|---|
 | EXP-0002 | A: ELiC | なし | — | 未実行 | — |
-| EXP-0003 | B: kNN | gfa3d select=dist degree=uniform | — | 未実行 | — |
-| EXP-0004 | C1: 走査候補 + cos | select=cos degree=uniform | — | 未実行 | — |
+| EXP-0003 | B: kNN（直交座標のみ。先行研究相当） | gfa3d select=dist degree=uniform rpb_spherical=false | — | 未実行 | — |
+| EXP-0004 | C1: 走査候補 + cos + 球面の相対幾何 | select=cos degree=uniform | — | 未実行 | — |
 | EXP-0005 | C2: + feature 次数 | select=cos degree=feature | — | 未実行 | — |
 | EXP-0006 | C3: + 親の符号量の次数 | select=cos degree=parent_bits | — | 未実行 | — |
 | EXP-0007 | D: 距離比例の次数 | select=cos degree=range | — | 未実行 | — |
