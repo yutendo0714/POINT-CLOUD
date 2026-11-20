@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0035
+description: "C1g + compression-specific adaptive degree (parent code bits), mean 12"
+tags: [scratch, C1g, adaptive-degree, parent-bits, geometric-selection]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: parent_bits, k_mean: 12}

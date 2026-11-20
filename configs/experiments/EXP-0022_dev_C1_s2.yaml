@@ -1,11 +1,11 @@
 base: configs/experiments/_dev_base.yaml
 exp_id: EXP-0022
-description: "(from scratch) C1 at s0/s1 and also on the propagated features (s2); one graph per level shared by all sites"
-tags: [scratch, S-C1s2, direction-A, direction-B, scan, cos]
+description: "(from scratch) C1g + s2 (A + B): C1g at s0/s1 and on the propagated features (s2); one graph per level shared by all sites"
+tags: [scratch, C1g-s2, direction-A, direction-B, scan, geometric-selection]
 model:
   ctx:
     min_bitdepth: 11
     sites:
-      s0: {name: gfa3d, select: cos, degree: uniform, k_mean: 12}
-      s1: {name: gfa3d, select: cos, degree: uniform, k_mean: 12}
-      s2: {name: gfa3d, select: cos, degree: uniform, k_mean: 12}
+      s0: {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}
+      s1: {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}
+      s2: {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}

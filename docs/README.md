@@ -22,7 +22,7 @@
 | ID | 内容 | 状態 | wandb |
 |---|---|---|---|
 | [EXP-0001](experiments/EXP-0001_elic_repro_samples.md) | ELiC 公式重みの動作確認（同梱サンプル） | 完了 | [KITTI](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o8qnk1zt) / [Ford](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/eo0anshv) |
-| [EXP-0002〜0033](experiments/EXP-0002-0008_dev_ladder.md) | 開発プロトコルでの比較（すべてゼロから。H1〜H7、seed 違い、100k での確認） | 実行中（A は完了。途中経過で C1 が 16 bit で A 比 −6.5%） | group M4-dev-ablation |
+| [EXP-0002〜0038](experiments/EXP-0002-0008_dev_ladder.md) | 開発プロトコルでの比較（すべてゼロから 40k） | 15 本完了。**C1g（走査候補 + 距離選別 + 球面幾何）が BD-rate −4.27%（16 bit で −8.6%）で最良**。GLIC のコサイン選別と適応次数は効果なし。続きを実行中 | group M4-dev-ablation |
 | [EXP-0009 / 0010](experiments/EXP-0009-0010_m1_testset.md) | 公式 ELiC と G-PCC アンカー（テストセット） | 完了（ELiC は G-PCC 比 −24.3%。論文との差は未解決） | [0009](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/goqocqv5) / [0010](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/gz35eoxr) |
 | [EXP-0011](experiments/EXP-0011_codec_roundtrip.md) | 実符号化の往復検証（GFA-3D や球面 PE 込みで復号できるか） | 完了（すべて完全一致） | — |
 | [EXP-S](experiments/EXP-S_screening.md) | スクリーニング（中止。実行前に取り消し、ADR-0005） | 中止 | — |
@@ -42,3 +42,4 @@
 | [ADR-0003](decisions/ADR-0003_datasets_protocol.md) | データセットと評価プロトコル |
 | [ADR-0004](decisions/ADR-0004_gfa3d_design.md) | GFA-3D（グラフ文脈モジュール）の設計 |
 | [ADR-0005](decisions/ADR-0005_proper_training_for_decisions.md) | 判断に使う実験は、簡易版にせずゼロからの適切な学習で行う |
+| [ADR-0006](decisions/ADR-0006_geometric_selection_over_feature_similarity.md) | 近傍の選別は幾何（距離）を基本にし、以後は C1g を土台にする |

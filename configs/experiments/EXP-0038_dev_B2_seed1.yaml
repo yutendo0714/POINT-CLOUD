@@ -1,0 +1,7 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0038
+seed: 1
+description: "B2 from scratch with seed 1 (replicate of EXP-0012)"
+tags: [scratch, B2, seed-replicate, spherical-geometry]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist, degree: uniform, k_mean: 12, rpb_spherical: true}

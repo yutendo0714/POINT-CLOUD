@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0036
+description: "C1g with a larger neighbour budget (uniform degree 24 instead of 12) - does more context still help?"
+tags: [scratch, C1g, budget, geometric-selection]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 24}

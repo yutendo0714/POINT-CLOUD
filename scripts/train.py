@@ -46,6 +46,12 @@ def main() -> None:
     ap.add_argument("--set", nargs="*", default=[], help="overrides, e.g. train.max_steps=100 exp_id=TEST")
     args = ap.parse_args()
     cfg = load_config(args.config)
+    # Deferred runs: a queued experiment is skipped while outputs/queue/skip/<exp_id> exists
+    # (lets running tmux queues pass over it; a later queue re-runs it after removing the marker).
+    skip = ROOT / "outputs" / "queue" / "skip" / str(cfg.get("exp_id"))
+    if skip.exists():
+        print(f"[train] {cfg.get('exp_id')} deferred ({skip} exists) - skipping", flush=True)
+        return
     for kv in args.set:
         key, val = kv.split("=", 1)
         node = cfg
