@@ -1,0 +1,7 @@
+base: configs/experiments/_dev_offset_base.yaml
+exp_id: EXP-0061
+description: "HB-33 O-C1g: offset network + GFA-3D (scan candidates, distance selection, spherical geometry, k=12) after the first convolution"
+tags: [scratch, hypothesis-bank, HB-33, offset, O-C1g]
+model:
+  ctx: {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}
+  ctx_where: [first]

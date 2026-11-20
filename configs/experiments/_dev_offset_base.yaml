@@ -1,0 +1,33 @@
+# Development protocol for post-decoding offset networks (HB-33): same split, data order and augmentation as
+# the codec runs (ADR-0003). posQ 4..64 are ELiC's rates (16..12 bit) - all our codecs are lossless there, so
+# the decoded cloud is the posQ grid and no codec is needed. (Upstream SparsePCGC trained its offset model
+# ~80k steps x batch 4 on posQ 16..256; this is a shorter, identical budget for every variant.)
+task: offset
+group: M4-dev-offset
+seed: 0
+model:
+  name: offset
+  channels: 128
+  kernel_size: 5
+  block_layers: 3
+data:
+  root: data/semantickitti
+  train_seqs: dev_train
+  train_stride: 1
+  val_seqs: dev_val
+  val_stride: 10
+  val_max_frames: 200
+  augment: true
+  num_workers: 3
+train:
+  max_steps: 40000
+  lr: 4.0e-4
+  lr_decay: 0.1
+  lr_decay_steps: [30000, 37000]
+  amp: true
+  posq_list: [4, 8, 16, 32, 64]
+  log_every: 100
+  val_every: 10000
+  ckpt_every: 5000
+val:
+  posq: [4, 16, 64]

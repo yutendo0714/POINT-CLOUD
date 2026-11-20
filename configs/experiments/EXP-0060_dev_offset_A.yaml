@@ -1,0 +1,4 @@
+base: configs/experiments/_dev_offset_base.yaml
+exp_id: EXP-0060
+description: "HB-33 O-A: SparsePCGC's offset network (TorchSparse port) trained from scratch on the dev protocol - the reference for graph context in the offset network"
+tags: [scratch, hypothesis-bank, HB-33, offset, O-A]

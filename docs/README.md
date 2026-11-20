@@ -29,6 +29,7 @@
 | [EXP-0011](experiments/EXP-0011_codec_roundtrip.md) | 実符号化の往復検証（GFA-3D や球面 PE 込みで復号できるか） | 完了（すべて完全一致） | — |
 | [EXP-0054](experiments/EXP-0054_sparsepcgc_vs_elic_same_frames.md) | SparsePCGC（公式の重み）の再現と、ELiC との同じフレーム・同じ指標での比較。オフセット補正の効き（HB-33 の土台） | 実行中 | group EXP-0054 |
 | [EXP-0055](experiments/EXP-0055_elic_plus_offset.md) | ELiC の復号結果に SparsePCGC のオフセット補正を後付け（学習なし、HB-34） | 実行中 | group EXP-0055 |
+| [EXP-0060〜0062](experiments/EXP-0060-0062_dev_offset.md) | 復号後のオフセット補正にグラフ文脈（HB-33、非可逆の方向 A） | 計画（実装済み） | group M4-dev-offset |
 | [EXP-S](experiments/EXP-S_screening.md) | スクリーニング（中止。実行前に取り消し、ADR-0005） | 中止 | — |
 
 ## 分析

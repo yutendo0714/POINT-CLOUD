@@ -73,6 +73,10 @@ def main() -> None:
         for p in parents:
             node = node.setdefault(p, {})
         node[leaf] = yaml.safe_load(val)
+    if cfg.get("task", "codec") == "offset":   # post-decoding offset networks (HB-33)
+        from pcc.engine.train_offset import run_offset_training
+        run_offset_training(cfg, use_wandb=not args.no_wandb)
+        return
     from pcc.engine.train import run_training
     run_training(cfg, use_wandb=not args.no_wandb)
 

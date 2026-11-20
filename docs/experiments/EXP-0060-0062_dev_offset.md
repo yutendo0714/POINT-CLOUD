@@ -1,0 +1,53 @@
+# EXP-0060〜0062: 復号後のオフセット補正にグラフ文脈を入れる（HB-33、開発プロトコル）
+
+- 日付: 2026-11-21 〜
+- マイルストーン / ブランチ: m4/gfa3d
+- wandb: run 名は実験 ID（group: M4-dev-offset）
+- 出力: `outputs/runs/EXP-0060/` 〜 `EXP-0062/`
+- 状態: 計画（実装済み。GPU で動作を確認してからキューに入れる）
+
+## 目的・仮説
+非可逆の方向 A。GLIC の synthesis 変換にあたるのは、復号した格子点の位置を補正するネットワーク。そこに GFA-3D（C1g 型）を入れると、補正が良くなるか。
+
+- 土台: SparsePCGC のオフセット補正のネットワーク。疎な畳み込み（5³、128 チャンネル、Inception-ResNet × 3）で、8.28M パラメータ。
+  - TorchSparse に移植して、公式の重みで ME の出力と一致することを確かめる（`tests/test_offset_port.py`）。
+- なぜ効くかもしれないか:
+  - LiDAR の点は、レーザーごとに仰角が決まったリング上に並ぶ。
+  - 走査の近傍（同じ列・同じリングの点）と球面の相対幾何を見れば、ボクセル内の位置（特に z）を、畳み込みの窓より広い範囲から推定できるかもしれない。
+- 私たちのコーデックはどれも、その posQ では可逆。だから、復号した点群はその posQ の格子そのもので、補正は**符号量を変えずに歪みだけを変える**。
+  - 比較は、同じ posQ（同じビット）での D1 / D2 の PSNR。
+  - 補正はコーデックと独立なので、学習も評価もコーデックを動かさずにできる。
+
+## 設定（`configs/experiments/_dev_offset_base.yaml`）
+| 項目 | 値 |
+|---|---|
+| データ | SemanticKITTI。学習は 00〜07、09、10。検証は 08 の 10 フレームおき、200 フレーム。1 mm、重複点を除く。z 軸まわりのランダム回転。データ順はコーデックの学習と同じ専用の generator |
+| 目標 | posQ ∈ {4, 8, 16, 32, 64} ごとに、格子 q = round(x / posQ) と、ボクセル内の点の平均位置（x / posQ − q）。upstream の merge_points と同じ |
+| 損失 | posQ ごとの MSE の和（upstream の OffsetTrainer と同じ） |
+| 学習 | 40k ステップ、Adam 4e-4、30k と 37k で ×0.1、AMP、バッチ 1 |
+| 検証 | posQ 4 / 16 / 64 でのオフセットの MSE。格子のまま（オフセット 0）と比べた改善量 10 log10(MSE_grid / MSE) |
+| 最終評価 | [scripts/eval/eval_offset.py](../../scripts/eval/eval_offset.py): 検証フレームでの D1 / D2（pc_error、peak 30000、参照は Open3D kNN=16 の法線）。格子のまま、公式の重み、各変種で比べる |
+
+| ID | 変種 |
+|---|---|
+| EXP-0060 | O-A: オフセット補正のネットワークだけ（ゼロから） |
+| EXP-0061 | O-C1g: 最初の畳み込みの後に GFA-3D（走査候補、距離選別、球面幾何、k̄=12） |
+| EXP-0062 | O-C1g×2: 最初の畳み込みの後と、ResNet ブロックの後の 2 か所 |
+
+- upstream の公式の重みは、約 80k ステップ × バッチ 4 で、posQ 16〜256 で学習されている。ここでは全変種で同じ、短めの予算にする。
+  - 公式の重みは参考の基準点。判断は、同じ予算の O-A と O-C1g の比較で行う。
+- 40k での順位が長い学習で保たれるかは、別に確かめる（ADR-0005）。
+
+## 実行コマンド
+```bash
+source env/activate.sh
+python scripts/train.py configs/experiments/EXP-0060_dev_offset_A.yaml   # task: offset
+python scripts/eval/eval_offset.py --exp-id EXP-0060 --frames dev_val --model grid --model official \
+    --model O-A=outputs/runs/EXP-0060/model_final.pt
+```
+
+## 結果
+（未実行）
+
+## 考察
+（結果のあとで）
