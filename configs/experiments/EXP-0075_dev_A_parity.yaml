@@ -1,0 +1,8 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0075
+description: "HB-48: ELiC with ELiCv2's octant grouping - Q1 = children {1,2,4,7}, Q2 = {0,3,5,6} (3D checkerboard) instead of the low / high nibble; BoE centres recomputed for this split"
+tags: [scratch, hypothesis-bank, HB-48, octant-grouping, A]
+model:
+  octant_grouping: parity
+boe:
+  centers: outputs/runs/BOE-dev-parity/Centers_5.npy   # scripts/compute_boe_centers_cpu.py --grouping parity

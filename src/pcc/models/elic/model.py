@@ -131,14 +131,55 @@ class ELiCCore(nn.Module):
 CtxBuilder = Callable[[int], "tuple[nn.Module | None, nn.Module | None]"]
 
 
+# HB-48: order in which the 8 children are split into the two coded groups Q1 (first 4) and Q2 (last 4).
+# "nibble" = upstream ELiC (Q1 = O & 0xF, Q2 = O >> 4: one half of the 2x2x2 block, then the other half);
+# "parity" = ELiCv2's grouping {1,2,4,7} | {0,3,5,6} (odd / even popcount of the child index = a 3D checkerboard,
+# so every Q2 child has its three face neighbours of the block in Q1; independent of the axis order).
+OCTANT_ORDERS = {"nibble": (0, 1, 2, 3, 4, 5, 6, 7), "parity": (1, 2, 4, 7, 0, 3, 5, 6)}
+
+
+def occupancy_luts(grouping: str) -> tuple[torch.Tensor, torch.Tensor]:
+    """(256,) forward / inverse lookup tables: coded symbol O' (bit j = child order[j] of O) <-> occupancy O."""
+    order = OCTANT_ORDERS[grouping]
+    o = torch.arange(256)
+    fwd = torch.zeros(256, dtype=torch.long)
+    for j, c in enumerate(order):
+        fwd |= ((o >> c) & 1) << j
+    inv = torch.empty_like(fwd)
+    inv[fwd] = o
+    return fwd, inv
+
+
+def split_occupancy(x_O: torch.Tensor, grouping: str = "nibble", lut: torch.Tensor | None = None):
+    """Occupancy codes -> (Q1, Q2) coded symbols (4 bits each)."""
+    if grouping == "nibble":
+        return x_O & 0xF, x_O >> 4
+    c = lut[x_O.long()].to(x_O.dtype)
+    return c & 0xF, c >> 4
+
+
+def merge_occupancy(s0: torch.Tensor, s1: torch.Tensor, grouping: str = "nibble", inv: torch.Tensor | None = None):
+    """Decoded (Q1, Q2) symbols -> occupancy codes (int32)."""
+    c = (s1 * 16 + s0).int()
+    return c if grouping == "nibble" else inv[c.long()].int()
+
+
 class ELiC(nn.Module):
     """ELiC with Bag-of-Encoders (K selectable cores + 1 base core for bit depths <= 6)."""
 
     def __init__(self, channels: int = 32, kernel_size: int = 3, K: int = 5,
-                 ctx_builder: CtxBuilder | None = None, ctx_min_bitdepth: int = 99):
+                 ctx_builder: CtxBuilder | None = None, ctx_min_bitdepth: int = 99,
+                 octant_grouping: str = "nibble"):
         super().__init__()
         self.channels, self.kernel_size, self.K = channels, kernel_size, K
         self.ctx_min_bitdepth = ctx_min_bitdepth
+        if octant_grouping not in OCTANT_ORDERS:
+            raise ValueError(f"octant_grouping {octant_grouping!r}; choose from {sorted(OCTANT_ORDERS)}")
+        self.octant_grouping = octant_grouping
+        if octant_grouping != "nibble":   # not in the state dict: official checkpoints load unchanged
+            fwd, inv = occupancy_luts(octant_grouping)
+            self.register_buffer("occ_lut", fwd, persistent=False)
+            self.register_buffer("occ_inv", inv, persistent=False)
         self.register_buffer("centers", torch.zeros(K, 32))
         # Build all ELiC cores first so that their initialisation consumes the RNG exactly as plain ELiC does
         # (fair A-vs-B/C comparisons: identical ELiC weights at init), then attach the context modules.
@@ -201,8 +242,11 @@ class ELiC(nn.Module):
         details = []
         for i, (x_C, x_O) in enumerate(levels):
             b = 2 + i
-            x_O_s0 = x_O & 0xF
-            x_O_s1 = x_O >> 4
+            if self.octant_grouping == "nibble":
+                x_O_s0 = x_O & 0xF
+                x_O_s1 = x_O >> 4
+            else:
+                x_O_s0, x_O_s1 = split_occupancy(x_O, self.octant_grouping, self.occ_lut)
             enc_idx = self.K if b <= 6 else self.select_encoder_index(x_O_s0, x_O_s1)
             level = None
             if b >= self.ctx_min_bitdepth:

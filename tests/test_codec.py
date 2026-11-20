@@ -53,3 +53,18 @@ def test_roundtrip(ctx, posq):
     assert r["exact"], r
     # actual bitstream is within 1% (+ header) of the model's estimated rate
     assert r["bpp"] <= r["est_bpp"] * 1.01 + 0.05, r
+
+
+@pytest.mark.parametrize("ctx", [None, dict(name="gfa3d", min_bitdepth=11, where=["s0", "s1"], select="dist_all")])
+def test_roundtrip_parity_grouping(ctx):
+    """HB-48 (ELiCv2-style octant grouping {1,2,4,7} | {0,3,5,6}): real coding stays exactly decodable."""
+    from pcc.coding.codec import roundtrip
+    from pcc.engine.evaluate import frame_bxyz
+    from pcc.models.elic import load_official_checkpoint
+    from pcc.models.factory import build_model
+
+    m = build_model(dict(channels=32, kernel_size=3, K=5, ctx=ctx, octant_grouping="parity")).cuda().eval()
+    load_official_checkpoint(m, str(CKPT))   # weights trained for the nibble split: rate is worse, decoding exact
+    bxyz = _crop(frame_bxyz(str(SAMPLE), 16, False, "cuda"), 16, 20.0)
+    r = roundtrip(m, bxyz, 16)
+    assert r["exact"], r

@@ -57,11 +57,12 @@ def seed_everything(seed: int) -> None:
     torch.cuda.manual_seed_all(seed)
 
 
-def compute_boe_centers(files: list[str], K: int, device: str, posq: float = 4, seed: int = 0) -> np.ndarray:
+def compute_boe_centers(files: list[str], K: int, device: str, posq: float = 4, seed: int = 0,
+                        grouping: str = "nibble") -> np.ndarray:
     hists = []
     for f in files:
         bxyz = frame_bxyz(f, posq, prequantized=False, device=device)
-        hists += [h.cpu().numpy() for _, h in level_histograms(bxyz)]
+        hists += [h.cpu().numpy() for _, h in level_histograms(bxyz, grouping=grouping)]
     return fit_centers(np.stack(hists), K=K, seed=seed)
 
 

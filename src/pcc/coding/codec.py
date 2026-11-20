@@ -20,7 +20,7 @@ import torch.nn.functional as F
 
 from pcc.models.elic import ELiC, LevelInfo
 from pcc.models.elic import morton as mt
-from pcc.models.elic.model import node_bits
+from pcc.models.elic.model import merge_occupancy, node_bits, split_occupancy
 
 UP = Path(__file__).resolve().parents[3] / "third_party" / "ELiCv1"
 _AC = None
@@ -62,7 +62,10 @@ def encode(model: ELiC, bxyz: torch.Tensor, posq: int) -> bytes:
     feats_prop, parent_bits, enc_idx = None, None, []
     for i, (x_C, x_O) in enumerate(levels):
         b = 2 + i
-        s0, s1 = x_O & 0xF, x_O >> 4
+        if getattr(model, "octant_grouping", "nibble") == "nibble":
+            s0, s1 = x_O & 0xF, x_O >> 4
+        else:   # HB-48: parity grouping of the children
+            s0, s1 = split_occupancy(x_O, model.octant_grouping, model.occ_lut)
         k = model.K if b <= 6 else model.select_encoder_index(s0, s1)
         core = model.BoE[k]
         level = _level_info(model, x_C[:, 1:], b, B, posq, parent_bits)
@@ -108,6 +111,8 @@ def decode(model: ELiC, data: bytes, device: str = "cuda") -> tuple[torch.Tensor
         x, lg1 = core.stage2(x, s0, level)
         s1 = dec.decode_chunk(cdf16(lg1)).to(device).long()
         x_O = (s1 * 16 + s0).int()
+        if getattr(model, "octant_grouping", "nibble") != "nibble":
+            x_O = merge_occupancy(s0, s1, model.octant_grouping, model.occ_inv)
         if i < n_lv - 1:
             feats = core.stage3(x, s1, level)
             nb = node_bits(lg0, s0) + node_bits(lg1, s1)

@@ -24,7 +24,8 @@ def build_model(mcfg: dict):
     if name != "elic":
         raise ValueError(f"unknown model {name!r}")
     return ELiC(channels=int(mcfg.get("channels", 32)), kernel_size=int(mcfg.get("kernel_size", 3)),
-                K=int(mcfg.get("K", 5)), ctx_builder=builder, ctx_min_bitdepth=min_b)
+                K=int(mcfg.get("K", 5)), ctx_builder=builder, ctx_min_bitdepth=min_b,
+                octant_grouping=str(mcfg.get("octant_grouping", "nibble")))
 
 
 def _build_offset(mcfg: dict):

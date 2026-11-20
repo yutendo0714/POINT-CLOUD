@@ -76,7 +76,8 @@ class GFA3D(nn.Module):
                  rel_pos_value: bool = True, ffn_ratio: float = 2.0, use_checkpoint: bool = True,
                  share_graph: bool = True, use_local: bool = True, global_k: int = 0,
                  select_coarse: str | None = None, coarse_below: int = 0, geo_fourier: int = 0,
-                 global_quota: int = 0, dist_weights=None, sph_weights=(1.0, 1.0, 1.0)):
+                 global_quota: int = 0, dist_weights=None, sph_weights=(1.0, 1.0, 1.0),
+                 rope: str | None = None, rope_max: float = 1024.0, rope_base: float = 4.0):
         super().__init__()
         assert channels % heads == 0
         # cos       : GLIC - rank candidates by cosine similarity of the block input (raw features)
@@ -101,6 +102,16 @@ class GFA3D(nn.Module):
         # any local selection (e.g. distance: "local geometry + global content"); 0 = shared budget (EXP-0020).
         self.dist_weights = None if dist_weights is None else tuple(float(w) for w in dist_weights)
         self.sph_weights = tuple(float(w) for w in sph_weights)
+        # HB-47 (SPEM): multi-frequency spherical RoPE - q and k of every node are rotated by its azimuth and
+        # elevation (frequencies rope_max / rope_base^f), so the content similarity depends on the relative angles.
+        # Rotations keep the norms (GFA's cosine attention). Per head: d/4 frequencies for each angle.
+        assert rope in (None, "sph"), rope
+        self.rope = rope
+        hd = channels // heads
+        assert rope is None or hd % 4 == 0, "rope needs a head dimension divisible by 4"
+        nf = hd // 4
+        self.register_buffer("rope_freqs", torch.tensor([rope_max / rope_base ** f for f in range(nf)]),
+                             persistent=False)
         self.global_quota = int(global_quota)
         if self.global_quota:
             assert global_k > 0 and select != "hybrid" and select_coarse is None, "global_quota needs global_k"
@@ -311,13 +322,27 @@ class GFA3D(nn.Module):
         return score
 
     # ------------------------------------------------------------------ aggregation
-    def _aggregate(self, x, src, dst, indptr, geo):
+    def _rotate(self, t: torch.Tensor, az: torch.Tensor, el: torch.Tensor) -> torch.Tensor:
+        """RoPE on (N, H, d): pairs [0, d/2) rotated by azimuth * freqs, pairs [d/2, d) by elevation * freqs."""
+        N, H, d = t.shape
+        fr = self.rope_freqs.double()   # float64: angles reach ~3e3 rad, where float32 resolves only ~2e-4 rad
+        ang = torch.cat([az.double()[:, None] * fr, el.double()[:, None] * fr], dim=1)   # (N, d/2)
+        c, s_ = torch.cos(ang).to(t.dtype)[:, None, :], torch.sin(ang).to(t.dtype)[:, None, :]
+        t1, t2 = t[..., 0::2], t[..., 1::2]
+        out = torch.empty_like(t)
+        out[..., 0::2] = t1 * c - t2 * s_
+        out[..., 1::2] = t1 * s_ + t2 * c
+        return out
+
+    def _aggregate(self, x, src, dst, indptr, geo, ang=None):
         N, C, H = x.shape[0], self.C, self.H
         h = self.norm1(x)
         # normalise per node (N rows) instead of per edge (E rows): cosine logits become plain dot products
         q = F.normalize(self.q(h).view(N, H, C // H).float(), dim=-1)
         kv = self.kv(h).view(N, 2, H, C // H)
         k = F.normalize(kv[:, 0].float(), dim=-1)
+        if ang is not None:   # HB-47: spherical RoPE (per node, before gathering the edges)
+            q, k = self._rotate(q, *ang), self._rotate(k, *ang)
         v = kv[:, 1]
         scale = torch.exp(torch.clamp(self.logit_scale, max=math.log(100.0)))
         g = self.geo_mlp(geo)
@@ -331,18 +356,22 @@ class GFA3D(nn.Module):
         return x + self.ffn(self.norm2(x))
 
     def forward(self, x: torch.Tensor, level) -> torch.Tensor:
+        # every setting that changes the graph or the edge geometry is part of the key (modules at the same level
+        # share a graph only when they would build the same one)
         gkey = ("graph", self.select_for(level), self.degree, self.k_mean, self.rpb_spherical) \
-            + tuple(sorted(self.cand_kw.items())) + ((("fourier", self.geo_fourier),) if self.geo_fourier else ())
+            + tuple(sorted(self.cand_kw.items())) + ((("fourier", self.geo_fourier),) if self.geo_fourier else ()) \
+            + (("deg", self.diff_scale, self.k_min, self.global_quota, self.dist_weights, self.sph_weights),)
         if self.share_graph and gkey in level.cache:
-            src, dst, indptr, geo = level.cache[gkey]
+            src, dst, indptr, geo, sph = level.cache[gkey]
         else:
             src, dst, indptr, sph = self.build_graph(x.detach(), level)
             # spherical deltas are zeros when the sensor origin is unknown (posq not given)
             geo = self._edge_geometry(level.coords, src, dst, sph)
             if self.share_graph:
-                level.cache[gkey] = (src, dst, indptr, geo)
+                level.cache[gkey] = (src, dst, indptr, geo, sph)
         if dst.numel() == 0:
             return x
+        ang = (sph[1].float(), sph[2].float()) if (self.rope is not None and sph is not None) else None
         if self.use_checkpoint and self.training and torch.is_grad_enabled():
-            return checkpoint(self._aggregate, x, src, dst, indptr, geo, use_reentrant=False)
-        return self._aggregate(x, src, dst, indptr, geo)
+            return checkpoint(self._aggregate, x, src, dst, indptr, geo, ang, use_reentrant=False)
+        return self._aggregate(x, src, dst, indptr, geo, ang)
