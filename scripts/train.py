@@ -39,6 +39,21 @@ def load_config(path: str) -> dict:
     return cfg
 
 
+def claim_reservation(exp_id: str):
+    """Claim one unclaimed outputs/queue/reserve/<name> (atomic rename); returns the claimed path or None."""
+    res = ROOT / "outputs" / "queue" / "reserve"
+    for f in sorted(res.glob("*")) if res.exists() else []:
+        if ".claimed-" in f.name:
+            continue
+        target = f.with_name(f"{f.name}.claimed-{exp_id}")
+        try:
+            os.rename(f, target)
+            return target
+        except FileNotFoundError:   # another run claimed it first
+            continue
+    return None
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("config")
@@ -52,20 +67,20 @@ def main() -> None:
     if skip.exists():
         print(f"[train] {cfg.get('exp_id')} deferred ({skip} exists) - skipping", flush=True)
         return
-    # GPU hold: while outputs/queue/hold or any file in outputs/queue/holds/ exists (one per evaluation that
-    # needs the slot), a starting run waits. This frees a GPU slot without interrupting running trainings;
-    # the run itself is unchanged.
-    def holds() -> list:
-        q = ROOT / "outputs" / "queue"
-        return [p for p in [q / "hold", *sorted((q / "holds").glob("*"))] if p.exists()]
-
-    if holds():
-        import time
-        print(f"[train] {cfg.get('exp_id')} waiting for {[p.name for p in holds()]} ({time.strftime('%F %T')})",
-              flush=True)
-        while holds():
-            time.sleep(30)
-        print(f"[train] {cfg.get('exp_id')} hold released ({time.strftime('%F %T')})", flush=True)
+    # GPU slot reservation (one slot per evaluation, the running trainings are never interrupted):
+    # an evaluation that needs a GPU slot creates outputs/queue/reserve/<name>. The first run that starts claims
+    # it (atomic rename to <name>.claimed-<exp_id>) and waits until the evaluation deletes the claimed file;
+    # later runs start normally. (The former global hold - outputs/queue/hold, holds/* - blocked every starting
+    # run and could idle several slots; new runs no longer honour it.) PCC_IGNORE_HOLD=1: manual tests.
+    if os.environ.get("PCC_IGNORE_HOLD") != "1":
+        claimed = claim_reservation(str(cfg.get("exp_id")))
+        if claimed is not None:
+            import time
+            print(f"[train] {cfg.get('exp_id')} gave its GPU slot to {claimed.name.split('.claimed-')[0]} "
+                  f"({time.strftime('%F %T')}); waiting", flush=True)
+            while claimed.exists():
+                time.sleep(30)
+            print(f"[train] {cfg.get('exp_id')} slot returned ({time.strftime('%F %T')})", flush=True)
     for kv in args.set:
         key, val = kv.split("=", 1)
         node = cfg

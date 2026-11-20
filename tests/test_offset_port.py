@@ -18,7 +18,12 @@ pytestmark = [pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CU
               pytest.mark.skipif(not (REF.exists() and CKPT.exists()), reason="reference / checkpoint missing")]
 
 
-def test_offset_port_matches_minkowski():
+@pytest.mark.parametrize("tf32", [False, True])
+def test_offset_port_matches_minkowski(tf32):
+    """TF32 off: exact up to fp32 summation order (the reference is ME on the CPU in fp32).
+    TF32 on (TorchSparse's default on sm >= 80, used in training): ~1e-3 relative deviations."""
+    import torchsparse.backends as tsb
+
     from pcc.models.offset import OffsetNet, load_official_offset
 
     ref = np.load(REF)
@@ -26,11 +31,17 @@ def test_offset_port_matches_minkowski():
     load_official_offset(model, str(CKPT))
     q = torch.from_numpy(ref["q"]).cuda()
     bxyz = torch.cat([torch.zeros_like(q[:, :1]), q], dim=1).int()
-    with torch.no_grad():
-        off = model(bxyz).cpu().numpy()
+    saved = tsb.allow_tf32
+    tsb.allow_tf32 = tf32
+    try:
+        with torch.no_grad():
+            off = model(bxyz).cpu().numpy()
+    finally:
+        tsb.allow_tf32 = saved
     want = ref["offset"]
     err = np.abs(off - want)
-    assert err.max() < 1e-3 and err.mean() < 1e-5, (err.max(), err.mean())
+    tol = (1e-2, 1e-3) if tf32 else (1e-4, 1e-6)
+    assert err.max() < tol[0] and err.mean() < tol[1], (err.max(), err.mean())
 
 
 def test_context_hook_is_identity_at_init():
