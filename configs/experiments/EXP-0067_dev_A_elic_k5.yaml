@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0067
+description: "HB-36: ELiC with 5x5x5 kernels (receptive field) from scratch - SparsePCGC (5^3) beats ELiC from posQ 16 down on the same frames (EXP-0054)"
+tags: [scratch, hypothesis-bank, HB-36, kernel-size, A-k5]
+model:
+  kernel_size: 5
