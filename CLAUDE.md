@@ -1,7 +1,7 @@
 # POINT-CLOUD — 作業ルール
 
 疎な LiDAR 点群のジオメトリ圧縮を研究・実験するプロジェクト。
-現在のテーマ: GLIC のアイデア（どこを見るか・何点見るかの適応的なグラフ集約）を活用して、疎な LiDAR のジオメトリ圧縮の性能を上げる。ベースの手法は未固定（最初の試験台は ELiC）。
+現在のテーマ: GLIC のアイデア（どこを見るか・何点見るかの適応的なグラフ集約）を活用して、疎な LiDAR のジオメトリ圧縮の性能を上げる。ベースの手法は未固定（最初の試験台は ELiC）。いろいろな可能性を検討したうえで、最終的には SOTA を目指す。
 全体像は [docs/research/00_overview.md](docs/research/00_overview.md)。
 方針の原典は [提案書](docs/research/proposal_GLIC_sparse_lidar_2026-11-18.txt)。ベース、A（特徴変換）/ B（占有予測）、可逆 / 非可逆は**まだ固定せず、可能性を探りながら**進める。試したことと空白は [04_design_space_coverage](docs/research/04_design_space_coverage.md) で管理する。
 
