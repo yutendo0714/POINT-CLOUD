@@ -1,11 +1,11 @@
-"""RENO port sanity with the official checkpoint.
+"""The RENO port (src/pcc/models/reno) must reproduce upstream RENO's estimated rate exactly.
 
-A direct comparison with upstream network.py is not possible here: upstream builds its hierarchy with
-FOG (stride-2 TorchSparse convolutions), which under the TorchSparse build of this environment drops
-parents from the second downsampling on (checked 2026-11-20). The port uses ELiC's Morton hierarchy
-(same coordinate/code sets, conventions checked line by line). With official weights, a faithful port
-must give rates close to ELiC's (RENO is reported slightly worse) and far below an untrained model.
+Upstream RENO builds its hierarchy with strided TorchSparse convolutions (FOG), which require the kernel-map
+mode its own scripts set (kmap_mode = "hashmap"; the library default "hashmap_on_the_fly" mis-handles the
+repeated downsampling). Upstream also needs duplicate-free coordinates. Our port uses ELiC's Morton hierarchy
+(no strided convolutions), so it is independent of the mode.
 """
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,18 +24,28 @@ def _crop(bxyz, posq, radius_m):
 
 
 @pytest.mark.parametrize("posq", [4, 16, 64])
-def test_reno_official_weights_plausible(posq):
+def test_reno_port_matches_upstream(posq):
+    sys.path.insert(0, str(UP))
+    import network as up_network  # upstream third_party/RENO/network.py
+    from torchsparse import SparseTensor
+    from torchsparse.nn import functional as F
+
     from pcc.engine.evaluate import frame_bxyz
-    from pcc.models.elic import ELiC, load_official_checkpoint
     from pcc.models.reno import RENO, load_official_reno
 
-    reno = RENO(32, 3).cuda().eval()
-    load_official_reno(reno, str(UP / "model" / "SemanticKITTI" / "ckpt.pt"))
-    elic = ELiC(32, 3, 5).cuda().eval()
-    load_official_checkpoint(elic, str(ROOT / "third_party/ELiCv1/model/SemanticKITTI/ELiCv1_K5.pt"))
-    untrained = RENO(32, 3).cuda().eval()
-    bxyz = _crop(frame_bxyz(str(SAMPLE), posq, False, "cuda"), posq, 10.0)
-    with torch.no_grad():
-        r, e, u = (m(bxyz, posq=posq)["bpp"].item() for m in (reno, elic, untrained))
-    assert 1.0 <= r / e <= 1.25, (r, e)   # measured 2026-11-20: 1.104 / 1.049 / 1.044 at posQ 4 / 16 / 64
-    assert r < 0.6 * u, (r, u)
+    cfg = F.conv_config.get_default_conv_config()
+    cfg.kmap_mode = "hashmap"  # as in upstream compress.py / train.py
+    F.conv_config.set_global_conv_config(cfg)
+    try:
+        ckpt = UP / "model" / "SemanticKITTI" / "ckpt.pt"
+        up = up_network.Network(channels=32, kernel_size=3).cuda().eval()
+        up.load_state_dict(torch.load(ckpt))
+        ours = RENO(32, 3).cuda().eval()
+        load_official_reno(ours, str(ckpt))
+        bxyz = torch.unique(_crop(frame_bxyz(str(SAMPLE), posq, False, "cuda"), posq, 8.0), dim=0)
+        with torch.no_grad():
+            bpp_up = up(SparseTensor(coords=bxyz, feats=torch.ones((bxyz.shape[0], 1), device="cuda"))).item()
+            bpp_ours = ours(bxyz, posq=posq)["bpp"].item()
+        assert abs(bpp_up - bpp_ours) <= 1e-5 * bpp_up, (bpp_up, bpp_ours)  # 2026-11-20: rel. diff <= 1e-7
+    finally:
+        F.conv_config.set_global_conv_config(F.conv_config.get_default_conv_config())
