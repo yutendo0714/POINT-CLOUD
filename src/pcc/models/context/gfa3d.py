@@ -76,7 +76,7 @@ class GFA3D(nn.Module):
                  rel_pos_value: bool = True, ffn_ratio: float = 2.0, use_checkpoint: bool = True,
                  share_graph: bool = True, use_local: bool = True, global_k: int = 0,
                  select_coarse: str | None = None, coarse_below: int = 0, geo_fourier: int = 0,
-                 global_quota: int = 0):
+                 global_quota: int = 0, dist_weights=None, sph_weights=(1.0, 1.0, 1.0)):
         super().__init__()
         assert channels % heads == 0
         # cos       : GLIC - rank candidates by cosine similarity of the block input (raw features)
@@ -85,18 +85,22 @@ class GFA3D(nn.Module):
         # dist      : plain kNN (Cartesian candidates); dist_all: nearest among all candidates
         # anticos   : the opposite of GLIC - keep the *least* similar candidates (tests the redundancy hypothesis)
         # hybrid    : half of each node's quota by distance, the other half by cosine similarity among the rest
-        assert select in ("cos", "attn_topk", "anticos", "hybrid", "dist", "dist_all"), select
+        # dist_sph  : nearest in spherical coordinates (dr, r*daz, r*del; weights sph_weights) - HB-40
+        # dist_weights=(wx, wy, wz): anisotropic Cartesian distance for the geometric modes - HB-39
+        assert select in ("cos", "attn_topk", "anticos", "hybrid", "dist", "dist_all", "dist_sph"), select
         assert degree in deg.POLICIES, degree
         # HB-07: levels with bitdepth < coarse_below use select_coarse (bitdepth b is the same voxel size for
         # every posQ). Both modes must share one candidate set: no "dist" (Cartesian-only) and no global lattice.
         if select_coarse is not None:
-            assert select_coarse in ("cos", "attn_topk", "anticos", "hybrid", "dist_all"), select_coarse
+            assert select_coarse in ("cos", "attn_topk", "anticos", "hybrid", "dist_all", "dist_sph"), select_coarse
             assert select != "dist" and global_k == 0, "per-level selection needs one shared candidate set"
         self.select_coarse, self.coarse_below = select_coarse, int(coarse_below)
         self.geo_fourier = int(geo_fourier)
         # HB-37: global lattice candidates with their own quota - the local selection keeps its k_i, and the
         # global_quota most similar lattice nodes (cosine, GLIC's content selection) are added on top. Works with
         # any local selection (e.g. distance: "local geometry + global content"); 0 = shared budget (EXP-0020).
+        self.dist_weights = None if dist_weights is None else tuple(float(w) for w in dist_weights)
+        self.sph_weights = tuple(float(w) for w in sph_weights)
         self.global_quota = int(global_quota)
         if self.global_quota:
             assert global_k > 0 and select != "hybrid" and select_coarse is None, "global_quota needs global_k"
@@ -187,9 +191,8 @@ class GFA3D(nn.Module):
                 score = -score
         elif sel == "attn_topk":
             score = self._attn_scores(x, cand, level.coords, sph)
-        else:  # geometric (dist, dist_all, and the geometric half of hybrid): closest first
-            dvec = level.coords[cand.clamp_min(0)].float() - level.coords[:, None, :].float()
-            score = -dvec.pow(2).sum(-1)
+        else:  # geometric (dist, dist_all, dist_sph, and the geometric half of hybrid): closest first
+            score = self._geo_scores(cand, level, sph, sel)
         neg = -float("inf")
         if sel == "hybrid":
             # half of the quota: nearest candidates; the other half: most similar among the remaining ones
@@ -205,6 +208,23 @@ class GFA3D(nn.Module):
         return (*self._edges(keep, cand, glob, local, N, M1, dev, level, sel), sph)
 
     @torch.no_grad()
+    def _geo_scores(self, cand, level, sph, sel) -> torch.Tensor:
+        """(N, M) closeness of each candidate (higher = closer): Cartesian (optionally anisotropic) or spherical."""
+        if sel == "dist_sph" and sph is not None:
+            rng, az, el = sph
+            cj = cand.clamp_min(0)
+            r = rng[:, None]
+            dr = rng[cj] - r
+            daz = (torch.remainder(az[cj] - az[:, None] + math.pi, 2 * math.pi) - math.pi) * r
+            de = (el[cj] - el[:, None]) * r
+            wr, wa, we = self.sph_weights
+            return -(wr * dr.pow(2) + wa * daz.pow(2) + we * de.pow(2))
+        dvec = level.coords[cand.clamp_min(0)].float() - level.coords[:, None, :].float()
+        if self.dist_weights is None:
+            return -dvec.pow(2).sum(-1)
+        return -(dvec.pow(2) * torch.tensor(self.dist_weights, device=dvec.device)).sum(-1)
+
+    @torch.no_grad()
     def _keep_global_quota(self, x, cand, glob, valid, sel, level, sph, cplx) -> torch.Tensor:
         """(N, M1 + G) edge mask: k_i local candidates by the level's selection + global_quota lattice nodes."""
         N, dev, neg = x.shape[0], x.device, -float("inf")
@@ -215,8 +235,7 @@ class GFA3D(nn.Module):
         elif sel == "attn_topk":
             score = self._attn_scores(x, cand, level.coords, sph)
         else:
-            dvec = level.coords[cand.clamp_min(0)].float() - level.coords[:, None, :].float()
-            score = -dvec.pow(2).sum(-1)
+            score = self._geo_scores(cand, level, sph, sel)
         keep_l = valid & (_rank(torch.where(valid, score, torch.full_like(score, neg))) < k[:, None])
         vg = glob[None, :] != torch.arange(N, device=dev)[:, None]
         xn = F.normalize(x.float(), dim=1)
