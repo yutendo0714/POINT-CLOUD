@@ -151,3 +151,35 @@ def test_global_quota_and_gpool(ctx):
         scaler.step(opt)
         scaler.update()
         assert torch.isfinite(loss)
+
+
+def test_entropy_degree_s1():
+    """HB-10: the s1 module allocates degrees from the Q1 logits cached by stage 1; identity at init; AMP steps."""
+    from pcc.engine.evaluate import frame_bxyz
+    from pcc.models.elic import ELiC, load_official_checkpoint
+    from pcc.models.factory import build_model
+
+    ctx = dict(min_bitdepth=11, sites=dict(s0=dict(name="gfa3d", select="dist_all", degree="uniform"),
+                                           s1=dict(name="gfa3d", select="dist_all", degree="entropy")))
+    base = ELiC(32, 3, 5).cuda().eval()
+    load_official_checkpoint(base, str(CKPT))
+    ours = build_model(dict(channels=32, kernel_size=3, K=5, ctx=ctx)).cuda().eval()
+    load_official_checkpoint(ours, str(CKPT))
+    bxyz = frame_bxyz(str(SAMPLE), 4, False, "cuda")
+    with torch.no_grad():
+        a = base(bxyz, posq=4)["bpp"].item()
+        b = ours(bxyz, posq=4)["bpp"].item()
+    assert abs(a - b) <= 1e-6 * a, (a, b)
+    s1 = ours.BoE[0].ctx_s1
+    assert s1.last_stats and 6 <= s1.last_stats["mean_degree"] <= 13, s1.last_stats
+    ours.train()
+    opt = torch.optim.Adam(ours.parameters(), lr=1e-3)
+    scaler = torch.cuda.amp.GradScaler(init_scale=2.0 ** 8)
+    for _ in range(2):
+        with torch.autocast("cuda", dtype=torch.float16):
+            loss = ours(bxyz, posq=4)["bpp"]
+        opt.zero_grad()
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
+        assert torch.isfinite(loss)

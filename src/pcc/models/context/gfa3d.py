@@ -178,7 +178,7 @@ class GFA3D(nn.Module):
                 level.cache[lk] = build_candidates(level.coords, None, k_local=16, scan_window=0)
             c_cand, c_local = level.cache[lk]["cand"], level.cache[lk]["local"]
         cplx = deg.complexity(self.degree, x=x, cand=c_cand, local=c_local, coords=level.coords,
-                              parent_bits=level.parent_bits, rng=c.get("rng"))
+                              parent_bits=level.parent_bits, rng=c.get("rng"), q1_logits=level.cache.get("q1_logits"))
         k = deg.allocate(cplx, self.k_mean, n_valid, self.diff_scale, self.k_min)
 
         M1 = cand.shape[1]

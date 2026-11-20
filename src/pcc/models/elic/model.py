@@ -98,7 +98,10 @@ class ELiCCore(nn.Module):
         x = self.feat_resnet1(x)
         if self.ctx_s0 is not None and level is not None:
             x.feats = self.ctx_s0(x.feats, level)
-        return x, self.pred_net0(x.feats)
+        logits = self.pred_net0(x.feats)
+        if level is not None:   # decoder-known before Q2: read by the "entropy" degree policy at s1 (HB-10)
+            level.cache["q1_logits"] = logits.detach()
+        return x, logits
 
     def stage2(self, x, x_O_s0, level: LevelInfo | None = None):
         """Condition on the decoded Q1 -> (SparseTensor, logits of Q2 = O >> 4)."""

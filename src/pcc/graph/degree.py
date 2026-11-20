@@ -7,20 +7,28 @@ diff_scale (c <- mu + (c - mu) / s), clamped to [1, #candidates]. Here c_i can b
   parent_bits  : bits spent on the node's parent occupancy code (compression-specific, decoder-known)
   range        : distance to the sensor (naive baseline that adaptive degree must beat)
   sparsity     : mean distance to the local neighbours (isolated voxels get more edges)
+  entropy      : predictive entropy (bits) of the node's first occupancy group Q1, from the logits that the
+                 core computed before this site (HB-10: more context where the coder is uncertain). Available at
+                 the s1 site (after the Q1 prediction; the decoder has the same distribution before decoding Q2);
+                 where no Q1 logits exist (s0) it falls back to uniform.
 """
 from __future__ import annotations
 
 import torch
 
-POLICIES = ("uniform", "feature", "parent_bits", "range", "sparsity")
+POLICIES = ("uniform", "feature", "parent_bits", "range", "sparsity", "entropy")
 
 
 @torch.no_grad()
 def complexity(policy: str, *, x: torch.Tensor, cand: torch.Tensor, local: torch.Tensor,
-               coords: torch.Tensor, parent_bits: torch.Tensor | None, rng: torch.Tensor | None) -> torch.Tensor:
+               coords: torch.Tensor, parent_bits: torch.Tensor | None, rng: torch.Tensor | None,
+               q1_logits: torch.Tensor | None = None) -> torch.Tensor:
     N = cand.shape[0]
-    if policy == "uniform":
+    if policy == "uniform" or (policy == "entropy" and q1_logits is None):
         return torch.ones(N, device=cand.device)
+    if policy == "entropy":
+        logp = torch.log_softmax(q1_logits.float(), dim=-1)
+        return -(logp.exp() * logp).sum(-1) / 0.6931471805599453 + 0.05   # bits (+ floor: no zero degree mass)
     if policy in ("feature", "sparsity"):  # both are properties of the node's *local* neighbourhood
         cols = local.any(dim=0)
         cand, local = cand[:, cols], local[:, cols]
