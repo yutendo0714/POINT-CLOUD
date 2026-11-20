@@ -5,7 +5,7 @@
 - wandb: `EXP-0054-KITTI_q1mm` / `EXP-0054-Ford`（ELiC の upstream 評価）、`EXP-0054-KITTI_ref-spcgc` / `EXP-0054-Ford_ref-spcgc` / `EXP-0054-Ford_ref-input`（同じフレームでの採点）。group: EXP-0054
 - 出力: `outputs/runs/EXP-0054/`（入力のリンク、符号化ファイル、CSV）、`outputs/runs/EXP-0054-smoke/`
 - ログ: `outputs/logs/eval/EXP-0054_<ts>.log`
-- 状態: 実行中（GPU の空き待ち → 実行）
+- 状態: 再実行中（1 回目は SparsePCGC の段が torch 1.13 の非互換で失敗。下の「経過」）
 
 ## 目的・仮説
 軸 2（ベースの手法）の 2 つ目、SparsePCGC（TPAMI 2022）を土台として使えるようにする。
@@ -53,8 +53,33 @@ scripts/tmux/launch.sh pcc-exp0054 outputs/logs/eval/EXP-0054_<ts>.log scripts/e
 2. ELiC: KITTI_q1mm と Ford で、posQ 4〜512。[scripts/eval/elic_upstream_rd.py](../../scripts/eval/elic_upstream_rd.py) を使う（`KITTI_q1mm` の設定を追加した）。
 3. hold を外したあと、同じフレームで採点する（CPU）。[scripts/eval/rd_same_frames.py](../../scripts/eval/rd_same_frames.py) を使う。
 
+## 経過
+- 1 回目（2026-11-20 21:44〜22:25）: **SparsePCGC の段がすべて失敗した。**
+  - 原因: upstream の `data_utils/sparse_tensor.py` の `sort_sparse_tensor` が、CPU のテンソルを CUDA のインデックスで引いている（`F.cpu()[indices]`）。
+  - 古い torch は暗黙に移していたが、torch 1.13 ではエラーになる。
+  - ELiC の段（KITTI、Ford）は成功した。全 posQ で可逆なことも確認済み。
+  - 採点の段は、SparsePCGC の参照ファイルがないので失敗した。
+- 修正: 作業用コピーだけに 1 行のパッチを当てた（`F.cpu()[indices.cpu()]`、値は同じ）。
+  - パッチは [scripts/eval/sparsepcgc_upstream.sh](../../scripts/eval/sparsepcgc_upstream.sh) が、コピーのたびに当てる。third_party は無改変。
+- 2 回目（2026-11-21 00:18〜）: 同じ chain を、終わった ELiC の段を飛ばして再実行した。EXP-0055 の採点も、その後にやり直す。
+
+### ELiC（公式の重み）、同じフレーム（upstream の集計。D1 / D2 は後で統一の採点で出す）
+| posQ | KITTI 110 フレームの bpp | Ford_02 / 03 の 60 フレームの bpp | Ford の D1（upstream の eval、MPEG の法線） |
+|---|---|---|---|
+| 4 | 11.344 | 13.353 | 87.79 |
+| 8 | 8.876 | 10.858 | 82.14 |
+| 16 | 6.638 | 8.546 | 76.21 |
+| 32 | 4.484 | 6.541 | 70.23 |
+| 64 | 2.620 | 4.589 | 64.24 |
+| 128 | 1.284 | 2.699 | 58.21 |
+| 256 | 0.548 | 1.321 | 52.22 |
+| 512 | 0.215 | 0.556 | 46.29 |
+
+- KITTI の upstream の D1 / D2 は −1 になる。入力（1 mm の KITTI）に法線がないので、upstream の `eval.py` の pc_error が失敗するため。統一の採点ではこれを避ける（参照に法線を付けて採点する）。
+- 全 posQ で可逆（復号した点集合が、その posQ で量子化した入力と一致）。
+
 ## 結果
-（実行中）
+（再実行中）
 
 ## 考察
 （結果のあとで）

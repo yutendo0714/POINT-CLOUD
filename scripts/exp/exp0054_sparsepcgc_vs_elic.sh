@@ -69,8 +69,11 @@ step spcgc_kitti_lossless  scripts/eval/sparsepcgc_upstream.sh $EXP spcgc_kitti_
 # 2) ELiC, unmodified upstream compress/decompress/eval (main .venv)
 # shellcheck disable=SC1091
 source env/activate.sh
+# (a re-run of the chain keeps finished ELiC runs: they do not depend on the SparsePCGC steps)
+[ -f $R/KITTI_q1mm/summary.csv ] && echo "[$EXP] ELiC KITTI already done" || \
 step elic_kitti python scripts/eval/elic_upstream_rd.py --exp-id $EXP --dataset KITTI_q1mm --input-glob "$ROOT/$KITTI/*.ply" \
   --posq 4 8 16 32 64 128 256 512
+[ -f $R/Ford/summary.csv ] && echo "[$EXP] ELiC Ford already done" || \
 step elic_ford  python scripts/eval/elic_upstream_rd.py --exp-id $EXP --dataset Ford --input-glob "$ROOT/$FORD/*.ply" \
   --posq 4 8 16 32 64 128 256 512
 

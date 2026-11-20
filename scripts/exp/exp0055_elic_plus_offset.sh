@@ -11,8 +11,12 @@ EXP=EXP-0055
 R54=outputs/runs/EXP-0054
 R=outputs/runs/$EXP
 mkdir -p outputs/queue/holds "$R"
-touch outputs/queue/holds/$EXP
-trap 'rm -f outputs/queue/holds/EXP-0055; echo "[EXP-0055] $(date -Is) hold released"' EXIT
+# SCORE_ONLY=1: the refined clouds exist already -> no GPU, no hold; only (re-)score after EXP-0054
+SCORE_ONLY="${SCORE_ONLY:-0}"
+if [ "$SCORE_ONLY" != 1 ]; then
+  touch outputs/queue/holds/$EXP
+  trap 'rm -f outputs/queue/holds/EXP-0055; echo "[EXP-0055] $(date -Is) hold released"' EXIT
+fi
 fails=()
 step() {
   local name="$1"; shift
@@ -24,13 +28,15 @@ step() {
 }
 
 L54=$(ls -t outputs/logs/eval/EXP-0054_*.log | head -1)
-echo "[$EXP] $(date -Is) waiting for the GPU part of EXP-0054 ($L54)"
-until grep -q "hold released" "$L54"; do sleep 60; done
-
-ME_PY="$ROOT/.venv-me/bin/python"
-step refine_kitti "$ME_PY" scripts/eval/offset_refine.py --src $R54/KITTI_q1mm --dst $R/KITTI_q1mm
-step refine_ford  "$ME_PY" scripts/eval/offset_refine.py --src $R54/Ford --dst $R/Ford
-rm -f outputs/queue/holds/$EXP; echo "[$EXP] $(date -Is) hold released (GPU part done)"
+if [ "$SCORE_ONLY" != 1 ]; then
+  echo "[$EXP] $(date -Is) waiting for the GPU part of EXP-0054 ($L54)"
+  until grep -q "hold released" "$L54"; do sleep 60; done
+  ME_PY="$ROOT/.venv-me/bin/python"
+  step refine_kitti "$ME_PY" scripts/eval/offset_refine.py --src $R54/KITTI_q1mm --dst $R/KITTI_q1mm
+  step refine_ford  "$ME_PY" scripts/eval/offset_refine.py --src $R54/Ford --dst $R/Ford
+  rm -f outputs/queue/holds/$EXP; echo "[$EXP] $(date -Is) hold released (GPU part done)"
+fi
+echo "[$EXP] $(date -Is) waiting for EXP-0054 to finish ($L54)"
 
 # wait for EXP-0054's own scoring (it writes the rebuilt no-offset clouds), then score all codecs together
 until [ -f "${L54%.log}.status" ]; do sleep 60; done
