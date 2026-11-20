@@ -14,3 +14,11 @@
 	path = third_party/RENO
 	url = https://github.com/NJUVISION/RENO
 	ignore = dirty
+[submodule "third_party/SparsePCGC"]
+	path = third_party/SparsePCGC
+	url = https://github.com/NJUVISION/SparsePCGC
+	ignore = dirty
+[submodule "third_party/MinkowskiEngine"]
+	path = third_party/MinkowskiEngine
+	url = https://github.com/NVIDIA/MinkowskiEngine
+	ignore = dirty

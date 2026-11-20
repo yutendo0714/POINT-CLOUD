@@ -57,6 +57,7 @@
 | HB-27 | Unicorn の上でも | SparsePCGC の後 | 未着手 |
 | HB-28 | 自作の軽量オートエンコーダで方向 A | 実装が必要 | 未着手 |
 | HB-29 | 八分木 Transformer 系の文脈に GLIC 型の選別を入れる | 実装が必要 | 未着手 |
+| HB-33 | **復号後の位置補正（オフセット）ネットワークにグラフ文脈を入れる**（GLIC の synthesis 変換にあたる、非可逆の方向 A）。SparsePCGC の offset モデルが土台。ELiC や RENO の復号後にも足せる | SparsePCGC の再現の後 | 未着手 |
 
 ## G. 学習の仕方と評価
 | ID | 仮説 | 実験 | 状態 |

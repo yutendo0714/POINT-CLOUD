@@ -45,3 +45,13 @@
   - ELiC の移植と RENO の移植はストライド付きの畳み込みを使わないので、どちらの設定でも結果は完全に同じ（確認済み）。これまでの実験への影響はない。
 - 参考: 公式の重みで、同じフレームでの RENO / ELiC の比は 1.04〜1.10。論文の傾向と整合する。
 - 注意: upstream RENO は重複点を取り除かない（入力側で取り除く前提）。移植版は階層を作るときに取り除く（ELiC と同じ）。
+
+## SparsePCGC の準備（2026-11-20）
+- third_party/SparsePCGC（696de11）と MinkowskiEngine v0.5.4（9f81ae6）を submodule で固定した。
+- 専用の環境は `env/setup_env_me.sh`（`.venv-me`: torch 1.13.1+cu117、ME 0.5.4）。
+  - CUDA 11.8 と gcc-11 でビルドする。ME の作業用コピーに thrust の include を足す（upstream は無改変）。
+  - torch 1.13 は sm_89 を知らないので、sm_86 でビルドする（Ada でもそのまま動く）。
+- 公開アセットは `/dpl/sparsepcgc`。学習済みモデル（sparse_low / high / offset）と、テストデータ（KITTI 110 フレーム、Ford 90 フレーム）。
+- LiDAR の非可逆は、粗く量子化して可逆で符号化し、復元時にオフセットを補正する方式。
+  - **方向 A（GLIC の synthesis 変換にあたる部分）は、オフセット補正のネットワーク**になる（仮説バンク HB-33）。
+- 次: 環境ができたら、KITTI と Ford のテストデータで、可逆と非可逆（オフセットあり）を公式の重みで再現し、ELiC（公式、移植版）と同じフレームで比べる。

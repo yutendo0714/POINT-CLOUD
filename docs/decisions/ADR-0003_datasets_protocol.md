@@ -22,6 +22,9 @@ ELiC の論文の評価条件は次のとおり。
   - 配布元は `mpegfs.int-evry.fr/ws-mpegcontent/.../Dynamic_Acquisition/Ford`。HTTP Basic 認証（"Restricted area for MPEG members"）がかかっている。
   - MPEG の文書システム（dms.mpeg.expert）とは別のサーバで、MPEG 参加者向けのコンテンツ用 ID とパスワードが要る。Unicorn の README にも「MPEG password is required」とある。
   - **入手できない（2026-11-18、ユーザーに MPEG のリポジトリへのアクセス権がない）。** ELiC 同梱の 2 フレームでの動作確認だけに使う。
+  - 2026-11-20 追記: SparsePCGC の著者が公開しているテストデータに、MPEG の Ford_01/02/03_q_1mm が各 30 フレーム（計 90）含まれていた（`/dpl/sparsepcgc/testdata/Ford`）。
+    - 学習には足りないが、Ford_02/03 の 60 フレームを**評価用の部分集合**として使える。公式 ELiC の Ford 重み、KITTI で学習したモデルの別データでの評価など。
+    - 論文の全 1500 フレームとは別物なので、数値は「部分集合での値」と明記する。
 - **nuScenes**:
   - v1.0-mini（10 シーン、4.2GB）は、公式チュートリアルの公開リンクから登録なしで入手できる。`/dpl/nuscenes/v1.0-mini` に置く。32 ビーム（HDL-32E）で、リング番号付き。
     - 用途: 疎なセンサでの分析と、KITTI で学習したモデルの別センサへの汎化評価。
