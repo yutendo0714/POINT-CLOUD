@@ -34,9 +34,17 @@ if ! python -c "import MinkowskiEngine" >/dev/null 2>&1; then
   add_inc src/convolution_kernel.cuh thrust/execution_policy.h
   add_inc src/coordinate_map_gpu.cu thrust/unique.h thrust/remove.h
   add_inc src/spmm.cu thrust/execution_policy.h thrust/reduce.h thrust/sort.h
+  # torch 1.13: ATen/cuda/CUDAUtils.h needs the complete at::Tensor, so pull in torch/extension.h first
+  sed -i 's|^#include <ATen/cuda/CUDAContext.h>|#include <torch/extension.h>\n#include <ATen/cuda/CUDAContext.h>|' "$BUILD/src/spmm.cu"
+  # gcc 11 cannot deduce pybind11's op_ template for py::self == py::self; bind __eq__ explicitly (same semantics)
+  sed -i 's|\.def(py::self == py::self);|.def("__eq__", [](const minkowski::CoordinateMapKey \&a, const minkowski::CoordinateMapKey \&b) { return a == b; });|' "$BUILD/pybind/extern.hpp"
+  grep -q '"__eq__"' "$BUILD/pybind/extern.hpp" || { echo "[me-env] extern.hpp patch failed"; exit 1; }
+  # Python 3.10 removed collections.Sequence (now only collections.abc.Sequence)
+  grep -rl "^from collections import Sequence" "$BUILD/MinkowskiEngine" | xargs -r sed -i -E \
+    's/^from collections import Sequence, namedtuple$/from collections import namedtuple\nfrom collections.abc import Sequence/; s/^from collections import Sequence$/from collections.abc import Sequence/'
   (cd "$BUILD" && python setup.py install --blas=openblas --force_cuda)
 fi
-python -m pip install -q "open3d==0.18.0" h5py pandas tqdm tensorboardX torchac==0.9.3 scipy
+python -m pip install -q "open3d==0.18.0" h5py "pandas==1.5.3" tqdm tensorboardX torchac==0.9.3 scipy  # SparsePCGC uses DataFrame.append (removed in pandas 2)
 python -m pip freeze > requirements/lock-me.txt
 python - <<'EOF'
 import torch, MinkowskiEngine as ME

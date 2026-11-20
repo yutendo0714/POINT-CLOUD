@@ -37,6 +37,8 @@ DATASETS = {
     # ckpt, pre-quantised input?, pc_error peak value (same as upstream eval.py)
     "KITTI": dict(ckpt=UP / "model/SemanticKITTI/ELiCv1_K5.pt", prequant=False, resolution=59.70),
     "Ford": dict(ckpt=UP / "model/Ford/ELiCv1_K5.pt", prequant=True, resolution=30000.0),
+    # KITTI frames already quantised to 1 mm (SparsePCGC test data): KITTI weights, Ford-style input handling
+    "KITTI_q1mm": dict(ckpt=UP / "model/SemanticKITTI/ELiCv1_K5.pt", prequant=True, resolution=30000.0),
 }
 
 
@@ -125,7 +127,9 @@ def main() -> int:
         run([sys.executable, UP / "compress.py", f"--input_glob={input_glob}", f"--output_folder={bin_dir}",
              f"--posQ={q}", f"--channels={args.channels}", f"--ckpt={ckpt}", *pre], wd, log)
         produced = sorted(wd.glob(f"*_K*_posQ{q}.csv"))
-        csv = wd / f"{args.dataset}_K5_posQ{q}.csv"
+        # upstream decompress.py re-opens the CSV under its own tag (from the path): keep that name
+        tag = "Ford" if "Ford" in str(bin_dir) else "KITTI"
+        csv = wd / f"{tag}_K5_posQ{q}.csv"
         if produced and produced[0] != csv:
             produced[0].rename(csv)
         run([sys.executable, UP / "decompress.py", f"--input_glob={bin_dir}/*.bin", f"--output_folder={ply_dir}",

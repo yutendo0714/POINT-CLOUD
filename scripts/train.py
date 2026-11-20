@@ -52,6 +52,15 @@ def main() -> None:
     if skip.exists():
         print(f"[train] {cfg.get('exp_id')} deferred ({skip} exists) - skipping", flush=True)
         return
+    # GPU hold: while outputs/queue/hold exists, a starting run waits (frees a GPU slot for an evaluation
+    # without interrupting trainings that are already running). The run itself is unchanged.
+    hold = ROOT / "outputs" / "queue" / "hold"
+    if hold.exists():
+        import time
+        print(f"[train] {cfg.get('exp_id')} waiting: {hold} exists ({time.strftime('%F %T')})", flush=True)
+        while hold.exists():
+            time.sleep(30)
+        print(f"[train] {cfg.get('exp_id')} hold released ({time.strftime('%F %T')})", flush=True)
     for kv in args.set:
         key, val = kv.split("=", 1)
         node = cfg

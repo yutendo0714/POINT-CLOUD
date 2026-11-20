@@ -15,7 +15,7 @@
 |---|---|---|---|---|---|
 | ELiC | 可逆の占有符号化、実時間 | TorchSparse（構築済み） | 予測の直前（B: s0 / s1）、子へ伝える特徴（A 寄り: s2） | — | 実験中 |
 | **RENO**（ELiC の元） | 可逆の占有符号化、実時間、BoE やレベル間の特徴伝播なし | TorchSparse（構築済み） | 予測の直前（s0 / s1） | 小 | **移植済み**（2026-11-20、`src/pcc/models/reno`）。R-A / R-B2 / R-C1g / R-C1 をキューに入れた（EXP-0041〜0044） |
-| **SparsePCGC**（TPAMI 2022） | 可逆と**非可逆**。マルチスケールの sparse tensor。LiDAR（KITTI / Ford）の結果あり | MinkowskiEngine 0.5 + PyTorch 1.x。専用の venv を作る | 非可逆の変換（**本格的な A**）と、占有確率の近似（SOPA、B） | 中〜大。環境構築と KITTI での再現から | 環境構築に着手する |
+| **SparsePCGC**（TPAMI 2022） | 可逆と**非可逆**。マルチスケールの sparse tensor。LiDAR（KITTI / Ford）の結果あり | MinkowskiEngine 0.5 + PyTorch 1.x。専用の venv を作る | 非可逆の変換（**本格的な A**）と、占有確率の近似（SOPA、B） | 中〜大。環境構築と KITTI での再現から | 環境構築済み。再現と ELiC との比較中（EXP-0054） |
 | Unicorn v1 / v2（TPAMI 2024） | SparsePCGC の後継。静的・動的、可逆・非可逆 | MinkowskiEngine | 同上 | 大 | SparsePCGC の後 |
 | 自作の軽量オートエンコーダ（PCGCv2 型を TorchSparse で） | 非可逆 | 構築済み | 変換 | 中 | SparsePCGC の環境が難航したときの代案 |
 | 八分木 Transformer 系（OctAttention、EHEM など） | 可逆、非実時間 | — | 文脈の注意機構 | 中 | 必要になったら |
@@ -54,4 +54,11 @@
 - 公開アセットは `/dpl/sparsepcgc`。学習済みモデル（sparse_low / high / offset）と、テストデータ（KITTI 110 フレーム、Ford 90 フレーム）。
 - LiDAR の非可逆は、粗く量子化して可逆で符号化し、復元時にオフセットを補正する方式。
   - **方向 A（GLIC の synthesis 変換にあたる部分）は、オフセット補正のネットワーク**になる（仮説バンク HB-33）。
-- 次: 環境ができたら、KITTI と Ford のテストデータで、可逆と非可逆（オフセットあり）を公式の重みで再現し、ELiC（公式、移植版）と同じフレームで比べる。
+- ビルドで直したこと。いずれも作業用コピーへのパッチで、upstream は無改変。
+  - torch 1.13 の `ATen/cuda/CUDAUtils.h` は、`at::Tensor` が定義済みでないと通らない → `spmm.cu` で先に `torch/extension.h` を読む。
+  - gcc 11 では pybind11 の `py::self == py::self` のテンプレート推論が失敗する → `__eq__` を明示的に定義する（意味は同じ）。
+  - Python 3.10 では `collections.Sequence` が無い → `collections.abc` から読む（5 ファイル）。
+  - SparsePCGC は `DataFrame.append` を使う → pandas を 1.5.3 に固定する。
+  - 確認: `.venv-me` で ME の sparse conv が GPU で動く。
+- 再現と ELiC との比較は EXP-0054（同じフレーム、同じ指標）。
+  - 入力は一意な名前のリンクにする（両 upstream ともフレーム番号で出力を名付けるので、KITTI では系列をまたいで上書きされる）。
