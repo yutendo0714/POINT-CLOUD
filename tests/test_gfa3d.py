@@ -116,3 +116,38 @@ def test_new_options_identity_and_train(extra):
     if "select_coarse" in extra:   # both modes were used across the levels >= min_bitdepth
         used = {m.ctx_s0.last_stats.get("select") for m in ours.BoE if m.ctx_s0 is not None and m.ctx_s0.last_stats}
         assert used, used
+
+
+@pytest.mark.parametrize("ctx", [
+    dict(name="gfa3d", min_bitdepth=11, where=["s0", "s1"], select="cos", degree="uniform", k_mean=12,
+         global_k=64, global_quota=4),                                                                  # HB-37
+    dict(name="gfa3d", min_bitdepth=11, where=["s0", "s1"], select="dist_all", degree="uniform", k_mean=12,
+         global_k=64, global_quota=4),                                                                  # HB-37b
+    dict(min_bitdepth=11, sites=dict(s0=[dict(name="gfa3d", select="dist_all", degree="uniform"), dict(name="gpool")],
+                                     s1=[dict(name="gfa3d", select="dist_all", degree="uniform"), dict(name="gpool")]))])
+def test_global_quota_and_gpool(ctx):
+    """HB-37 / HB-38: identity at init and finite AMP training steps on the full model."""
+    from pcc.engine.evaluate import frame_bxyz
+    from pcc.models.elic import ELiC, load_official_checkpoint
+    from pcc.models.factory import build_model
+
+    base = ELiC(32, 3, 5).cuda().eval()
+    load_official_checkpoint(base, str(CKPT))
+    ours = build_model(dict(channels=32, kernel_size=3, K=5, ctx=ctx)).cuda().eval()
+    load_official_checkpoint(ours, str(CKPT))
+    bxyz = frame_bxyz(str(SAMPLE), 4, False, "cuda")
+    with torch.no_grad():
+        a = base(bxyz, posq=4)["bpp"].item()
+        b = ours(bxyz, posq=4)["bpp"].item()
+    assert abs(a - b) <= 1e-6 * a, (a, b)
+    ours.train()
+    opt = torch.optim.Adam(ours.parameters(), lr=1e-3)
+    scaler = torch.cuda.amp.GradScaler(init_scale=2.0 ** 8)
+    for _ in range(2):
+        with torch.autocast("cuda", dtype=torch.float16):
+            loss = ours(bxyz, posq=4)["bpp"]
+        opt.zero_grad()
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
+        assert torch.isfinite(loss)

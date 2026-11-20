@@ -75,7 +75,8 @@ class GFA3D(nn.Module):
                  scan_window: int = 8, col_deg: float = 0.4, rpb_hidden: int = 32, rpb_spherical: bool = True,
                  rel_pos_value: bool = True, ffn_ratio: float = 2.0, use_checkpoint: bool = True,
                  share_graph: bool = True, use_local: bool = True, global_k: int = 0,
-                 select_coarse: str | None = None, coarse_below: int = 0, geo_fourier: int = 0):
+                 select_coarse: str | None = None, coarse_below: int = 0, geo_fourier: int = 0,
+                 global_quota: int = 0):
         super().__init__()
         assert channels % heads == 0
         # cos       : GLIC - rank candidates by cosine similarity of the block input (raw features)
@@ -93,13 +94,20 @@ class GFA3D(nn.Module):
             assert select != "dist" and global_k == 0, "per-level selection needs one shared candidate set"
         self.select_coarse, self.coarse_below = select_coarse, int(coarse_below)
         self.geo_fourier = int(geo_fourier)
+        # HB-37: global lattice candidates with their own quota - the local selection keeps its k_i, and the
+        # global_quota most similar lattice nodes (cosine, GLIC's content selection) are added on top. Works with
+        # any local selection (e.g. distance: "local geometry + global content"); 0 = shared budget (EXP-0020).
+        self.global_quota = int(global_quota)
+        if self.global_quota:
+            assert global_k > 0 and select != "hybrid" and select_coarse is None, "global_quota needs global_k"
         self.C, self.H = channels, heads
         self.k_mean, self.select, self.degree = float(k_mean), select, degree
         self.diff_scale, self.k_min = float(diff_scale), int(k_min)
         # select="dist" is the plain kNN baseline: Cartesian candidates only
         self.cand_kw = dict(k_local=k_local, morton_window=morton_window, morton_shift=morton_shift,
                             scan_window=scan_window if select != "dist" else 0, col_deg=col_deg,
-                            use_local=use_local or select == "dist", global_k=global_k if select == "cos" else 0)
+                            use_local=use_local or select == "dist",
+                            global_k=global_k if (select == "cos" or global_quota) else 0)
         self.rpb_spherical = rpb_spherical
         self.use_checkpoint = use_checkpoint
         # GLIC builds the graph once per GFA block and reuses it in every layer; likewise the stage-2 module
@@ -170,6 +178,9 @@ class GFA3D(nn.Module):
         k = deg.allocate(cplx, self.k_mean, n_valid, self.diff_scale, self.k_min)
 
         M1 = cand.shape[1]
+        if self.global_quota and glob is not None:
+            keep = self._keep_global_quota(x, cand, glob, valid, sel, level, sph, cplx)
+            return (*self._edges(keep, cand, glob, local, N, M1, dev, level, sel), sph)
         if sel in ("cos", "anticos"):  # GLIC: rank candidates by cosine similarity of the block input
             score = self._cos_scores(x, cand, glob)
             if sel == "anticos":
@@ -191,6 +202,30 @@ class GFA3D(nn.Module):
         else:
             rank = _rank(torch.where(valid_all, score, torch.full_like(score, neg)))
             keep = valid_all & (rank < k[:, None])
+        return (*self._edges(keep, cand, glob, local, N, M1, dev, level, sel), sph)
+
+    @torch.no_grad()
+    def _keep_global_quota(self, x, cand, glob, valid, sel, level, sph, cplx) -> torch.Tensor:
+        """(N, M1 + G) edge mask: k_i local candidates by the level's selection + global_quota lattice nodes."""
+        N, dev, neg = x.shape[0], x.device, -float("inf")
+        k = deg.allocate(cplx, self.k_mean, valid.sum(1), self.diff_scale, self.k_min)
+        if sel in ("cos", "anticos"):
+            score = self._cos_scores(x, cand, None)
+            score = -score if sel == "anticos" else score
+        elif sel == "attn_topk":
+            score = self._attn_scores(x, cand, level.coords, sph)
+        else:
+            dvec = level.coords[cand.clamp_min(0)].float() - level.coords[:, None, :].float()
+            score = -dvec.pow(2).sum(-1)
+        keep_l = valid & (_rank(torch.where(valid, score, torch.full_like(score, neg))) < k[:, None])
+        vg = glob[None, :] != torch.arange(N, device=dev)[:, None]
+        xn = F.normalize(x.float(), dim=1)
+        s_g = xn @ xn[glob].T
+        keep_g = vg & (_rank(torch.where(vg, s_g, torch.full_like(s_g, neg))) < self.global_quota)
+        return torch.cat([keep_l, keep_g], dim=1)
+
+    @torch.no_grad()
+    def _edges(self, keep, cand, glob, local, N, M1, dev, level, sel):
         dst, col = keep.nonzero(as_tuple=True)          # row-major -> sorted by dst
         if glob is None:
             src = cand[dst, col]
@@ -207,7 +242,7 @@ class GFA3D(nn.Module):
         self.last_stats = dict(bitdepth=level.bitdepth, select=sel, nodes=N, edges=int(dst.numel()),
                                mean_degree=float(dst.numel()) / max(N, 1),
                                nonlocal_edge_frac=float(n_nonlocal) / max(int(dst.numel()), 1))
-        return src, dst, indptr, sph
+        return src, dst, indptr
 
     @torch.no_grad()
     def _cos_scores(self, x, cand, glob) -> torch.Tensor:

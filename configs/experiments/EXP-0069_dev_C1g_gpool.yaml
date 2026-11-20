@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0069
+description: "HB-38: C1g + scene-level context (mean of the level's features -> MLP -> added to every node, zero-init) after the graph aggregation at s0 and s1"
+tags: [scratch, hypothesis-bank, HB-38, global-pool]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}, {name: gpool}]
+      s1: [{name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}, {name: gpool}]

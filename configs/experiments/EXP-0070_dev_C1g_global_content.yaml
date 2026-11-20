@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0070
+description: "HB-37b: local geometry + global content - C1g's distance selection (k=12) plus the 4 most similar of a 64-node global lattice (GLIC's cosine selection for the global part only)"
+tags: [scratch, hypothesis-bank, HB-37, global-graph, global-quota, C1g]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12, global_k: 64, global_quota: 4}
