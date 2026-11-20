@@ -93,6 +93,14 @@ def signed_url(token: str, file_path: str, region: str) -> str:
     return url
 
 
+def remote_size(url: str) -> int | None:
+    try:
+        r = requests.head(url, allow_redirects=True, timeout=30)
+        return int(r.headers["Content-Length"]) if r.ok and "Content-Length" in r.headers else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def regions(token: str) -> list[str]:
     try:
         r = requests.get(f"{API}/regions", headers={"Authorization": f"Bearer {token}"}, timeout=30)
@@ -141,7 +149,7 @@ def main() -> int:
     region = args.region or (regions(token) or ["asia"])[0]
     log(f"region: {region}")
 
-    for fp, size in ARCHIVES.items():
+    for fp, listed in ARCHIVES.items():
         if args.no_test and "-test" in fp:
             continue
         name = Path(fp).name
@@ -152,17 +160,26 @@ def main() -> int:
         if done.exists():
             log(f"{name}: already extracted")
             continue
+        ok = False
         for attempt in range(1, 6):
+            token = login(email, password)  # fresh token + fresh URL for every (re)try
+            url = signed_url(token, fp, region)
+            # the archive list on the website can be stale -> the server's Content-Length is authoritative
+            size = remote_size(url) or listed
+            if size != listed and attempt == 1:
+                log(f"{name}: server size {size} differs from the website list ({listed}); using the server size")
             if out.exists() and out.stat().st_size == size and not Path(str(out) + ".aria2").exists():
+                ok = True
                 break
-            token = login(email, password)  # fresh token + fresh signed URL for every (re)try
             log(f"{name}: downloading ({size / 1e9:.2f} GB), attempt {attempt}")
-            code = aria2(signed_url(token, fp, region), raw, name)
-            if code != 0:
-                log(f"{name}: aria2c exit {code}, retrying")
-                time.sleep(30)
-        if not out.exists() or out.stat().st_size != size:
-            raise SystemExit(f"{name}: size mismatch after retries")
+            code = aria2(url, raw, name)
+            if code == 0 and out.exists() and out.stat().st_size == size:
+                ok = True
+                break
+            log(f"{name}: aria2c exit {code}, retrying")
+            time.sleep(30)
+        if not ok:
+            raise SystemExit(f"{name}: download failed after retries")
         log(f"{name}: size OK, extracting -> {dest}")
         dest.mkdir(parents=True, exist_ok=True)
         subprocess.run(["tar", "-xzf", str(out), "-C", str(dest)], check=True)
