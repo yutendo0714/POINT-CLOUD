@@ -59,7 +59,11 @@ class GFA3D(nn.Module):
                  share_graph: bool = True, use_local: bool = True, global_k: int = 0):
         super().__init__()
         assert channels % heads == 0
-        assert select in ("cos", "dist", "dist_all"), select
+        # cos       : GLIC - rank candidates by cosine similarity of the block input (raw features)
+        # attn_topk : learned content-adaptive selection - rank by the module's own attention logits
+        #             (learned q/k + geometry bias), i.e. GLIC's "choose by content" with a learned similarity
+        # dist      : plain kNN (Cartesian candidates); dist_all: nearest among all candidates
+        assert select in ("cos", "attn_topk", "dist", "dist_all"), select
         assert degree in deg.POLICIES, degree
         self.C, self.H = channels, heads
         self.k_mean, self.select, self.degree = float(k_mean), select, degree
@@ -140,6 +144,8 @@ class GFA3D(nn.Module):
             if glob is not None:
                 parts.append(xn @ xn[glob].T)  # one matmul: the lattice is shared by all nodes
             score = torch.cat(parts, dim=1) if len(parts) > 1 else parts[0]
+        elif self.select == "attn_topk":
+            score = self._attn_scores(x, cand, level.coords, sph)
         else:  # geometric: rank by Euclidean distance (closest first); no global lattice here
             dvec = level.coords[cand.clamp_min(0)].float() - level.coords[:, None, :].float()
             score = -dvec.pow(2).sum(-1)
@@ -166,6 +172,38 @@ class GFA3D(nn.Module):
                                mean_degree=float(dst.numel()) / max(N, 1),
                                nonlocal_edge_frac=float(n_nonlocal) / max(int(dst.numel()), 1))
         return src, dst, indptr, sph
+
+    @torch.no_grad()
+    def _attn_scores(self, x, cand, coords, sph) -> torch.Tensor:
+        """(N, M) head-averaged attention logits of every candidate edge (same formula as _aggregate).
+
+        Runs in fp32 with autocast disabled: under AMP, using the module's weights here (outside the
+        checkpointed aggregation) would populate the autocast weight-cast cache and make the checkpoint
+        recomputation differ from the original forward."""
+        with torch.autocast("cuda", enabled=False):
+            return self._attn_scores_fp32(x.float(), cand, coords, sph)
+
+    def _attn_scores_fp32(self, x, cand, coords, sph) -> torch.Tensor:
+        N, M = cand.shape
+        H, C = self.H, self.C
+        h = self.norm1(x)
+        q = F.normalize(self.q(h).view(N, H, C // H).float(), dim=-1)
+        k = F.normalize(self.kv(h).view(N, 2, H, C // H)[:, 0].float(), dim=-1)
+        scale = torch.exp(torch.clamp(self.logit_scale, max=math.log(100.0))).float()
+        score = torch.empty((N, M), device=x.device)
+        hid = self.geo_mlp[0].out_features
+        step = max(256, (1 << 22) // max(1, M * max(C, hid)))
+        for s in range(0, N, step):
+            e = min(N, s + step)
+            cj = cand[s:e].clamp_min(0)
+            dot = (q[s:e, None] * k[cj]).sum(-1)  # (n, M, H)
+            rows = torch.arange(s, e, device=x.device)[:, None].expand(-1, M).reshape(-1)
+            geo = edge_geometry(coords, cj.reshape(-1), rows, sph if self.rpb_spherical else None)
+            if self.rpb_spherical and sph is None:
+                geo = torch.cat([geo, geo.new_zeros(geo.shape[0], 3)], dim=1)
+            bias = 16 * torch.sigmoid(self.rpb(self.geo_mlp(geo)).float()).view(e - s, M, H)
+            score[s:e] = (dot * scale + bias).mean(-1)
+        return score
 
     # ------------------------------------------------------------------ aggregation
     def _aggregate(self, x, src, dst, indptr, geo):

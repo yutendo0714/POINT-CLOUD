@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0040
+description: "GLIC content adaptivity, soft form: no hard selection - attention over all Cartesian + scan candidates (k_mean 64 >= #candidates), the attention weights do the content-adaptive weighting"
+tags: [scratch, glic-variant, soft-selection, scan]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 64}
