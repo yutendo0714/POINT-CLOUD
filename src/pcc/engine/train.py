@@ -74,7 +74,11 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
     bcfg = cfg.get("boe", {})
     src = bcfg.get("centers", "compute")
     init_from = cfg.get("init_from")  # "official:SemanticKITTI" | "official:Ford" | path to a state_dict
-    if init_from:
+    has_boe = hasattr(model, "centers")  # ELiC has a Bag-of-Encoders; RENO does not
+    if not has_boe:
+        if init_from:
+            raise NotImplementedError("init_from is only implemented for ELiC")
+    elif init_from:
         # fine-tuning protocol (M6): start from trained ELiC weights (incl. BoE centres); context modules are
         # zero-initialised residuals, so the starting function is exactly the pretrained ELiC.
         from pcc.models.elic import load_official_checkpoint
@@ -101,7 +105,7 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
     else:
         centers = np.load(Path(src) if Path(src).is_absolute() else REPO_ROOT / src)
         np.save(centers_path, centers)
-    if not init_from:
+    if has_boe and not init_from:
         model.centers.copy_(torch.from_numpy(centers).to(device))
         model.copy_params_from_first()
 

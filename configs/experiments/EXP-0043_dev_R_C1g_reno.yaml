@@ -1,0 +1,7 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0043
+description: "R-C1g: RENO + Cartesian + scan candidates, distance selection, spherical geometry (C1g context)"
+tags: [scratch, reno, base-method, R-C1g, scan, geometric-selection]
+model:
+  name: reno
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12}

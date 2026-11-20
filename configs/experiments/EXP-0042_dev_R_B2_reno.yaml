@@ -1,0 +1,7 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0042
+description: "R-B2: RENO + Cartesian kNN graph with spherical relative geometry (B2 context) - does the ELiC finding transfer?"
+tags: [scratch, reno, base-method, R-B2, spherical-geometry]
+model:
+  name: reno
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist, degree: uniform, k_mean: 12, rpb_spherical: true}

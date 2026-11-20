@@ -1,0 +1,5 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0041
+description: "R-A: RENO (CVPR 2025) as a second base, dev protocol from scratch (no context module)"
+tags: [scratch, reno, base-method, R-A]
+model: {name: reno, channels: 32, kernel_size: 3}

@@ -10,3 +10,7 @@
 	path = third_party/GLIC
 	url = https://github.com/UnoC-727/GLIC
 	ignore = dirty
+[submodule "third_party/RENO"]
+	path = third_party/RENO
+	url = https://github.com/NJUVISION/RENO
+	ignore = dirty

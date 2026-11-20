@@ -1,0 +1,7 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0044
+description: "R-C1: RENO + scan candidates with GLIC cosine selection (C1 context) - does 'cosine selection < distance selection' hold on another base?"
+tags: [scratch, reno, base-method, R-C1, scan, cos]
+model:
+  name: reno
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: uniform, k_mean: 12}
