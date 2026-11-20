@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0056
+description: "HB-07 per-level selection: coarse levels (bitdepth < 13, voxel >= 32 mm) pick neighbours by cosine similarity (GLIC), fine levels by distance (C1g)"
+tags: [scratch, hypothesis-bank, HB-07, per-level-selection]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, select_coarse: cos, coarse_below: 13, degree: uniform, k_mean: 12}

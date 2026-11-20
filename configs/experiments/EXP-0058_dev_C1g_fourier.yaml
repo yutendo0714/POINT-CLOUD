@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0058
+description: "HB-23 Fourier features of the integer relative position (sin/cos(pi d / 2^j), j<4) added to C1g's edge geometry"
+tags: [scratch, hypothesis-bank, HB-23, fourier-geometry]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12, geo_fourier: 4}

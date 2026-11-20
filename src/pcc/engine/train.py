@@ -110,7 +110,22 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
         model.copy_params_from_first()
 
     lr = float(tcfg.get("lr", 5e-4))
-    opt = torch.optim.Adam(model.parameters(), lr=lr)
+    # HB-30: separate learning rate for the context modules (parameters under a "ctx_*" submodule, i.e. the
+    # GFA-3D / PE sites). ctx_lr_mult == 1 keeps the original single-group optimiser (bit-identical runs).
+    ctx_lr_mult = float(tcfg.get("ctx_lr_mult", 1.0))
+    if ctx_lr_mult != 1.0:
+        ctx_ids = {id(p) for n, p in model.named_parameters() if any(c.startswith("ctx_") for c in n.split("."))}
+        if not ctx_ids:
+            raise ValueError("train.ctx_lr_mult set but the model has no ctx_* parameters")
+        groups = [dict(params=[p for p in model.parameters() if id(p) not in ctx_ids], lr_mult=1.0),
+                  dict(params=[p for p in model.parameters() if id(p) in ctx_ids], lr_mult=ctx_lr_mult)]
+        opt = torch.optim.Adam(groups, lr=lr)
+        for g in opt.param_groups:
+            g["lr"] = lr * g["lr_mult"]
+        print(f"[train] ctx_lr_mult {ctx_lr_mult}: {sum(p.numel() for p in groups[1]['params'])} ctx params",
+              flush=True)
+    else:
+        opt = torch.optim.Adam(model.parameters(), lr=lr)
     amp = bool(tcfg.get("amp", True))
     scaler = torch.cuda.amp.GradScaler(enabled=amp)
     max_steps = int(tcfg["max_steps"])
@@ -190,7 +205,7 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
             if step in decay_steps:  # same position as upstream: after the update of this step
                 lr *= decay
                 for g in opt.param_groups:
-                    g["lr"] = lr
+                    g["lr"] = lr * g.get("lr_mult", 1.0)
                 print(f"[train] lr decay at step {step} -> {lr:.2e}", flush=True)
             if step > 0 and step % val_every == 0 and step < max_steps:
                 logs = validate(f"step{step:07d}")

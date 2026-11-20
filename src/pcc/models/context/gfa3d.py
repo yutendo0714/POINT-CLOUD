@@ -30,8 +30,12 @@ def _slog(x: torch.Tensor) -> torch.Tensor:
     return torch.sign(x) * torch.log2(1.0 + x.abs())
 
 
-def edge_geometry(coords, src, dst, sph=None) -> torch.Tensor:
-    """(E, 4 or 7) log-scaled relative geometry of edge src -> dst (voxel units of the level)."""
+def edge_geometry(coords, src, dst, sph=None, pad_sph: bool = False, fourier: int = 0) -> torch.Tensor:
+    """(E, 4 [+3] [+6*fourier]) relative geometry of edge src -> dst (voxel units of the level).
+
+    Layout: log-scaled Cartesian delta and distance (4) | spherical deltas (3; zeros if pad_sph and the sensor
+    origin is unknown) | Fourier features sin/cos(pi * d / 2^j), j < fourier, of the integer Cartesian delta
+    (HB-23: exact small offsets and their parities, which the log scaling compresses)."""
     d = (coords[src] - coords[dst]).float()
     feats = [_slog(d), torch.log2(1.0 + d.norm(dim=1, keepdim=True))]
     if sph is not None:
@@ -39,6 +43,11 @@ def edge_geometry(coords, src, dst, sph=None) -> torch.Tensor:
         r = rng[dst]
         daz = torch.remainder(az[src] - az[dst] + math.pi, 2 * math.pi) - math.pi
         feats += [_slog(rng[src] - r)[:, None], _slog(daz * r)[:, None], _slog((el[src] - el[dst]) * r)[:, None]]
+    elif pad_sph:
+        feats.append(d.new_zeros(d.shape[0], 3))
+    if fourier > 0:
+        ang = d[:, :, None] * (math.pi / 2.0 ** torch.arange(fourier, device=d.device, dtype=d.dtype))
+        feats += [torch.sin(ang).flatten(1), torch.cos(ang).flatten(1)]
     return torch.cat(feats, dim=1)
 
 
@@ -65,7 +74,8 @@ class GFA3D(nn.Module):
                  k_local: int = 16, morton_window: int = 16, morton_shift: int = 1,
                  scan_window: int = 8, col_deg: float = 0.4, rpb_hidden: int = 32, rpb_spherical: bool = True,
                  rel_pos_value: bool = True, ffn_ratio: float = 2.0, use_checkpoint: bool = True,
-                 share_graph: bool = True, use_local: bool = True, global_k: int = 0):
+                 share_graph: bool = True, use_local: bool = True, global_k: int = 0,
+                 select_coarse: str | None = None, coarse_below: int = 0, geo_fourier: int = 0):
         super().__init__()
         assert channels % heads == 0
         # cos       : GLIC - rank candidates by cosine similarity of the block input (raw features)
@@ -76,6 +86,13 @@ class GFA3D(nn.Module):
         # hybrid    : half of each node's quota by distance, the other half by cosine similarity among the rest
         assert select in ("cos", "attn_topk", "anticos", "hybrid", "dist", "dist_all"), select
         assert degree in deg.POLICIES, degree
+        # HB-07: levels with bitdepth < coarse_below use select_coarse (bitdepth b is the same voxel size for
+        # every posQ). Both modes must share one candidate set: no "dist" (Cartesian-only) and no global lattice.
+        if select_coarse is not None:
+            assert select_coarse in ("cos", "attn_topk", "anticos", "hybrid", "dist_all"), select_coarse
+            assert select != "dist" and global_k == 0, "per-level selection needs one shared candidate set"
+        self.select_coarse, self.coarse_below = select_coarse, int(coarse_below)
+        self.geo_fourier = int(geo_fourier)
         self.C, self.H = channels, heads
         self.k_mean, self.select, self.degree = float(k_mean), select, degree
         self.diff_scale, self.k_min = float(diff_scale), int(k_min)
@@ -99,7 +116,8 @@ class GFA3D(nn.Module):
         # CPB) and (b) a positional term added to the messages (Point-Transformer style). (b) matters for geometry
         # coding: the content to transmit is *where* the neighbours are (e.g. mean elevation offset of same-ring
         # neighbours ~ the node's sub-voxel z), which a bias on the weights alone cannot carry.
-        self.geo_mlp = nn.Sequential(nn.Linear(7 if rpb_spherical else 4, rpb_hidden), nn.ReLU(inplace=True))
+        geo_dim = (7 if rpb_spherical else 4) + 6 * self.geo_fourier
+        self.geo_mlp = nn.Sequential(nn.Linear(geo_dim, rpb_hidden), nn.ReLU(inplace=True))
         self.rpb = nn.Linear(rpb_hidden, heads, bias=False)
         self.rel_pos_value = rel_pos_value
         self.pos_v = nn.Linear(rpb_hidden, channels) if rel_pos_value else None
@@ -111,6 +129,15 @@ class GFA3D(nn.Module):
         self.last_stats: dict = {}
 
     # ------------------------------------------------------------------ graph construction
+    def select_for(self, level) -> str:
+        if self.select_coarse is not None and level.bitdepth < self.coarse_below:
+            return self.select_coarse
+        return self.select
+
+    def _edge_geometry(self, coords, src, dst, sph) -> torch.Tensor:
+        return edge_geometry(coords, src, dst, sph if self.rpb_spherical else None, pad_sph=self.rpb_spherical,
+                             fourier=self.geo_fourier)
+
     @torch.no_grad()
     def build_graph(self, x: torch.Tensor, level) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, tuple | None]:
         key = ("cand",) + tuple(sorted(self.cand_kw.items()))
@@ -119,8 +146,9 @@ class GFA3D(nn.Module):
         c = level.cache[key]
         cand, local, glob = c["cand"], c["local"], c["glob"]
         N, dev = x.shape[0], x.device
+        sel = self.select_for(level)
         valid = cand >= 0
-        if self.select == "dist":
+        if sel == "dist":
             valid = valid & local
         if glob is not None:  # shared global lattice: valid for every node except the lattice node itself
             valid_all = torch.cat([valid, glob[None, :] != torch.arange(N, device=dev)[:, None]], dim=1)
@@ -142,17 +170,17 @@ class GFA3D(nn.Module):
         k = deg.allocate(cplx, self.k_mean, n_valid, self.diff_scale, self.k_min)
 
         M1 = cand.shape[1]
-        if self.select in ("cos", "anticos"):  # GLIC: rank candidates by cosine similarity of the block input
+        if sel in ("cos", "anticos"):  # GLIC: rank candidates by cosine similarity of the block input
             score = self._cos_scores(x, cand, glob)
-            if self.select == "anticos":
+            if sel == "anticos":
                 score = -score
-        elif self.select == "attn_topk":
+        elif sel == "attn_topk":
             score = self._attn_scores(x, cand, level.coords, sph)
         else:  # geometric (dist, dist_all, and the geometric half of hybrid): closest first
             dvec = level.coords[cand.clamp_min(0)].float() - level.coords[:, None, :].float()
             score = -dvec.pow(2).sum(-1)
         neg = -float("inf")
-        if self.select == "hybrid":
+        if sel == "hybrid":
             # half of the quota: nearest candidates; the other half: most similar among the remaining ones
             k_geo = (k + 1) // 2
             keep_geo = valid_all & (_rank(torch.where(valid_all, score, torch.full_like(score, neg))) < k_geo[:, None])
@@ -176,7 +204,7 @@ class GFA3D(nn.Module):
         indptr = torch.zeros(N + 1, dtype=torch.long, device=dev)
         indptr[1:] = torch.cumsum(counts, 0)
         n_nonlocal = (keep & ~local).sum()
-        self.last_stats = dict(bitdepth=level.bitdepth, nodes=N, edges=int(dst.numel()),
+        self.last_stats = dict(bitdepth=level.bitdepth, select=sel, nodes=N, edges=int(dst.numel()),
                                mean_degree=float(dst.numel()) / max(N, 1),
                                nonlocal_edge_frac=float(n_nonlocal) / max(int(dst.numel()), 1))
         return src, dst, indptr, sph
@@ -223,9 +251,7 @@ class GFA3D(nn.Module):
             cj = cand[s:e].clamp_min(0)
             dot = (q[s:e, None] * k[cj]).sum(-1)  # (n, M, H)
             rows = torch.arange(s, e, device=x.device)[:, None].expand(-1, M).reshape(-1)
-            geo = edge_geometry(coords, cj.reshape(-1), rows, sph if self.rpb_spherical else None)
-            if self.rpb_spherical and sph is None:
-                geo = torch.cat([geo, geo.new_zeros(geo.shape[0], 3)], dim=1)
+            geo = self._edge_geometry(coords, cj.reshape(-1), rows, sph)
             bias = 16 * torch.sigmoid(self.rpb(self.geo_mlp(geo)).float()).view(e - s, M, H)
             score[s:e] = (dot * scale + bias).mean(-1)
         return score
@@ -251,14 +277,14 @@ class GFA3D(nn.Module):
         return x + self.ffn(self.norm2(x))
 
     def forward(self, x: torch.Tensor, level) -> torch.Tensor:
-        gkey = ("graph", self.select, self.degree, self.k_mean, self.rpb_spherical) + tuple(sorted(self.cand_kw.items()))
+        gkey = ("graph", self.select_for(level), self.degree, self.k_mean, self.rpb_spherical) \
+            + tuple(sorted(self.cand_kw.items())) + ((("fourier", self.geo_fourier),) if self.geo_fourier else ())
         if self.share_graph and gkey in level.cache:
             src, dst, indptr, geo = level.cache[gkey]
         else:
             src, dst, indptr, sph = self.build_graph(x.detach(), level)
-            geo = edge_geometry(level.coords, src, dst, sph if self.rpb_spherical else None)
-            if self.rpb_spherical and sph is None:  # origin unknown (posq not given): zero spherical deltas
-                geo = torch.cat([geo, geo.new_zeros(geo.shape[0], 3)], dim=1)
+            # spherical deltas are zeros when the sensor origin is unknown (posq not given)
+            geo = self._edge_geometry(level.coords, src, dst, sph)
             if self.share_graph:
                 level.cache[gkey] = (src, dst, indptr, geo)
         if dst.numel() == 0:

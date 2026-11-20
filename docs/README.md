@@ -28,6 +28,7 @@
 | [EXP-0009 / 0010](experiments/EXP-0009-0010_m1_testset.md) | 公式 ELiC と G-PCC アンカー（テストセット） | 完了（ELiC は G-PCC 比 −24.3%。論文との差は未解決） | [0009](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/goqocqv5) / [0010](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/gz35eoxr) |
 | [EXP-0011](experiments/EXP-0011_codec_roundtrip.md) | 実符号化の往復検証（GFA-3D や球面 PE 込みで復号できるか） | 完了（すべて完全一致） | — |
 | [EXP-0054](experiments/EXP-0054_sparsepcgc_vs_elic_same_frames.md) | SparsePCGC（公式の重み）の再現と、ELiC との同じフレーム・同じ指標での比較。オフセット補正の効き（HB-33 の土台） | 実行中 | group EXP-0054 |
+| [EXP-0055](experiments/EXP-0055_elic_plus_offset.md) | ELiC の復号結果に SparsePCGC のオフセット補正を後付け（学習なし、HB-34） | 実行中 | group EXP-0055 |
 | [EXP-S](experiments/EXP-S_screening.md) | スクリーニング（中止。実行前に取り消し、ADR-0005） | 中止 | — |
 
 ## 分析

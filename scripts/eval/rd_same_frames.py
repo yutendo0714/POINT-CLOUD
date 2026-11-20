@@ -47,14 +47,27 @@ def stem_of(path) -> str:
     return Path(str(path)).name.split(".")[0]
 
 
+CACHE = ROOT / "outputs" / "cache" / "pc_error"   # results keyed by (files, mtimes, peak): re-scoring is cheap
+
+
 def pc_error(job: dict) -> dict:
-    cmd = [str(PC_ERROR), "-a", job["ref"], "-b", job["dec"], "--hausdorff=1",
-           f"--resolution={job['peak']}", "-n", job["ref"]]
+    import hashlib
+    import json
+    ref, dec = Path(job["ref"]).resolve(), Path(job["dec"]).resolve()
+    key = f"{ref}|{ref.stat().st_mtime_ns}|{dec}|{dec.stat().st_mtime_ns}|{job['peak']}"
+    cache = CACHE / (hashlib.sha1(key.encode()).hexdigest() + ".json")
+    if cache.exists():
+        return json.loads(cache.read_text())
+    cmd = [str(PC_ERROR), "-a", str(ref), "-b", str(dec), "--hausdorff=1",
+           f"--resolution={job['peak']}", "-n", str(ref)]
     out = subprocess.run(cmd, capture_output=True, text=True).stdout
     vals = {}
-    for k, key in KEYS.items():
-        m = re.search(re.escape(key) + r"\s*:\s*([-+0-9.eE]+|inf)", out)
-        vals[k] = float(m.group(1)) if m else np.nan
+    for k, name in KEYS.items():
+        m = re.search(re.escape(name) + r"\s*:\s*([-+0-9.eE]+|inf)", out)
+        vals[k] = float(m.group(1)) if m else float("nan")
+    if not any(np.isnan(v) for v in vals.values()):
+        CACHE.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(vals))
     return vals
 
 

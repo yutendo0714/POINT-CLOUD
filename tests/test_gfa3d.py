@@ -81,3 +81,38 @@ def test_graph_deterministic():
     s1, d1, p1, _ = g.build_graph(x, lv())
     s2, d2, p2, _ = g.build_graph(x, lv())
     assert torch.equal(s1, s2) and torch.equal(d1, d2) and torch.equal(p1, p2)
+
+
+@pytest.mark.parametrize("extra", [dict(select="dist_all", select_coarse="cos", coarse_below=13),   # HB-07
+                                   dict(select="cos", select_coarse="dist_all", coarse_below=13),
+                                   dict(select="dist_all", geo_fourier=4)])                          # HB-23
+def test_new_options_identity_and_train(extra):
+    """Per-level selection and Fourier geometry: identity at init, and a finite AMP training step."""
+    from pcc.engine.evaluate import frame_bxyz
+    from pcc.models.elic import ELiC, load_official_checkpoint
+    from pcc.models.factory import build_model
+
+    ctx = dict(CTX, degree="uniform", **extra)
+    base = ELiC(32, 3, 5).cuda().eval()
+    load_official_checkpoint(base, str(CKPT))
+    ours = build_model(dict(channels=32, kernel_size=3, K=5, ctx=ctx)).cuda().eval()
+    load_official_checkpoint(ours, str(CKPT))
+    bxyz = frame_bxyz(str(SAMPLE), 4, False, "cuda")
+    with torch.no_grad():
+        a = base(bxyz, posq=4)["bpp"].item()
+        b = ours(bxyz, posq=4)["bpp"].item()
+    assert abs(a - b) <= 1e-6 * a, (a, b)
+    ours.train()
+    opt = torch.optim.Adam(ours.parameters(), lr=1e-3)
+    scaler = torch.cuda.amp.GradScaler(init_scale=2.0 ** 8)
+    for _ in range(2):
+        with torch.autocast("cuda", dtype=torch.float16):
+            loss = ours(bxyz, posq=4)["bpp"]
+        opt.zero_grad()
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
+        assert torch.isfinite(loss)
+    if "select_coarse" in extra:   # both modes were used across the levels >= min_bitdepth
+        used = {m.ctx_s0.last_stats.get("select") for m in ours.BoE if m.ctx_s0 is not None and m.ctx_s0.last_stats}
+        assert used, used

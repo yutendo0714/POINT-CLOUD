@@ -19,8 +19,8 @@ import yaml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-
-from pcc.engine.train import run_training  # noqa: E402
+# pcc.engine.train is imported in main() after the skip / hold checks: importing torchsparse initialises CUDA
+# (a GPU context of a few hundred MB), which a run waiting for a hold must not hold on to.
 
 
 def deep_merge(base: dict, child: dict) -> dict:
@@ -52,13 +52,18 @@ def main() -> None:
     if skip.exists():
         print(f"[train] {cfg.get('exp_id')} deferred ({skip} exists) - skipping", flush=True)
         return
-    # GPU hold: while outputs/queue/hold exists, a starting run waits (frees a GPU slot for an evaluation
-    # without interrupting trainings that are already running). The run itself is unchanged.
-    hold = ROOT / "outputs" / "queue" / "hold"
-    if hold.exists():
+    # GPU hold: while outputs/queue/hold or any file in outputs/queue/holds/ exists (one per evaluation that
+    # needs the slot), a starting run waits. This frees a GPU slot without interrupting running trainings;
+    # the run itself is unchanged.
+    def holds() -> list:
+        q = ROOT / "outputs" / "queue"
+        return [p for p in [q / "hold", *sorted((q / "holds").glob("*"))] if p.exists()]
+
+    if holds():
         import time
-        print(f"[train] {cfg.get('exp_id')} waiting: {hold} exists ({time.strftime('%F %T')})", flush=True)
-        while hold.exists():
+        print(f"[train] {cfg.get('exp_id')} waiting for {[p.name for p in holds()]} ({time.strftime('%F %T')})",
+              flush=True)
+        while holds():
             time.sleep(30)
         print(f"[train] {cfg.get('exp_id')} hold released ({time.strftime('%F %T')})", flush=True)
     for kv in args.set:
@@ -68,6 +73,7 @@ def main() -> None:
         for p in parents:
             node = node.setdefault(p, {})
         node[leaf] = yaml.safe_load(val)
+    from pcc.engine.train import run_training
     run_training(cfg, use_wandb=not args.no_wandb)
 
 
