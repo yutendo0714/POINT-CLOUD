@@ -9,4 +9,6 @@ link() {  # name  target
 link semantickitti "$DATA_ROOT/semantickitti/dataset"
 link lidar_samples "$DATA_ROOT/lidar_samples"
 link nuscenes_mini "$DATA_ROOT/nuscenes/v1.0-mini"
+link nuscenes      "$DATA_ROOT/nuscenes/v1.0-trainval"
+link nuscenes_test "$DATA_ROOT/nuscenes/v1.0-test"
 link ford          "$DATA_ROOT/ford"
