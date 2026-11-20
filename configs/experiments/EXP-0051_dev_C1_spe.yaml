@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0051
+description: "HB-22 C1 (cosine selection) + spherical PE: do absolute angles help feature-based selection pick better neighbours?"
+tags: [scratch, hypothesis-bank, HB-22, cos, spe]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: spe}, {name: gfa3d, select: cos, degree: uniform, k_mean: 12}]
+      s1: {name: gfa3d, select: cos, degree: uniform, k_mean: 12}

@@ -5,6 +5,13 @@
 全体像は [docs/research/00_overview.md](docs/research/00_overview.md)。
 方針の原典は [提案書](docs/research/proposal_GLIC_sparse_lidar_2026-11-18.txt)。ベース、A（特徴変換）/ B（占有予測）、可逆 / 非可逆は**まだ固定せず、可能性を探りながら**進める。試したことと空白は [04_design_space_coverage](docs/research/04_design_space_coverage.md) で管理する。
 
+## 研究の進め方（原則）
+- **早い段階で見切りをつけない。** 「いろいろ検討して、仮説と実験を繰り返す」が基本。
+- 1 つの構成や 1 回の学習量で効かなかったことは、「その条件では下回った」と記録する。その方向を閉じない。
+- 理論的に見込みが薄そうでも、深層学習では実験すると効くことが普通にある。安く試せるものは試す。
+- 仮説は [仮説バンク](docs/research/07_hypothesis_bank.md) に積み、可能性を広げ続ける。
+- ある方法が良い結果を出しても、それ以外の可能性を捨てない。比較の基準点として使う。
+
 ## 参照範囲
 - /workspace 以下で参照してよい研究プロジェクトは POINT-CLOUD だけ。他のディレクトリは読まず、/workspace 全体の検索もしない。
 - /workspace の外（/dpl、Web、GitHub、Hugging Face、arXiv など）は参照してよい。ただし /dpl にある既存のデータセットには触らない。

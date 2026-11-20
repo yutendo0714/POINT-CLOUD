@@ -42,6 +42,15 @@ def edge_geometry(coords, src, dst, sph=None) -> torch.Tensor:
     return torch.cat(feats, dim=1)
 
 
+def _rank(score: torch.Tensor) -> torch.Tensor:
+    """Per-row rank of each entry in descending order (stable: ties keep column order)."""
+    N, M = score.shape
+    _, order = torch.sort(score, dim=1, descending=True, stable=True)
+    rank = torch.empty_like(order)
+    rank.scatter_(1, order, torch.arange(M, device=score.device).expand(N, M).contiguous())
+    return rank
+
+
 def segment_softmax(logits: torch.Tensor, dst: torch.Tensor, indptr: torch.Tensor) -> torch.Tensor:
     """Softmax over the incoming edges of each node (edges sorted by dst; CSR indptr)."""
     mx = segment_csr(logits.detach(), indptr, reduce="max")
@@ -63,7 +72,9 @@ class GFA3D(nn.Module):
         # attn_topk : learned content-adaptive selection - rank by the module's own attention logits
         #             (learned q/k + geometry bias), i.e. GLIC's "choose by content" with a learned similarity
         # dist      : plain kNN (Cartesian candidates); dist_all: nearest among all candidates
-        assert select in ("cos", "attn_topk", "dist", "dist_all"), select
+        # anticos   : the opposite of GLIC - keep the *least* similar candidates (tests the redundancy hypothesis)
+        # hybrid    : half of each node's quota by distance, the other half by cosine similarity among the rest
+        assert select in ("cos", "attn_topk", "anticos", "hybrid", "dist", "dist_all"), select
         assert degree in deg.POLICIES, degree
         self.C, self.H = channels, heads
         self.k_mean, self.select, self.degree = float(k_mean), select, degree
@@ -131,30 +142,27 @@ class GFA3D(nn.Module):
         k = deg.allocate(cplx, self.k_mean, n_valid, self.diff_scale, self.k_min)
 
         M1 = cand.shape[1]
-        if self.select == "cos":  # GLIC: rank candidates by cosine similarity of the block input
-            xn = F.normalize(x.float(), dim=1)
-            parts = []
-            if M1 > 0:
-                s_loc = torch.empty((N, M1), device=dev)
-                step = max(1024, (1 << 24) // max(1, M1 * x.shape[1]))  # ~64 MB per chunk regardless of M1
-                for s in range(0, N, step):
-                    e = min(N, s + step)
-                    s_loc[s:e] = (xn[s:e, None, :] * xn[cand[s:e].clamp_min(0)]).sum(-1)
-                parts.append(s_loc)
-            if glob is not None:
-                parts.append(xn @ xn[glob].T)  # one matmul: the lattice is shared by all nodes
-            score = torch.cat(parts, dim=1) if len(parts) > 1 else parts[0]
+        if self.select in ("cos", "anticos"):  # GLIC: rank candidates by cosine similarity of the block input
+            score = self._cos_scores(x, cand, glob)
+            if self.select == "anticos":
+                score = -score
         elif self.select == "attn_topk":
             score = self._attn_scores(x, cand, level.coords, sph)
-        else:  # geometric: rank by Euclidean distance (closest first); no global lattice here
+        else:  # geometric (dist, dist_all, and the geometric half of hybrid): closest first
             dvec = level.coords[cand.clamp_min(0)].float() - level.coords[:, None, :].float()
             score = -dvec.pow(2).sum(-1)
-        score = torch.where(valid_all, score, torch.full_like(score, -float("inf")))
-        M = score.shape[1]
-        _, order = torch.sort(score, dim=1, descending=True, stable=True)
-        rank = torch.empty_like(order)
-        rank.scatter_(1, order, torch.arange(M, device=dev).expand(N, M).contiguous())
-        keep = valid_all & (rank < k[:, None])
+        neg = -float("inf")
+        if self.select == "hybrid":
+            # half of the quota: nearest candidates; the other half: most similar among the remaining ones
+            k_geo = (k + 1) // 2
+            keep_geo = valid_all & (_rank(torch.where(valid_all, score, torch.full_like(score, neg))) < k_geo[:, None])
+            rest = valid_all & ~keep_geo
+            s_cos = self._cos_scores(x, cand, glob)
+            r_cos = _rank(torch.where(rest, s_cos, torch.full_like(s_cos, neg)))
+            keep = keep_geo | (rest & (r_cos < (k - k_geo)[:, None]))
+        else:
+            rank = _rank(torch.where(valid_all, score, torch.full_like(score, neg)))
+            keep = valid_all & (rank < k[:, None])
         dst, col = keep.nonzero(as_tuple=True)          # row-major -> sorted by dst
         if glob is None:
             src = cand[dst, col]
@@ -172,6 +180,23 @@ class GFA3D(nn.Module):
                                mean_degree=float(dst.numel()) / max(N, 1),
                                nonlocal_edge_frac=float(n_nonlocal) / max(int(dst.numel()), 1))
         return src, dst, indptr, sph
+
+    @torch.no_grad()
+    def _cos_scores(self, x, cand, glob) -> torch.Tensor:
+        """(N, M) cosine similarity of the block input between each node and its candidates (+ global lattice)."""
+        N, M1 = cand.shape
+        xn = F.normalize(x.float(), dim=1)
+        parts = []
+        if M1 > 0:
+            s_loc = torch.empty((N, M1), device=x.device)
+            step = max(1024, (1 << 24) // max(1, M1 * x.shape[1]))  # ~64 MB per chunk regardless of M1
+            for s in range(0, N, step):
+                e = min(N, s + step)
+                s_loc[s:e] = (xn[s:e, None, :] * xn[cand[s:e].clamp_min(0)]).sum(-1)
+            parts.append(s_loc)
+        if glob is not None:
+            parts.append(xn @ xn[glob].T)  # one matmul: the lattice is shared by all nodes
+        return torch.cat(parts, dim=1) if len(parts) > 1 else parts[0]
 
     @torch.no_grad()
     def _attn_scores(self, x, cand, coords, sph) -> torch.Tensor:

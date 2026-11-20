@@ -1,0 +1,7 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0050
+description: "HB-21 ELiC-Large (D=64) + C1g: does the graph context still add on top of a bigger backbone?"
+tags: [scratch, hypothesis-bank, HB-21, elic-large, geometric-selection]
+model:
+  channels: 64
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12}

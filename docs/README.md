@@ -17,6 +17,7 @@
 - [04_design_space_coverage](research/04_design_space_coverage.md): 提案書の設計空間のカバー状況（試したこと、まだ空白のこと）
 - [05_exploration](research/05_exploration.md): 探索の進め方（仮説ごとにゼロからの適切な学習で確かめる）、仮説と実験の対応、ロードマップ
 - [06_base_methods](research/06_base_methods.md): ベースの手法を広げる計画（RENO、SparsePCGC / Unicorn、自作 AE など）
+- [07_hypothesis_bank](research/07_hypothesis_bank.md): **仮説バンク**（見切らずに広げる仮説の一覧と状態）
 - [proposal（原典）](research/proposal_GLIC_sparse_lidar_2026-11-18.txt): ユーザー作成の研究提案書
 
 ## 実験
