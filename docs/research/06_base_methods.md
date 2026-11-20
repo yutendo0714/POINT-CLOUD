@@ -1,0 +1,36 @@
+# ベースの手法を広げる計画（探索の軸 2）
+
+作成: 2026-11-20。ベースは未固定（[提案書](proposal_GLIC_sparse_lidar_2026-11-18.txt)、[04](04_design_space_coverage.md)）。
+これまでの実験はすべて ELiC の上で行った。**これが最大の空白**なので、並行して埋める。
+
+## 目的
+1. ELiC で得た知見が、ELiC 固有か、一般に成り立つかを確かめる。知見とは次の 2 つ。
+   - グラフで周りを見ることと、球面の相対幾何は効く。
+   - 生の特徴によるコサイン選別と適応次数は効かない。
+2. GLIC 本来の使い方を試す。変換（analysis / synthesis）にグラフ集約を入れる方向 A と、非可逆のコーデック。
+3. どのベースで最も伸びるかを見て、主張の舞台を決める。
+
+## 候補と進め方
+| ベース | 種類 | 依存 | GFA を入れる位置 | 手間 | 状態 |
+|---|---|---|---|---|---|
+| ELiC | 可逆の占有符号化、実時間 | TorchSparse（構築済み） | 予測の直前（B: s0 / s1）、子へ伝える特徴（A 寄り: s2） | — | 実験中 |
+| **RENO**（ELiC の元） | 可逆の占有符号化、実時間、BoE やレベル間の特徴伝播なし | TorchSparse（構築済み） | 予測の直前（s0 / s1） | 小。network.py は 3.5KB。今の枠組みにそのまま移せる | 次に移植する |
+| **SparsePCGC**（TPAMI 2022） | 可逆と**非可逆**。マルチスケールの sparse tensor。LiDAR（KITTI / Ford）の結果あり | MinkowskiEngine 0.5 + PyTorch 1.x。専用の venv を作る | 非可逆の変換（**本格的な A**）と、占有確率の近似（SOPA、B） | 中〜大。環境構築と KITTI での再現から | 環境構築に着手する |
+| Unicorn v1 / v2（TPAMI 2024） | SparsePCGC の後継。静的・動的、可逆・非可逆 | MinkowskiEngine | 同上 | 大 | SparsePCGC の後 |
+| 自作の軽量オートエンコーダ（PCGCv2 型を TorchSparse で） | 非可逆 | 構築済み | 変換 | 中 | SparsePCGC の環境が難航したときの代案 |
+| 八分木 Transformer 系（OctAttention、EHEM など） | 可逆、非実時間 | — | 文脈の注意機構 | 中 | 必要になったら |
+
+## 手順
+1. **RENO の移植**（`src/pcc/models/reno/`）
+   - upstream と推定 bpp が一致することをテストで確かめる。
+   - 開発プロトコル（ゼロから 40k）で、R-A（RENO）、R-B2、R-C1g を学習し、ELiC での傾向と比べる。
+2. **SparsePCGC**
+   - submodule で固定する。
+   - 専用の venv `.venv-me` を作る（PyTorch 1.13 系 + MinkowskiEngine 0.5.4、gcc-11、CUDA 11.8）。
+   - KITTI での可逆と非可逆の再現（公開の学習済みモデル）。
+   - 変換に GFA を入れる（方向 A）。
+3. GPU は 3 枠すべてが ELiC 系で埋まっている。他のベースの準備ができたら、1 枠をそちらに回す。
+
+## データとセンサ（軸 3）
+- nuScenes のフル版: ユーザーが登録済み。ダウンロードリンク待ち（`scripts/data/download_nuscenes_full.sh`）。
+- リングを間引いた KITTI（32 / 16 ビーム）: `src/pcc/data/rings.py` は準備済み。データ拡張として実装する。
