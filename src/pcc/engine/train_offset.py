@@ -9,7 +9,9 @@ trainings. Per step and per posQ in train.posq_list (upstream OffsetTrainer / Of
   grid    q = round(x / posQ) (unique voxels, Morton order for the graph context)
   target  mean in-voxel position (x / posQ - q) of the frame's points per voxel (upstream merge_points)
   loss    sum over posQ of the MSE between predicted and target offsets (voxel units)
-Validation: per-posQ offset MSE of the model and of the plain grid (offset 0) on the val frames; the gain
+Training crops (train.crop_sector_deg): a random azimuth sector per step, drawn from a dedicated generator
+(identical for every variant). Validation (full frames): per-posQ offset MSE of the model and of the plain grid
+(offset 0) on the val frames; the gain
 10 log10(MSE_grid / MSE_model) is the D1-like improvement per voxel (D1/D2 themselves: scripts/eval/eval_offset.py).
 """
 from __future__ import annotations
@@ -34,6 +36,15 @@ from pcc.utils.tracking import REPO_ROOT, git_info, init_wandb
 def frame_mm(bxyz_1mm: torch.Tensor) -> torch.Tensor:
     """(M, 4) [0, x, y, z] 1 mm coordinates (incl. the 2^17 offset) -> (M', 3) unique points."""
     return torch.unique(bxyz_1mm[:, 1:], dim=0)
+
+
+def sector_crop(x1mm: torch.Tensor, start: float, width_deg: float) -> torch.Tensor:
+    """Points of the azimuth sector [start, start + width) around the sensor (2^17 mm offset): training crops.
+    The offset prediction is local (receptive field about +-18 voxels), so a sector keeps the scan structure
+    while cutting the memory of full frames (> 6 GB with GFA-3D at posQ 4) to about width / 360."""
+    d = x1mm[:, :2].double() - float(lidar.SENSOR_OFFSET_MM)
+    az = torch.remainder(torch.atan2(d[:, 1], d[:, 0]) - start, 2 * math.pi)
+    return x1mm[az < math.radians(width_deg)]
 
 
 def offset_targets(x1mm: torch.Tensor, posq: float) -> tuple[torch.Tensor, torch.Tensor]:
@@ -121,6 +132,8 @@ def run_offset_training(cfg: dict, use_wandb: bool = True) -> Path:
     posq_list = [float(q) for q in tcfg.get("posq_list", [4, 8, 16, 32, 64])]
     val_posq = [float(q) for q in cfg.get("val", {}).get("posq", [4, 16, 64])]
     min_points = int(tcfg.get("min_points", 1000))
+    crop_deg = float(tcfg.get("crop_sector_deg", 0))   # 0: full frames
+    crop_rng = torch.Generator().manual_seed(int(cfg.get("seed", 0)) + 1)   # same crops for every variant
 
     step = 0
     ckpt_last = out_dir / "ckpt_last.pt"
@@ -153,6 +166,8 @@ def run_offset_training(cfg: dict, use_wandb: bool = True) -> Path:
     while not done:
         for batch in loader:
             x = frame_mm(batch["bxyz"].to(device, non_blocking=True))
+            if crop_deg > 0:
+                x = sector_crop(x, float(torch.rand(1, generator=crop_rng)) * 2 * math.pi, crop_deg)
             if x.shape[0] < min_points:
                 continue
             opt.zero_grad(set_to_none=True)

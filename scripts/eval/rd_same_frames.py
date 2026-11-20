@@ -136,6 +136,8 @@ def main() -> int:
     ap.add_argument("--exp-id", required=True)
     ap.add_argument("--tag", required=True, help="name for the outputs, e.g. KITTI / Ford")
     ap.add_argument("--ref", choices=["spcgc", "input"], default="spcgc")
+    ap.add_argument("--ref-dir", type=Path, default=None,
+                    help="references <dir>/<frame>.ply (e.g. written by sparsepcgc_codec.py); overrides --ref spcgc")
     ap.add_argument("--sparsepcgc", nargs="*", default=[])
     ap.add_argument("--elic", nargs="*", default=[])
     ap.add_argument("--sparsepcgc-nooffset", nargs="*", default=[])
@@ -171,7 +173,13 @@ def main() -> int:
     if "bits" in df:   # SparsePCGC rows: full-precision bpp (its CSV rounds bpp to 3 decimals)
         has_bits = df["bits"].notna()
         df.loc[has_bits, "bpp"] = df.loc[has_bits, "bits"] / df.loc[has_bits, "n_points"]
-    if args.ref == "spcgc":
+    if args.ref_dir is not None and args.ref == "spcgc":
+        refs = {f: str(args.ref_dir / f"{f}.ply") for f in common}
+        missing = [f for f, r in refs.items() if not Path(r).exists()]
+        if missing:
+            raise SystemExit(f"--ref-dir lacks references, e.g. {missing[:3]}")
+        df["ref"] = df["frame"].map(refs)
+    elif args.ref == "spcgc":
         missing = sorted(common - set(spcgc_refs))
         if missing:
             raise SystemExit(f"--ref spcgc needs a SparsePCGC run for every frame; missing e.g. {missing[:3]}")
