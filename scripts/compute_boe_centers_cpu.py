@@ -1,5 +1,6 @@
-"""Bag-of-Encoders k-means centres on the CPU (same values as scripts/compute_boe_centers.py on the GPU: the
-level histograms are integer counts and the k-means is seeded) - for when the GPU is fully used by trainings.
+"""Bag-of-Encoders k-means centres on the CPU - for when the GPU is fully used by trainings. Equal to
+scripts/compute_boe_centers.py on the GPU up to float rounding (dev train: max difference 2.5e-7; the level
+histograms are integer counts, the k-means is seeded but its floating-point sums depend on the thread layout).
 
   CUDA_VISIBLE_DEVICES= python scripts/compute_boe_centers_cpu.py --dataset nuscenes --split train --stride 10 \
       --out outputs/runs/BOE-nusc/Centers_5.npy
