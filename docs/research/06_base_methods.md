@@ -31,6 +31,6 @@
    - 変換に GFA を入れる（方向 A）。
 3. GPU は 3 枠すべてが ELiC 系で埋まっている。他のベースの準備ができたら、1 枠をそちらに回す。
 
-## データとセンサ（軸 3）
-- nuScenes のフル版: ユーザーが登録済み。ダウンロードリンク待ち（`scripts/data/download_nuscenes_full.sh`）。
-- リングを間引いた KITTI（32 / 16 ビーム）: `src/pcc/data/rings.py` は準備済み。データ拡張として実装する。
+## 評価に使うデータ（独立した軸にはしない）
+- nuScenes のフル版（32 ビーム）: 入手中（`scripts/data/download_nuscenes_lidar.py`）。有望な構成は KITTI に加えて nuScenes でも評価する。
+- リングを間引いた KITTI（32 / 16 ビーム）: 必要になったときの補助。`src/pcc/data/rings.py` は準備済み。
