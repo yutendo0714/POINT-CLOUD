@@ -1,0 +1,6 @@
+base: configs/experiments/_nusc_dev_base.yaml
+exp_id: EXP-0065
+description: "HB-32 nuScenes (32-beam) protocol: C1g (scan candidates + distance selection + spherical geometry)"
+tags: [scratch, hypothesis-bank, HB-32, nuscenes, C1g]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12}

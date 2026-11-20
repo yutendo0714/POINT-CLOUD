@@ -33,6 +33,23 @@ def resolve_seqs(v) -> list[str]:
     return [f"{int(s):02d}" if str(s).isdigit() else str(s) for s in v]
 
 
+def dataset_files(dcfg: dict, root: Path) -> tuple[list[str], list[str]]:
+    """Train / val scans of a protocol. data.dataset: semantickitti (default; sequences + strides) |
+    nuscenes (official scene split, pcc.data.nuscenes; keyframes unless data.keyframes_only is false)."""
+    ds = dcfg.get("dataset", "semantickitti")
+    if ds == "semantickitti":
+        train_files = lidar.semantickitti_files(root, resolve_seqs(dcfg["train_seqs"]), int(dcfg.get("train_stride", 1)))
+        val_files = lidar.semantickitti_files(root, resolve_seqs(dcfg["val_seqs"]), int(dcfg.get("val_stride", 10)))
+    elif ds == "nuscenes":
+        from pcc.data import nuscenes
+        kf = bool(dcfg.get("keyframes_only", True))
+        train_files = nuscenes.split_files(root, dcfg.get("train_split", "train"), kf, int(dcfg.get("train_stride", 1)))
+        val_files = nuscenes.split_files(root, dcfg.get("val_split", "val"), True, int(dcfg.get("val_stride", 10)))
+    else:
+        raise ValueError(f"unknown dataset {ds!r}")
+    return train_files, val_files[: int(dcfg.get("val_max_frames", len(val_files)))]
+
+
 def seed_everything(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -58,9 +75,7 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
 
     root = Path(dcfg["root"])
     root = root if root.is_absolute() else REPO_ROOT / root
-    train_files = lidar.semantickitti_files(root, resolve_seqs(dcfg["train_seqs"]), int(dcfg.get("train_stride", 1)))
-    val_files = lidar.semantickitti_files(root, resolve_seqs(dcfg["val_seqs"]), int(dcfg.get("val_stride", 10)))
-    val_files = val_files[: int(dcfg.get("val_max_frames", len(val_files)))]
+    train_files, val_files = dataset_files(dcfg, root)
     if not train_files or not val_files:
         raise SystemExit(f"no data under {root}")
     posq = float(dcfg.get("posq", 4))

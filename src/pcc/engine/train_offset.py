@@ -83,7 +83,7 @@ def validate(model, files: list[str], posq_list: list[float], device: str) -> di
 
 
 def run_offset_training(cfg: dict, use_wandb: bool = True) -> Path:
-    from pcc.engine.train import resolve_seqs, seed_everything   # shared protocol helpers
+    from pcc.engine.train import dataset_files, seed_everything   # shared protocol helpers
 
     exp = cfg["exp_id"]
     out_dir = REPO_ROOT / "outputs" / "runs" / exp
@@ -93,9 +93,7 @@ def run_offset_training(cfg: dict, use_wandb: bool = True) -> Path:
     seed_everything(int(cfg.get("seed", 0)))
     root = Path(dcfg["root"])
     root = root if root.is_absolute() else REPO_ROOT / root
-    train_files = lidar.semantickitti_files(root, resolve_seqs(dcfg["train_seqs"]), int(dcfg.get("train_stride", 1)))
-    val_files = lidar.semantickitti_files(root, resolve_seqs(dcfg["val_seqs"]), int(dcfg.get("val_stride", 10)))
-    val_files = val_files[: int(dcfg.get("val_max_frames", len(val_files)))]
+    train_files, val_files = dataset_files(dcfg, root)
 
     model = build_model(mcfg).to(device)
     n_params = sum(p.numel() for p in model.parameters())

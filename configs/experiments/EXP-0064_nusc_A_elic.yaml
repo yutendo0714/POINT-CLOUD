@@ -1,0 +1,4 @@
+base: configs/experiments/_nusc_dev_base.yaml
+exp_id: EXP-0064
+description: "HB-32 nuScenes (32-beam) protocol: A = ELiC from scratch"
+tags: [scratch, hypothesis-bank, HB-32, nuscenes, A]

@@ -1,0 +1,15 @@
+# nuScenes development protocol (HB-32; 32-beam HDL-32E, a second sensor): official split, keyframes.
+# train = 700 train scenes (28,130 keyframes), val = every 30th keyframe of the 150 val scenes (200 frames,
+# spread over all val scenes). Same model, schedule and budget as the SemanticKITTI dev protocol.
+base: configs/experiments/_dev_base.yaml
+group: M5-nusc-dev
+data:
+  dataset: nuscenes
+  root: data/nuscenes
+  train_split: train
+  train_stride: 1
+  val_split: val
+  val_stride: 30
+  val_max_frames: 200
+boe:
+  centers: outputs/runs/BOE-nusc/Centers_5.npy   # scripts/compute_boe_centers.py --dataset nuscenes --split train --stride 10
