@@ -60,6 +60,8 @@ scripts/tmux/launch.sh pcc-exp0054 outputs/logs/eval/EXP-0054_<ts>.log scripts/e
   - ELiC の段（KITTI、Ford）は成功した。全 posQ で可逆なことも確認済み。
   - 採点の段は、SparsePCGC の参照ファイルがないので失敗した。
 - 修正: 作業用コピーだけに 1 行のパッチを当てた（`F.cpu()[indices.cpu()]`、値は同じ）。
+  - upstream の不具合ではなく、版の違い。作者の環境は PyTorch 1.10 + ME 0.5（README、Docker の pytorch 1.10.0 / CUDA 11.1）。こちらは Python 3.10 を使うので torch 1.13.1（1.10 には Python 3.10 版がない）。
+  - 版の違いで、エラーにならずに値だけ変わる箇所がないとは言い切れない。再現した値を論文の値と照らし合わせ、合わなければ作者に近い環境（torch 1.10 系）を別に作って比べる。
   - パッチは [scripts/eval/sparsepcgc_upstream.sh](../../scripts/eval/sparsepcgc_upstream.sh) が、コピーのたびに当てる。third_party は無改変。
 - 2 回目（2026-11-21 00:18〜）: 同じ chain を、終わった ELiC の段を飛ばして再実行した。EXP-0055 の採点も、その後にやり直す。
 

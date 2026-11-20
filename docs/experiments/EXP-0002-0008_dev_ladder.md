@@ -16,7 +16,7 @@
 | 学習 | 40k ステップ、Adam 5e-4、30k / 37k で ×0.1、AMP、バッチ 1。初期値とデータ順は seed で固定し、全変種でそろえる |
 | GFA-3D | bit depth ≥ 11 に挿入、k̄=12（EXP-0036 は 24）、ヘッド 4、メッセージに相対位置を加算。グラフは同じレベルのサイトで共有 |
 
-## 結果（40k、ゼロから、08 の 200 フレーム。2026-11-21 時点で完了した 16 本）
+## 結果（40k、ゼロから、08 の 200 フレーム。2026-11-21 時点で完了した 17 本）
 推定 bpp。Δ は A（EXP-0002、seed 0）との比。BD-rate は同一歪み（posQ 4 / 16 / 64 の bpp 比の幾何平均）。
 
 | 変種 | ID（seed） | posQ4 | posQ16 | posQ64 | BD-rate | wandb |
@@ -34,6 +34,7 @@
 | C3: C1 + 親の符号量による次数 | 0006（0） | 11.267（−6.45%） | 6.943（−2.83%） | 2.914（−0.46%） | −3.28% | [ojehy089](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ojehy089) |
 | D: C1 + 距離比例の次数 | 0007（0） | 11.259（−6.51%） | 6.928（−3.03%） | 2.911（−0.57%） | −3.40% | [7v69grv3](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/7v69grv3) |
 | C1-b9: C1 を bit depth 9 から（HB-17） | 0014（0） | 11.222（−6.82%） | 6.900（−3.42%） | **2.885（−1.44%）** | −3.92% | [b6s9mnfo](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/b6s9mnfo) |
+| GLIC に忠実な版（s0: 局所 GN、s1: 大域 GS 256、cos、特徴の次数、直交座標の CPB のみ、位置メッセージなし） | 0019（0） | 11.846（−1.64%） | 7.086（−0.82%） | 2.927（−0.01%） | −0.83% | [mh2g8cdi](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/mh2g8cdi) |
 | P: 球面 PE のみ（グラフなし） | 0008（0） | 11.923（−1.00%） | 7.103（−0.59%） | 2.931（+0.12%） | −0.49% | [o7i8ltwo](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o7i8ltwo) |
 
 再現コマンド:
@@ -55,6 +56,11 @@ python scripts/analysis/compare_runs.py --ref EXP-0002 --runs EXP-0027 EXP-0028 
 | 15（8 mm） | 2.543 | −9.8% | −13.9% | −16.5% | **−18.9%** | −1.4% |
 
 ## 考察
+- **EXP-0019（GLIC に忠実な版、HB-14）**: BD-rate −0.83%。この条件では C1g（−4.27%）や C1（−3.49%）を大きく下回った。改善は細かいレベル（b13〜b15 で −1.6〜−3.2%）にだけある。
+  - 画像向けの GLIC の設計に欠けていて、点群で効いていたものが 2 つある。
+    - 位置メッセージ（近傍が**どこに**あるかを伝える項）。画像では位置が格子に暗黙に含まれるが、点群では明示が要る。
+    - s1 での局所の文脈（s1 が大域の格子だけを見る）。
+  - これらを足した版（EXP-0066、HB-35）で、GLIC の構造そのものの効きと、幾何の情報の不足を切り分ける。見切らない。
 - **EXP-0014（C1 を bit depth 9 から、HB-17）**: BD-rate −3.92%。bit depth 11 からの C1（−3.49% / −3.28%、2 seed）より約 0.5 ポイント良い。seed の幅（約 0.2〜0.3）を超えている。
   - 効いたのは低レート側。posQ64（12 bit）で −1.44%。これまでのどの変種よりも良い（C1 は −0.55% / −0.29%、C1g は −0.54%）。
   - レベル別に見ると、これまで改善がほぼ 0 だった b09 / b10 で −1.0% / −1.4%。粗いレベルでもグラフ文脈が効く。
@@ -82,7 +88,7 @@ python scripts/analysis/compare_runs.py --ref EXP-0002 --runs EXP-0027 EXP-0028 
 
 | キュー（待つ相手） | 順番 |
 |---|---|
-| q4（実行中） | EXP-0019（GLIC に忠実な版、ほぼ完了）→ EXP-0021（C1g を s2 のみ）→（EXP-0031 は延期） |
+| q4（実行中） | EXP-0019（完了）→ EXP-0021（C1g を s2 のみ。EXP-0054 の GPU 部分のあいだ hold で待機）→（EXP-0031 は延期） |
 | q5（実行中） | EXP-0020（C1 + 大域格子）→ EXP-0022（C1g + s2）→（EXP-0033 は延期） |
 | q6（実行中） | EXP-0023（C1g + P）→（EXP-0032 は延期） |
 | q9（q6 の後） | **EXP-0063**（C1g を bit depth 9 から）→ **EXP-0052**（C1g 100k）→ **EXP-0060**（O-A）→ 0036（C1g k̄=24）→ 0046（cos k̄=24）→ 0042（R-B2）→ 0044（R-C1）→ 0051（C1 + P）→ 0032（B 100k） |
