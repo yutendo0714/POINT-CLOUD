@@ -165,7 +165,12 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
 
     # dedicated generator: identical data order and augmentation seeds for every variant of a protocol
     # (the global RNG is advanced differently by different model initialisations)
-    loader = DataLoader(lidar.LidarFrameDataset(train_files, posq=posq, augment=bool(dcfg.get("augment", True))),
+    # HB-46 multi-rate training: data.posq_train = list of quantisation steps, one drawn per step from a dedicated
+    # generator (identical sequence for every variant); absent = upstream single-rate training at data.posq
+    posq_train = [float(q) for q in dcfg.get("posq_train") or []]
+    rate_rng = torch.Generator().manual_seed(int(cfg.get("seed", 0)) + 2)
+    loader = DataLoader(lidar.LidarFrameDataset(train_files, posq=posq, augment=bool(dcfg.get("augment", True)),
+                                                return_mm=bool(posq_train)),
                         batch_size=1, shuffle=True, num_workers=int(dcfg.get("num_workers", 6)),
                         collate_fn=lidar.collate_single, persistent_workers=True, prefetch_factor=4,
                         generator=torch.Generator().manual_seed(int(cfg.get("seed", 0))))
@@ -199,9 +204,15 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
     torch.cuda.reset_peak_memory_stats()
     while not done:
         for batch in loader:
-            bxyz = batch["bxyz"].to(device, non_blocking=True)
+            if posq_train:
+                step_posq = posq_train[int(torch.randint(len(posq_train), (1,), generator=rate_rng))]
+                q = lidar.quantize_mm(batch["xyz_mm"].to(device, non_blocking=True), step_posq)
+                bxyz = torch.cat([torch.zeros_like(q[:, :1]), q], dim=1)
+            else:
+                step_posq = posq
+                bxyz = batch["bxyz"].to(device, non_blocking=True)
             with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
-                loss = model(bxyz, posq=posq)["bpp"]
+                loss = model(bxyz, posq=step_posq)["bpp"]
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.step(opt)

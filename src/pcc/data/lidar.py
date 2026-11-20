@@ -62,6 +62,11 @@ def quantize(xyz: torch.Tensor, posq: float, prequantized: bool = False) -> torc
     return torch.round((xyz + SENSOR_OFFSET_MM) / posq).int()
 
 
+def quantize_mm(xyz_mm: torch.Tensor, posq: float) -> torch.Tensor:
+    """quantize() for coordinates already in mm (LidarFrameDataset(return_mm=True)): identical arithmetic."""
+    return torch.round((xyz_mm + SENSOR_OFFSET_MM) / posq).int()
+
+
 def rotate_z(xyz: torch.Tensor, angle_rad: float) -> torch.Tensor:
     c, s = math.cos(angle_rad), math.sin(angle_rad)
     R = torch.tensor([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=xyz.dtype)
@@ -71,11 +76,15 @@ def rotate_z(xyz: torch.Tensor, angle_rad: float) -> torch.Tensor:
 class LidarFrameDataset(Dataset):
     """Returns (N, 4) int32 [0, x, y, z] quantised coordinates of one frame (duplicates kept, as upstream)."""
 
-    def __init__(self, files: list[str], posq: float = 4, prequantized: bool = False, augment: bool = False):
+    def __init__(self, files: list[str], posq: float = 4, prequantized: bool = False, augment: bool = False,
+                 return_mm: bool = False):
         self.files = list(files)
         self.posq = posq
         self.prequantized = prequantized
         self.augment = augment
+        # return_mm: (N, 3) float32 millimetres instead of quantised coordinates, for callers that choose the
+        # quantisation step per sample (multi-rate training, HB-46); quantise with quantize_mm() - same arithmetic
+        self.return_mm = return_mm
 
     def __len__(self) -> int:
         return len(self.files)
@@ -84,6 +93,8 @@ class LidarFrameDataset(Dataset):
         xyz = torch.from_numpy(np.ascontiguousarray(read_points(self.files[idx]), dtype=np.float32))
         if self.augment:  # random rotation about the sensor's z axis (upstream augmentation)
             xyz = rotate_z(xyz, torch.rand(1).item() * 2 * math.pi)
+        if self.return_mm:
+            return {"xyz_mm": xyz if self.prequantized else xyz / 0.001, "path": self.files[idx]}
         q = quantize(xyz, self.posq, self.prequantized)
         bxyz = torch.cat([torch.zeros_like(q[:, :1]), q], dim=1)
         return {"bxyz": bxyz, "path": self.files[idx]}

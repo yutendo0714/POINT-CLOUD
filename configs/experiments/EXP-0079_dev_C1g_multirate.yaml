@@ -1,0 +1,8 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0079
+description: "HB-46 x C1g: C1g trained at several rates (posQ in {4, 8, 16, 32, 64} per step)"
+tags: [scratch, hypothesis-bank, HB-46, multi-rate, C1g]
+data:
+  posq_train: [4, 8, 16, 32, 64]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12}

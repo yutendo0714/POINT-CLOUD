@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0078
+description: "HB-46: ELiC trained at several rates - one posQ in {4, 8, 16, 32, 64} drawn per step (dedicated generator); validation as usual at posQ 4 / 16 / 64"
+tags: [scratch, hypothesis-bank, HB-46, multi-rate, A]
+data:
+  posq_train: [4, 8, 16, 32, 64]
