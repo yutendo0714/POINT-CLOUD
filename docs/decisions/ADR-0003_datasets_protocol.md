@@ -18,6 +18,9 @@ ELiC の論文の評価条件は次のとおり。
 - **最終プロトコル**:
   - 00–10 で学習し、11–21 でテストする。ELiC と同じ条件。
   - ELiC 公式の重みも同じスクリプトで評価し、論文値と照合する。
+- **G-PCC のアンカー（2026-11-21 追記）**: ELiC の論文の比較対象 G-PCC v30 は、MPEG の内部のソフト（Enhanced G-PCC test model）で入手できない。
+  - G-PCC 比は、公開版の v23 で、版と設定を明記して出す。ELiC / RENO に同梱の設定と、強い設定（SparsePCGC の設定。角度モードも用意する）の 2 通り。
+  - 主な比較（SOTA の判断）は、G-PCC を介さず、ELiC などの学習型の手法との直接の比較で行う（[ANA-0004](../analysis/ANA-0004_gpcc_anchor.md)）。
 - **Ford**: MPEG のコンテンツリポジトリからの入手が必要。Hugging Face にミラーはない（2026-11-18 に確認）。
   - 配布元は `mpegfs.int-evry.fr/ws-mpegcontent/.../Dynamic_Acquisition/Ford`。HTTP Basic 認証（"Restricted area for MPEG members"）がかかっている。
   - MPEG の文書システム（dms.mpeg.expert）とは別のサーバで、MPEG 参加者向けのコンテンツ用 ID とパスワードが要る。Unicorn の README にも「MPEG password is required」とある。

@@ -4,7 +4,7 @@
 - マイルストーン / ブランチ: M1 / m4/gfa3d
 - wandb: group `eval-rate`（EXP-0009）、group `gpcc-anchor`（EXP-0010）
 - 出力: `outputs/runs/EXP-0009/{per_frame,summary}.csv`、`outputs/runs/EXP-0010/{per_frame,summary}.csv`
-- 状態: 完了（G-PCC との差の大きさに未解決の点あり）
+- 状態: 完了。論文の G-PCC 比との差の原因は、2026-11-21 に [ANA-0004](../analysis/ANA-0004_gpcc_anchor.md) で特定した（ELiC の bpp は論文と一致。差は G-PCC アンカーの違い）
 
 ## 目的
 - 公式 ELiC の重み（00–10 で学習）の、テストセット（11–21）での rate を自前の移植で測る（upstream と一致を確認済み）。

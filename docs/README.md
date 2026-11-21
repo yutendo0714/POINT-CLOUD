@@ -25,7 +25,7 @@
 |---|---|---|---|
 | [EXP-0001](experiments/EXP-0001_elic_repro_samples.md) | ELiC 公式重みの動作確認（同梱サンプル） | 完了 | [KITTI](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o8qnk1zt) / [Ford](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/eo0anshv) |
 | [EXP-0002〜0038](experiments/EXP-0002-0008_dev_ladder.md) | 開発プロトコルでの比較（すべてゼロから 40k） | 15 本完了。**C1g（走査候補 + 距離選別 + 球面幾何）が BD-rate −4.27%（16 bit で −8.6%）で最良**。GLIC のコサイン選別と適応次数は、その条件（40k、k̄=12）では距離選別を下回った（見切らず、条件を変えた仮説を実行中: [仮説バンク](research/07_hypothesis_bank.md)） | group M4-dev-ablation |
-| [EXP-0009 / 0010](experiments/EXP-0009-0010_m1_testset.md) | 公式 ELiC と G-PCC アンカー（テストセット） | 完了（ELiC は G-PCC 比 −24.3%。論文との差は未解決） | [0009](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/goqocqv5) / [0010](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/gz35eoxr) |
+| [EXP-0009 / 0010](experiments/EXP-0009-0010_m1_testset.md) | 公式 ELiC と G-PCC アンカー（テストセット） | 完了（ELiC は G-PCC 比 −24.3%。論文との差の原因は [ANA-0004](analysis/ANA-0004_gpcc_anchor.md) で特定: ELiC は一致、差は G-PCC アンカー） | [0009](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/goqocqv5) / [0010](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/gz35eoxr) |
 | [EXP-0011](experiments/EXP-0011_codec_roundtrip.md) | 実符号化の往復検証（GFA-3D や球面 PE 込みで復号できるか） | 完了（すべて完全一致） | — |
 | [EXP-0054](experiments/EXP-0054_sparsepcgc_vs_elic_same_frames.md) | SparsePCGC（公式の重み）の再現と、ELiC との同じフレーム・同じ指標での比較。オフセット補正の効き（HB-33 の土台） | 実行中 | group EXP-0054 |
 | [EXP-0055](experiments/EXP-0055_elic_plus_offset.md) | ELiC の復号結果に SparsePCGC のオフセット補正を後付け（学習なし、HB-34） | 実行中 | group EXP-0055 |
