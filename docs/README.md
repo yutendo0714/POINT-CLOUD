@@ -38,6 +38,7 @@
 | [ANA-0001](analysis/ANA-0001_lidar_sparsity.md) | 疎な LiDAR で、固定近傍はどれだけ空振りするか |
 | [ANA-0002](analysis/ANA-0002_candidate_neighbourhoods.md) | 復号側で再現できる候補近傍の質とコスト |
 | [ANA-0003](analysis/ANA-0003_elic_bit_allocation.md) | ELiC はどこでビットを使っているか（M2 診断。テストのサブセットでも再現） |
+| [ANA-0004](analysis/ANA-0004_gpcc_anchor.md) | ELiC の G-PCC 比が論文と合わない原因（ELiC は一致、差は G-PCC アンカーの版・設定・重複点の扱い）。G-PCC を介さない SOTA の目安 |
 
 ## 設計判断
 | ID | 内容 |

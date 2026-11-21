@@ -15,7 +15,10 @@ BD-rate はマイナスほど良い。
   - Q1/Q2 のヒストグラムを k-means で分類し、7 bit 以上のレベルではどれを使うかのインデックスを伝送する。
   - 6 bit 以下のレベルはベースのネットワークを使う。
 - 規模: D=32 で約 2.0M パラメータ（チェックポイント 8.1MB）。ELiC-Large（D=64）は 8.04M。
-- 性能（BD-rate vs G-PCC v30、16〜12 bit）: ELiC-Large が Ford で −26.54%、KITTI で −33.26%。
+- 性能（BD-rate vs G-PCC v30、16〜12 bit）: ELiC（D=32）が Ford で −22.97%、KITTI で −29.23%。ELiC-Large が Ford で −26.54%、KITTI で −33.26%。
+  - アンカーの「G-PCC v30」は MPEG の Enhanced G-PCC test model v30（WG7 N01167、2025）。MPEG の内部のソフトで、公開されていない。repo に同梱の tmc3 は別物（mpeg-pcc-tmc13 release-v23.0 のビルドで、RENO の repo と同一）。
+  - 付録の RD 曲線（SVG）から各手法の bpp を読める。ELiC の bpp は私たちの測定と一致し、v30 の bpp は 13 / 12 bit だけ私たちの v23 より大きい（[ANA-0004](../analysis/ANA-0004_gpcc_anchor.md)）。
+  - G-PCC を介さない ELiC 比（論文の図の値、KITTI）: TopNet −6.8%、ELiC-Large −5.7%、RENO-Large −3.3%、Unicorn −0.1%、RENO +11.8%。
 - 速度（RTX 3090、1 フレームあたり）: ELiC が 0.121 / 0.111 s、ELiC-Large が 0.138 / 0.121 s。
 - データ:
   - Ford は 01 で学習し、02 / 03 で評価する（MPEG CTC、1 mm、18 bit）。
@@ -29,6 +32,8 @@ BD-rate はマイナスほど良い。
 - 符号化: codebook 付きの indexed rANS。オクタントを偶奇で {1,2,4,7} と {0,3,5,6} に分けて 2 段で符号化する。
 - ego-motion を使ったフレーム間（temporal）文脈を持つ。
 - Jetson Thor で 20 Hz。平均 BD-rate vs G-PCC は C=64 の inter で −35.22%（比較対象の AnyPcc は −32.87%）。
+- アンカーは G-PCC TM13v34（intra）。bpp の分母は posQ=1 のボクセル数で固定。ELiC の論文とはアンカーが違い、ELiCv1 の KITTI の値は −26.06%（ELiC の論文では −29.23%）。
+- SemanticKITTI（vs TM13v34）: ELiCv2 C=32 intra −24.62%、C=32 inter −28.27%、C=64 intra −29.09%、C=64 inter −32.61%、AnyPcc −32.57%、TopNet −31.66%、RENO −17.11%。ELiCv1 比に直すとおよそ、C=64 inter −8.9%、AnyPcc −8.8%、TopNet −7.6%、C=64 intra −4.1%（[ANA-0004](../analysis/ANA-0004_gpcc_anchor.md)）。
 
 ### RENO（CVPR 2025; github NJUVISION/RENO）
 - 最初の実時間ニューラル LiDAR コーデック（14 bit で 10 fps、モデル 1MB）。3×3×3 の sparse conv を使う。

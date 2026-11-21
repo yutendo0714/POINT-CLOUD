@@ -170,8 +170,15 @@ def test_entropy_degree_s1():
         a = base(bxyz, posq=4)["bpp"].item()
         b = ours(bxyz, posq=4)["bpp"].item()
     assert abs(a - b) <= 1e-6 * a, (a, b)
-    s1 = ours.BoE[0].ctx_s1
-    assert s1.last_stats and 6 <= s1.last_stats["mean_degree"] <= 13, s1.last_stats
+    # the experts used at bit depth >= 11 are chosen per level by the BoE histograms: check the ones that ran
+    ran = [m for m in ours.BoE if m.ctx_s1 is not None and m.ctx_s1.last_stats]
+    assert ran, "no s1 module ran"
+    for m in ran:
+        s0, s1 = m.ctx_s0.last_stats, m.ctx_s1.last_stats
+        assert 6 <= s1["mean_degree"] <= 13, s1
+        # entropy degrees are spread around the same mean, uniform ones are not (same level, same candidates)
+        if s0 and s0["bitdepth"] == s1["bitdepth"]:
+            assert s1["degree_std"] > s0["degree_std"] + 0.5, (s0, s1)
     ours.train()
     opt = torch.optim.Adam(ours.parameters(), lr=1e-3)
     scaler = torch.cuda.amp.GradScaler(init_scale=2.0 ** 8)

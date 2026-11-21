@@ -37,7 +37,7 @@
 |---|---|
 | データセット | SemanticKITTI のみ。Ford は MPEG 経由で未入手、nuScenes は要登録 |
 | センサの疎さ | リングの間引き（KITTI-32 / 16）の準備済み（`src/pcc/data/rings.py`）、未実行 |
-| 比較対象 | ELiC（再学習と公式重み）、G-PCC（octree。論文との差は未解決） |
+| 比較対象 | ELiC（再学習と公式重み）、SparsePCGC（公式重み）、G-PCC（v23 の 2 つの設定、v14。論文の v30 との差は [ANA-0004](../analysis/ANA-0004_gpcc_anchor.md)）。論文の図から、RENO / TopNet / Unicorn / ELiC-Large の bpp |
 | 実符号化・復号可能性 | 確認済み（EXP-0011） |
 
 ## 優先順位（2026-11-18 時点の案）

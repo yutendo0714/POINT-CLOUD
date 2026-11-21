@@ -1,0 +1,11 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0080
+seed: 1
+description: "(from scratch) C1g + P with seed 1 (replicate of EXP-0023: -4.50% vs C1g -4.27%, a 0.23-point gap within the seed spread)"
+tags: [scratch, C1g-P, scan, geometric-selection, spe, seed-replicate]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: spe}, {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}]
+      s1: {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}

@@ -271,6 +271,7 @@ class GFA3D(nn.Module):
         n_nonlocal = (keep & ~local).sum()
         self.last_stats = dict(bitdepth=level.bitdepth, select=sel, nodes=N, edges=int(dst.numel()),
                                mean_degree=float(dst.numel()) / max(N, 1),
+                               degree_std=float(counts.float().std()) if N > 1 else 0.0,
                                nonlocal_edge_frac=float(n_nonlocal) / max(int(dst.numel()), 1))
         return src, dst, indptr
 
