@@ -62,3 +62,9 @@
   - 確認: `.venv-me` で ME の sparse conv が GPU で動く。
 - 再現と ELiC との比較は EXP-0054（同じフレーム、同じ指標）。
   - 入力は一意な名前のリンクにする（両 upstream ともフレーム番号で出力を名付けるので、KITTI では系列をまたいで上書きされる）。
+
+## PCGCv2（2026-11-24、変換型の土台。ADR-0007）
+- NJUVISION/PCGCv2（DCC 2021、MIT）。third_party/PCGCv2 に submodule として固定。
+- 符号化側の変換で 1/8 の解像度の潜在表現（8 チャンネル）を作り、分解型の事前分布で符号化する。粗い座標は可逆に送る（upstream は G-PCC、ここでは ELiC）。復号側の変換が、子を 8 つ作って占有を判定し、各段の点の数だけ上位を残す。
+- TorchSparse に移植した（`src/pcc/models/transform/pcgcv2.py`）。公式の ME の出力との一致は `tests/test_pcgcv2_port.py` で確かめる。
+- 候補として見たが土台にしなかったもの: Unicorn（repo は紹介ページで本体のコードがない）、UniPCGC（MIT、可変レート。重みは Baidu。2 つ目の候補）。

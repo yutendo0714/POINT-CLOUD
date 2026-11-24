@@ -1,0 +1,4 @@
+base: configs/experiments/_dev_transform_base.yaml
+exp_id: EXP-0084
+description: "T-A: PCGCv2-type transform codec (TorchSparse port, no context modules), alpha 1 - the baseline of the GLIC-faithful track (HB-26)"
+tags: [scratch, transform, HB-26, glic-faithful, baseline]

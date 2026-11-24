@@ -22,3 +22,6 @@
 	path = third_party/MinkowskiEngine
 	url = https://github.com/NVIDIA/MinkowskiEngine
 	ignore = dirty
+[submodule "third_party/PCGCv2"]
+	path = third_party/PCGCv2
+	url = https://github.com/NJUVISION/PCGCv2

@@ -92,6 +92,10 @@ def main() -> None:
         from pcc.engine.train_offset import run_offset_training
         run_offset_training(cfg, use_wandb=not args.no_wandb)
         return
+    if cfg.get("task", "codec") == "transform":   # PCGCv2-type transform coding (HB-26, GLIC-faithful)
+        from pcc.engine.train_transform import run_transform_training
+        run_transform_training(cfg, use_wandb=not args.no_wandb)
+        return
     from pcc.engine.train import run_training
     run_training(cfg, use_wandb=not args.no_wandb)
 

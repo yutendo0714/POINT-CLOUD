@@ -30,6 +30,7 @@
 | [EXP-0054](experiments/EXP-0054_sparsepcgc_vs_elic_same_frames.md) | SparsePCGC（公式の重み）の再現と、ELiC との同じフレーム・同じ指標での比較。オフセット補正の効き（HB-33 の土台） | 完了: KITTI の 16〜12 bit で SparsePCGC は ELiC とほぼ同じ（D1 −0.85%）、補正込みで −6.40%。Ford の 2 フレームで SparsePCGC の復号が一致しない問題あり | group EXP-0054 |
 | [EXP-0055](experiments/EXP-0055_elic_plus_offset.md) | ELiC の復号結果に SparsePCGC のオフセット補正を後付け（学習なし、HB-34） | 完了: KITTI の 16〜12 bit で D1 −5.56%、D2 −7.90%（ビットはそのまま） | group EXP-0055 |
 | [EXP-0060〜0062](experiments/EXP-0060-0062_dev_offset.md) | 復号後のオフセット補正にグラフ文脈（HB-33、非可逆の方向 A） | 0060 / 0061 完了: GFA ありの補正が、学習中の検証で posQ 4 / 16 / 64 に +1.71 / +2.38 / +2.31 dB（なしは +0.02 / +1.13 / +1.84）。D1 / D2 は評価待ち | group M4-dev-offset |
+| EXP-0084〜0086 | 変換型（PCGCv2 型）: GFA なし / C1g 型 / 学習で選ぶ形を、符号化側と復号側の変換に（HB-26、ADR-0007） | 予約（q10 / q11 の先頭） | group M4-dev-transform |
 | [EXP-S](experiments/EXP-S_screening.md) | スクリーニング（中止。実行前に取り消し、ADR-0005） | 中止 | — |
 
 ## 分析
@@ -49,3 +50,4 @@
 | [ADR-0004](decisions/ADR-0004_gfa3d_design.md) | GFA-3D（グラフ文脈モジュール）の設計 |
 | [ADR-0005](decisions/ADR-0005_proper_training_for_decisions.md) | 判断に使う実験は、簡易版にせずゼロからの適切な学習で行う |
 | [ADR-0006](decisions/ADR-0006_geometric_selection_over_feature_similarity.md) | 近傍の選別は幾何（距離）を基本にし、以後は C1g を土台にする |
+| [ADR-0007](decisions/ADR-0007_glic_faithful_transform_track.md) | GLIC 本来の使い方（変換符号化の中のグラフ集約）を最優先にする。土台は PCGCv2 の TorchSparse 移植 |

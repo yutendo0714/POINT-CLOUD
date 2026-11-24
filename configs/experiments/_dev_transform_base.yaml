@@ -1,0 +1,34 @@
+# Development protocol for PCGCv2-type transform coding (HB-26, the GLIC-faithful setting; ADR-0007): same split,
+# data order and augmentation as the codec runs (ADR-0003). Frames on the posQ 4 grid (16 bit, ELiC's
+# quantisation); the 1/8 scale (13 bit) is coded losslessly by ELiC and is the same for every variant.
+# Loss as upstream PCGCv2 (alpha * occupancy BCE + beta * latent bits); one model per (alpha, beta).
+task: transform
+group: M4-dev-transform
+seed: 0
+model:
+  name: transform
+data:
+  root: data/semantickitti
+  train_seqs: dev_train
+  train_stride: 1
+  val_seqs: dev_val
+  val_stride: 10
+  val_max_frames: 200
+  augment: true
+  num_workers: 3
+  posq: 4
+train:
+  max_steps: 40000
+  lr: 8.0e-4
+  lr_decay: 0.1
+  lr_decay_steps: [30000, 37000]
+  weight_decay: 1.0e-4
+  alpha: 1.0
+  beta: 1.0
+  amp: true
+  crop_sector_deg: 90    # the decoder's candidates (8 children per voxel) exceed 1M for a full frame
+  log_every: 100
+  val_every: 10000
+  ckpt_every: 5000
+val:
+  max_frames: 50        # intermediate validations; the final one uses all 200
