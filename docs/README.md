@@ -24,12 +24,12 @@
 | ID | 内容 | 状態 | wandb |
 |---|---|---|---|
 | [EXP-0001](experiments/EXP-0001_elic_repro_samples.md) | ELiC 公式重みの動作確認（同梱サンプル） | 完了 | [KITTI](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o8qnk1zt) / [Ford](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/eo0anshv) |
-| [EXP-0002〜0038](experiments/EXP-0002-0008_dev_ladder.md) | 開発プロトコルでの比較（すべてゼロから 40k） | 15 本完了。**C1g（走査候補 + 距離選別 + 球面幾何）が BD-rate −4.27%（16 bit で −8.6%）で最良**。GLIC のコサイン選別と適応次数は、その条件（40k、k̄=12）では距離選別を下回った（見切らず、条件を変えた仮説を実行中: [仮説バンク](research/07_hypothesis_bank.md)） | group M4-dev-ablation |
+| [EXP-0002〜0038](experiments/EXP-0002-0008_dev_ladder.md) | 開発プロトコルでの比較（すべてゼロから 40k） | 40k の 29 本と 100k の 2 本が完了。**C1g + 市松模様の符号化順が −7.01% で最良**（1 seed）。GLIC の「どこを見るか」は、学習したスコアで選ぶ形（−5.02%）で距離選別（C1g、2 seed の平均 −4.05%）を上回った。生のコサイン選別と適応次数は、その条件では下回った・差が出なかった（[仮説バンク](research/07_hypothesis_bank.md)） | group M4-dev-ablation |
 | [EXP-0009 / 0010](experiments/EXP-0009-0010_m1_testset.md) | 公式 ELiC と G-PCC アンカー（テストセット） | 完了（ELiC は G-PCC 比 −24.3%。論文との差の原因は [ANA-0004](analysis/ANA-0004_gpcc_anchor.md) で特定: ELiC は一致、差は G-PCC アンカー） | [0009](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/goqocqv5) / [0010](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/gz35eoxr) |
 | [EXP-0011](experiments/EXP-0011_codec_roundtrip.md) | 実符号化の往復検証（GFA-3D や球面 PE 込みで復号できるか） | 完了（すべて完全一致） | — |
-| [EXP-0054](experiments/EXP-0054_sparsepcgc_vs_elic_same_frames.md) | SparsePCGC（公式の重み）の再現と、ELiC との同じフレーム・同じ指標での比較。オフセット補正の効き（HB-33 の土台） | 実行中 | group EXP-0054 |
-| [EXP-0055](experiments/EXP-0055_elic_plus_offset.md) | ELiC の復号結果に SparsePCGC のオフセット補正を後付け（学習なし、HB-34） | 実行中 | group EXP-0055 |
-| [EXP-0060〜0062](experiments/EXP-0060-0062_dev_offset.md) | 復号後のオフセット補正にグラフ文脈（HB-33、非可逆の方向 A） | 計画（実装済み） | group M4-dev-offset |
+| [EXP-0054](experiments/EXP-0054_sparsepcgc_vs_elic_same_frames.md) | SparsePCGC（公式の重み）の再現と、ELiC との同じフレーム・同じ指標での比較。オフセット補正の効き（HB-33 の土台） | 完了: KITTI の 16〜12 bit で SparsePCGC は ELiC とほぼ同じ（D1 −0.85%）、補正込みで −6.40%。Ford の 2 フレームで SparsePCGC の復号が一致しない問題あり | group EXP-0054 |
+| [EXP-0055](experiments/EXP-0055_elic_plus_offset.md) | ELiC の復号結果に SparsePCGC のオフセット補正を後付け（学習なし、HB-34） | 完了: KITTI の 16〜12 bit で D1 −5.56%、D2 −7.90%（ビットはそのまま） | group EXP-0055 |
+| [EXP-0060〜0062](experiments/EXP-0060-0062_dev_offset.md) | 復号後のオフセット補正にグラフ文脈（HB-33、非可逆の方向 A） | 0060 / 0061 完了: GFA ありの補正が、学習中の検証で posQ 4 / 16 / 64 に +1.71 / +2.38 / +2.31 dB（なしは +0.02 / +1.13 / +1.84）。D1 / D2 は評価待ち | group M4-dev-offset |
 | [EXP-S](experiments/EXP-S_screening.md) | スクリーニング（中止。実行前に取り消し、ADR-0005） | 中止 | — |
 
 ## 分析

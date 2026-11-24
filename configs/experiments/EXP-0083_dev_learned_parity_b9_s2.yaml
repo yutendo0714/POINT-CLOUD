@@ -1,0 +1,14 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0083
+description: "All winners so far, each acting on its own levels: learned selection (attn_topk) + parity grouping + context from bit depth 9 (EXP-0063: b10-b12) + the propagated features (s2, EXP-0022). One graph per level shared by all sites (as EXP-0039 / EXP-0022)"
+tags: [scratch, combination, learned-selection, HB-04, HB-48, HB-17, HB-18, octant-grouping]
+model:
+  octant_grouping: parity
+  ctx:
+    min_bitdepth: 9
+    sites:
+      s0: {name: gfa3d, select: attn_topk, degree: uniform, k_mean: 12}
+      s1: {name: gfa3d, select: attn_topk, degree: uniform, k_mean: 12}
+      s2: {name: gfa3d, select: attn_topk, degree: uniform, k_mean: 12}
+boe:
+  centers: outputs/runs/BOE-dev-parity/Centers_5.npy

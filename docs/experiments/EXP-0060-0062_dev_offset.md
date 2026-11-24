@@ -4,7 +4,7 @@
 - マイルストーン / ブランチ: m4/gfa3d
 - wandb: run 名は実験 ID（group: M4-dev-offset）
 - 出力: `outputs/runs/EXP-0060/` 〜 `EXP-0062/`
-- 状態: 予約（実装と GPU での動作確認は済み）
+- 状態: EXP-0060 / 0061 は完了（2026-11-23 / 11-22）。EXP-0062 は予約（q11）。D1 / D2 の評価は次の空き枠で
 
 ## 目的・仮説
 非可逆の方向 A。GLIC の synthesis 変換にあたるのは、復号した格子点の位置を補正するネットワーク。そこに GFA-3D（C1g 型）を入れると、補正が良くなるか。
@@ -63,7 +63,15 @@ python scripts/eval/eval_offset.py --exp-id EXP-0060 --frames dev_val --model gr
 - 公式の補正は、ビットを増やさずに D1 を 0.8〜1.8 dB、D2 を 1.4〜2.5 dB 上げる。ELiC の格子でも効く（EXP-0055 で 110 フレームで確かめる）。
 
 ## 結果
-（未実行。EXP-0061 は q7 の先頭、EXP-0060 は q9 の 3 番目）
+### 学習中の検証（200 フレーム、補正の誤差の改善 10 log10(MSE_grid / MSE)）
+| | posQ 4 | posQ 16 | posQ 64 | wandb |
+|---|---|---|---|---|
+| O-A（EXP-0060、GFA なし） | +0.02 dB | +1.13 dB | +1.84 dB | [27cl8o8c](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/27cl8o8c) |
+| **O-C1g（EXP-0061、GFA あり）** | **+1.71 dB** | **+2.38 dB** | **+2.31 dB** | [svmdghnw](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/svmdghnw) |
+
+- これは点群の D1 / D2 ではなく、ボクセル内の位置の誤差の改善。D1 / D2 は [scripts/exp/gpu_jobs_offset_eval.sh](../../scripts/exp/gpu_jobs_offset_eval.sh) で、検証フレームと KITTI の 110 フレーム（ELiC と同じビット）で評価する。
 
 ## 考察
-（結果のあとで）
+- **GFA を入れると、補正がはっきり良くなった**（同じ予算で、posQ 4 / 16 / 64 に +1.69 / +1.26 / +0.47 dB）。GLIC の復号側の変換にあたる場所でも、グラフ文脈が効く。
+- 効きは細かいレートほど大きい。posQ 4 では、畳み込みだけの補正はほとんど何もできない（+0.02 dB）。周りの 5³ の窓がほぼ空で、ボクセル内の位置の手がかりがないため。走査に沿った近傍は、そこに情報を持っている。
+- 公式の重み（約 80k ステップ × バッチ 4、posQ 16〜256）は、KITTI の 110 フレームで posQ 4 に +0.01 dB しか上げていない（EXP-0054）。細かいレートの補正は、まだ伸びしろが大きい。

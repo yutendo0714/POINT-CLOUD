@@ -5,7 +5,7 @@
 - wandb: `EXP-0054-KITTI_q1mm` / `EXP-0054-Ford`（ELiC の upstream 評価）、`EXP-0054-KITTI_ref-spcgc` / `EXP-0054-Ford_ref-spcgc` / `EXP-0054-Ford_ref-input`（同じフレームでの採点）。group: EXP-0054
 - 出力: `outputs/runs/EXP-0054/`（入力のリンク、符号化ファイル、CSV）、`outputs/runs/EXP-0054-smoke/`
 - ログ: `outputs/logs/eval/EXP-0054_<ts>.log`
-- 状態: 再実行中（1 回目は SparsePCGC の段が torch 1.13 の非互換で失敗。下の「経過」）
+- 状態: 完了（2026-11-21 17:59）。SparsePCGC の Ford の段だけ、2 フレームで復号が一致せず失敗扱い（下の「結果」）
 
 ## 目的・仮説
 軸 2（ベースの手法）の 2 つ目、SparsePCGC（TPAMI 2022）を土台として使えるようにする。
@@ -96,7 +96,23 @@ scripts/tmux/launch.sh pcc-exp0054 outputs/logs/eval/EXP-0054_<ts>.log scripts/e
 - 全 posQ で可逆（復号した点集合が、その posQ で量子化した入力と一致）。
 
 ## 結果
-（3 回目を実行中）
+### 同じフレーム・同じ指標での BD-rate（ELiC 比。pc_error、peak 30000、参照は 1 mm の入力に Open3D kNN=16 の法線）
+| | KITTI 110、16〜12 bit | KITTI 110、4〜512 | Ford 60、16〜12 bit | Ford 60、4〜512 |
+|---|---|---|---|---|
+| SparsePCGC | D1 −0.85% / D2 −0.87% | D1 −3.43% / D2 −3.39% | D1 +9.10% / D2 +9.09% | D1 −1.07% / D2 −1.31% |
+| SparsePCGC + 補正 | D1 −6.40% / D2 −8.70% | D1 −14.13% / D2 −22.32% | D1 +7.56% / D2 +7.01% | D1 −8.79% / D2 −14.36% |
+| ELiC + 公式の補正（EXP-0055） | D1 −5.56% / D2 −7.90% | D1 −11.13% / D2 −19.60% | D1 −1.61% / D2 −2.32% | D1 −7.41% / D2 −13.23% |
+
+- 16〜12 bit（posQ 4〜64）は ELiC の論文と同じ範囲。4〜512 は SparsePCGC の評価の範囲で、補正の効く低レートを含む。
+- Ford は、MPEG の法線で採点しても同じ傾向（SparsePCGC + 補正の D2 は、4〜512 で −14.04%）。
+- 補正の効きはレートで違う。KITTI の SparsePCGC で D1 が posQ 4 で +0.01 dB、8 で +0.20、16 で +0.84、32 で +1.32、64 で +1.50 dB。公式の重みは posQ 16〜256 で学習されている。
+- 集計: `outputs/runs/EXP-0054/rd_same_frames_*`、`outputs/runs/EXP-0055/rd_same_frames_*`（16〜12 bit の値は、per_frame.csv から同じ BD-rate の関数で計算し直した）。
+
+### SparsePCGC の Ford の可逆性（新しく見つかった問題）
+- Ford の 60 フレームのうち 2 フレーム（Ford_02_vox1mm-1450、-1500）で、posQ 4〜16 の復号点群が、符号化した点群と一致しなかった。posQ 32 では 1 フレーム、64 以上では全フレームで一致した。KITTI は 110 フレームの全レートで一致した。
+- 一致しなくなるのは、SparsePCGC が細かいスケール用のモデル（sparse_high）に切り替わる範囲（座標の最大値が 7000 を超えるとき）。原因は未特定。
+  - 候補: GPU の浮動小数点の非決定性で、符号化と復号の確率がずれる。upstream のスクリプトでも、可逆の assert はコメントアウトされている。
+- 影響: この 2 フレームを除いても、Ford の SparsePCGC の BD-rate は 2 ポイント弱しか変わらない（16〜12 bit の D1 で +9.10% → +7.23%）。結論は変わらない。
 
 ### 作者の結果との照合（再現の確認、2026-11-21 02:30）
 SparsePCGC の repo の `results/comparison_gpcc_sparse.zip` に、作者自身の環境（torch 1.10）で同じ 110 フレームを符号化した結果の CSV がある（`ours_lossy_offset_kitti_data110.csv`）。3 回目の最初の 12 フレーム × 8 レート = 96 本のビット列と比べた。
@@ -140,7 +156,10 @@ SparsePCGC の repo の `results/comparison_gpcc_sparse.zip` に、作者自身�
 高レートでは ELiC が少なく、中〜低レートでは SparsePCGC が少ない。全 110 フレームの結果で確かめる。
 
 ## 考察
-（結果のあとで）
+- KITTI の 16〜12 bit では、SparsePCGC（可逆）は ELiC とほぼ同じ（D1 −0.85%）。低レートでは SparsePCGC が有利（HB-36）。速度は ELiC が大きく上。
+- Ford では SparsePCGC が ELiC より悪い（+9%）。SparsePCGC の重みは KITTI で学習したもので、ELiC は Ford_01 で学習した Ford 用の重み。学習データの違いが大きいと考えられる。
+- **復号後の補正は、どちらのコーデックにも効く**（HB-34 支持）。ELiC に公式の補正を学習なしで後付けするだけで、KITTI の 16〜12 bit で D1 −5.6%。確率モデル側の改善（ビットの削減）と足し合わせられる。
+- 補正のネットワークは、この GPU で 1 フレーム約 0.5 秒かかる（ELiC の符号化は約 0.1 秒）。実時間級を主張するには、軽い補正が要る。
 
 ## 次のアクション
 - 再現の妥当性を、SparsePCGC の論文の値と照らし合わせる。
