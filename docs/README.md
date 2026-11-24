@@ -51,4 +51,4 @@
 | [ADR-0005](decisions/ADR-0005_proper_training_for_decisions.md) | 判断に使う実験は、簡易版にせずゼロからの適切な学習で行う |
 | [ADR-0006](decisions/ADR-0006_geometric_selection_over_feature_similarity.md) | 近傍の選別は幾何（距離）を基本にし、以後は C1g を土台にする |
 | [ADR-0007](decisions/ADR-0007_glic_faithful_transform_track.md) | GLIC 本来の使い方（変換符号化の中のグラフ集約）を最優先にする。土台は PCGCv2 の TorchSparse 移植 |
-| [ADR-0008](decisions/ADR-0008_three_lanes.md) | GPU の 3 枠を 3 本の筋（軸 / GLIC 本来の使い方 / 広がり）として並行させる |
+| [ADR-0008](decisions/ADR-0008_three_lanes.md) | GPU の 3 枠を 3 本の筋（A: GLIC を強くする / B: GLIC が効くモデルにする / C: GLIC と独立に全体を良くする）として並行させる |
