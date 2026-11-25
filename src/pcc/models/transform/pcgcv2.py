@@ -103,8 +103,8 @@ class Down2(_Kernel2):
         out = feats.new_zeros((code.shape[0], self.kernel.shape[2]))
         for o in range(8):
             m = k == o
-            if bool(m.any()):
-                out.index_add_(0, inv[m], feats[m] @ self.kernel[o].to(feats.dtype))
+            if bool(m.any()):   # under autocast the product is half precision whatever the inputs: cast back
+                out.index_add_(0, inv[m], (feats[m] @ self.kernel[o].to(feats.dtype)).to(out.dtype))
         return pc, out + self.bias.to(out.dtype)
 
 
@@ -148,7 +148,9 @@ class Decoder(nn.Module):
 
 
 class EntropyBottleneck(nn.Module):
-    """Factorised prior (upstream entropy_model.py; parameter names kept)."""
+    """Factorised prior (upstream entropy_model.py; parameter names kept). One deliberate difference: the sign trick never
+    yields 0 at an exact tie of the lower / upper logits (upstream then returns likelihood 0, i.e. ~30 bits, for a bin that
+    holds the whole mass)."""
 
     def __init__(self, channels: int, init_scale: float = 8.0, filters=(3, 3, 3)):
         super().__init__()
@@ -172,7 +174,9 @@ class EntropyBottleneck(nn.Module):
         v = y.float().t().unsqueeze(1)                                     # (C, 1, N)
         lower = self._logits_cumulative(v - 0.5)
         upper = self._logits_cumulative(v + 0.5)
-        sign = -torch.sign(lower + upper).detach()
+        # upstream: sign = -sign(lower + upper). At an exact tie (sum == 0, seen on the CPU for near-delta channels whose
+        # bin is centred on the mass) upstream's sign is 0 and the likelihood becomes 0 instead of ~1; never let it be 0
+        sign = torch.where(lower + upper > 0, -1.0, 1.0).to(lower.dtype).detach()
         lik = torch.abs(torch.sigmoid(sign * upper) - torch.sigmoid(sign * lower))
         return lik.squeeze(1).t()
 

@@ -18,6 +18,7 @@ import yaml
 from torch.utils.data import DataLoader
 
 from pcc.data import lidar
+from pcc.engine.oom import retry_on_oom
 from pcc.engine.evaluate import estimate_rate, frame_bxyz, summarize
 from pcc.models.elic.boe import fit_centers, level_histograms
 from pcc.models.factory import build_model
@@ -211,13 +212,16 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
             else:
                 step_posq = posq
                 bxyz = batch["bxyz"].to(device, non_blocking=True)
-            with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
-                loss = model(bxyz, posq=step_posq)["bpp"]
-            opt.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward()
-            scaler.step(opt)
-            scaler.update()
-            losses.append(loss.item())
+            def one_step():   # retried on the same batch after a CUDA OOM (pcc.engine.oom)
+                with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
+                    loss = model(bxyz, posq=step_posq)["bpp"]
+                opt.zero_grad(set_to_none=True)
+                scaler.scale(loss).backward()
+                scaler.step(opt)
+                scaler.update()
+                return loss.item()
+
+            losses.append(retry_on_oom(one_step, what=f"{cfg['exp_id']} step {step}"))
 
             if step % log_every == 0:
                 dt = time.time() - t0

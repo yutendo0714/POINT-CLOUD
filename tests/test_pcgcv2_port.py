@@ -58,8 +58,16 @@ def test_encoder_and_entropy_model(port):
         lik = model.entropy_bottleneck.likelihood(y)
     r, o = _match(ref["latent_coords"], ref["latent_feats"], c3.cpu().numpy(), y.cpu().numpy())
     assert np.abs(r - o).max() < 1e-3 * max(1.0, np.abs(r).max()), np.abs(r - o).max()
-    r, o = _match(ref["latent_coords"], ref["latent_likelihood"], c3.cpu().numpy(), lik.cpu().numpy())
-    assert np.abs(r - o).max() < 1e-4, np.abs(r - o).max()
+    # the entropy model on the reference latent itself: the likelihood of a unit bin jumps between ~0 and ~1 when
+    # a value sits at +-0.5 of a near-delta channel, so latents equal to float precision can still differ there
+    with torch.no_grad():
+        lik_ref_in = model.entropy_bottleneck.likelihood(torch.from_numpy(ref["latent_feats"]).cuda()).cpu().numpy()
+    # upstream's sign trick returns 0 (clamped to 1e-9) at an exact tie of the lower / upper logits, where the bin holds
+    # (almost) all mass; the port returns the true ~1 there (2 of 95,536 values on this frame)
+    tie = (ref["latent_likelihood"] <= 1.5e-9) & (lik_ref_in > 0.5)
+    assert tie.sum() <= 10, int(tie.sum())
+    d = np.abs(np.maximum(lik_ref_in, 1e-9) - ref["latent_likelihood"])
+    assert d[~tie].max() < 1e-5, d[~tie].max()
     assert set(_key(ref["scale2"]).tolist()) == set(_key(c2.cpu().numpy()).tolist())
     assert set(_key(ref["scale1"]).tolist()) == set(_key(c1.cpu().numpy()).tolist())
 

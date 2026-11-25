@@ -1,0 +1,13 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0087
+description: "Combination: two stacked C1g layers per site (EXP-0048, -6.01%) + parity octant grouping (HB-48; C1g + parity EXP-0076 -7.01%). Depth helps the finest levels, parity the coarse ones"
+tags: [scratch, combination, HB-19, HB-48, octant-grouping, depth, geometric-selection]
+model:
+  octant_grouping: parity
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}, {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}]
+      s1: [{name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}, {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}]
+boe:
+  centers: outputs/runs/BOE-dev-parity/Centers_5.npy

@@ -26,9 +26,11 @@ train:
   alpha: 1.0
   beta: 1.0
   amp: true
-  crop_sector_deg: 90    # the decoder's candidates (8 children per voxel) exceed 1M for a full frame
+  crop_sector_deg: 45    # the decoder's candidates (8 children per voxel) exceed 1M for a full frame; with the graph
+                         # context at every site a 90-degree crop needed > 5.8 GB (2026-11-25), so 45 for every variant
   log_every: 100
   val_every: 10000
   ckpt_every: 5000
 val:
   max_frames: 50        # intermediate validations; the final one uses all 200
+  sector_deg: 45        # frames are validated in 45-degree sectors (same for every variant), as the crops

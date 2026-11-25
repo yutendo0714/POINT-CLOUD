@@ -21,6 +21,7 @@ import yaml
 from torch.utils.data import DataLoader
 
 from pcc.data import lidar
+from pcc.engine.oom import retry_on_oom
 from pcc.models.elic.morton import morton3_code
 from pcc.models.factory import build_model
 from pcc.models.transform.pcgcv2 import isin, stage_bce_bits
@@ -52,26 +53,38 @@ def losses(out: dict, n_points: int) -> tuple[list[torch.Tensor], torch.Tensor]:
 
 
 @torch.no_grad()
-def validate(model, files: list[str], posq: float, device: str, max_frames: int | None = None) -> dict:
+def validate(model, files: list[str], posq: float, device: str, max_frames: int | None = None,
+             sector_deg: float = 0.0) -> dict:
+    """Full frames, or (sector_deg > 0) each frame in azimuth sectors of that width (identical for every variant:
+    the decoder's candidates of a full frame exceed 1.8M, too many for the graph context on a shared GPU)."""
     model.eval()
     info = frame_info(posq)
-    acc = dict(bpp=0.0, bce0=0.0, bce1=0.0, bce2=0.0, recall=0.0, n=0)
+    bits = n_pts = 0.0
+    bce_w = [0.0, 0.0, 0.0]
+    correct = 0.0
     for f in files[:max_frames] if max_frames else files:
-        q = frame_voxels(lidar.LidarFrameDataset([f], posq=posq)[0]["bxyz"].to(device))
-        with torch.autocast("cuda", dtype=torch.float16):
-            (c3, y), (c2, _), (c1, _) = model.encode(q, info)
-            y_hat, lik = model.entropy_bottleneck(y, "round")
-            stages, _ = model.decode(c3, y_hat, [len(c2), len(c1), len(q)], [c2, c1, q], info)   # as in training
-            _, rec = model.decode(c3, y_hat, [len(c2), len(c1), len(q)], None, info)              # test time
-        bces = stage_bce_bits(stages, [c2, c1, q])
-        acc["bpp"] += float(-torch.log2(lik).sum() / len(q))
-        for i in range(3):
-            acc[f"bce{i}"] += float(bces[i])
-        acc["recall"] += float(isin(rec, q).float().mean())
-        acc["n"] += 1
+        q_all = frame_voxels(lidar.LidarFrameDataset([f], posq=posq)[0]["bxyz"].to(device))
+        parts = [q_all] if sector_deg <= 0 else [
+            sector_crop(q_all, posq, math.radians(k * sector_deg), sector_deg) for k in range(int(round(360 / sector_deg)))]
+        for q in parts:
+            if q.shape[0] < 8:
+                continue
+            with torch.autocast("cuda", dtype=torch.float16):
+                (c3, y), (c2, _), (c1, _) = model.encode(q, info)
+                y_hat, lik = model.entropy_bottleneck(y, "round")
+                stages, _ = model.decode(c3, y_hat, [len(c2), len(c1), len(q)], [c2, c1, q], info)   # as in training
+                _, rec = model.decode(c3, y_hat, [len(c2), len(c1), len(q)], None, info)              # test time
+            bces = stage_bce_bits(stages, [c2, c1, q])
+            bits += float(-torch.log2(lik).sum())
+            n_pts += q.shape[0]
+            for i in range(3):
+                bce_w[i] += float(bces[i]) * q.shape[0]
+            correct += float(isin(rec, q).float().sum())
     model.train()
-    n = max(acc.pop("n"), 1)
-    return {f"val/{k}_posQ{int(posq)}": v / n for k, v in acc.items()}
+    n_pts = max(n_pts, 1.0)
+    out = {"bpp": bits / n_pts, "bce0": bce_w[0] / n_pts, "bce1": bce_w[1] / n_pts, "bce2": bce_w[2] / n_pts,
+           "recall": correct / n_pts}
+    return {f"val/{k}_posQ{int(posq)}": v for k, v in out.items()}
 
 
 def run_transform_training(cfg: dict, use_wandb: bool = True) -> Path:
@@ -108,6 +121,7 @@ def run_transform_training(cfg: dict, use_wandb: bool = True) -> Path:
     crop_rng = torch.Generator().manual_seed(int(cfg.get("seed", 0)) + 1)
     min_points = int(tcfg.get("min_points", 1000))
     val_frames = cfg.get("val", {}).get("max_frames")
+    val_sector = float(cfg.get("val", {}).get("sector_deg", 0))
 
     step = 0
     ckpt_last = out_dir / "ckpt_last.pt"
@@ -144,15 +158,18 @@ def run_transform_training(cfg: dict, use_wandb: bool = True) -> Path:
                 q = sector_crop(q, posq, float(torch.rand(1, generator=crop_rng)) * 2 * math.pi, crop_deg)
             if q.shape[0] < min_points:
                 continue
-            opt.zero_grad(set_to_none=True)
-            with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
-                out = model(q, info, training=True)
-            bces, bpp = losses(out, q.shape[0])
-            loss = alpha * sum(bces) + beta * bpp
-            scaler.scale(loss).backward()
-            scaler.step(opt)
-            scaler.update()
-            hist.append([float(loss), float(bpp)] + [float(b) for b in bces])
+            def one_step():   # retried on the same batch after a CUDA OOM (pcc.engine.oom)
+                opt.zero_grad(set_to_none=True)
+                with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
+                    out = model(q, info, training=True)
+                bces, bpp = losses(out, q.shape[0])
+                loss = alpha * sum(bces) + beta * bpp
+                scaler.scale(loss).backward()
+                scaler.step(opt)
+                scaler.update()
+                return [float(loss), float(bpp)] + [float(b) for b in bces]
+
+            hist.append(retry_on_oom(one_step, what=f"{exp} step {step}"))
 
             if step % log_every == 0:
                 h = np.mean(hist, axis=0)
@@ -171,7 +188,7 @@ def run_transform_training(cfg: dict, use_wandb: bool = True) -> Path:
                     g["lr"] = lr
                 print(f"[transform] lr decay at step {step} -> {lr:.2e}", flush=True)
             if step > 0 and step % val_every == 0 and step < max_steps:
-                logs = validate(model, val_files, posq, device, val_frames)
+                logs = validate(model, val_files, posq, device, val_frames, val_sector)
                 print(f"[val] step {step}: " + "  ".join(f"{k.split('/')[1]}={v:.4f}" for k, v in logs.items()), flush=True)
                 if run is not None:
                     run.log(logs, step=step)
@@ -184,7 +201,7 @@ def run_transform_training(cfg: dict, use_wandb: bool = True) -> Path:
 
     torch.save(dict(model=model.state_dict(), cfg=cfg, git=git_info()), out_dir / "model_final.pt")
     save(ckpt_last)
-    logs = validate(model, val_files, posq, device)
+    logs = validate(model, val_files, posq, device, None, val_sector)
     (out_dir / "final_val.yaml").write_text(yaml.safe_dump(logs, sort_keys=False))
     print("[val] final: " + "  ".join(f"{k.split('/')[1]}={v:.4f}" for k, v in logs.items()), flush=True)
     if run is not None:

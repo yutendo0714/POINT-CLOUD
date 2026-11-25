@@ -27,6 +27,7 @@ import yaml
 from torch.utils.data import DataLoader
 
 from pcc.data import lidar
+from pcc.engine.oom import retry_on_oom
 from pcc.models.elic.model import LevelInfo
 from pcc.models.elic.morton import morton3_code
 from pcc.models.factory import build_model
@@ -170,18 +171,21 @@ def run_offset_training(cfg: dict, use_wandb: bool = True) -> Path:
                 x = sector_crop(x, float(torch.rand(1, generator=crop_rng)) * 2 * math.pi, crop_deg)
             if x.shape[0] < min_points:
                 continue
-            opt.zero_grad(set_to_none=True)
-            total = 0.0
-            for q in posq_list:   # one backward per posQ (memory); the loss is their sum, as upstream
-                grid, tgt = offset_targets(x, q)
-                with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
-                    pred = predict(model, grid, q)
-                loss = F.mse_loss(pred.float(), tgt)
-                scaler.scale(loss).backward()
-                total += loss.item()
-            scaler.step(opt)
-            scaler.update()
-            losses.append(total)
+            def one_step():   # retried on the same batch after a CUDA OOM (pcc.engine.oom)
+                opt.zero_grad(set_to_none=True)
+                total = 0.0
+                for q in posq_list:   # one backward per posQ (memory); the loss is their sum, as upstream
+                    grid, tgt = offset_targets(x, q)
+                    with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
+                        pred = predict(model, grid, q)
+                    loss = F.mse_loss(pred.float(), tgt)
+                    scaler.scale(loss).backward()
+                    total += loss.item()
+                scaler.step(opt)
+                scaler.update()
+                return total
+
+            losses.append(retry_on_oom(one_step, what=f"{exp} step {step}"))
 
             if step % log_every == 0:
                 dt = time.time() - t0
