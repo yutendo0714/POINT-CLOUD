@@ -80,7 +80,7 @@ def validate(model, files: list[str], posq_list: list[float], device: str) -> di
         for q in posq_list:
             grid, tgt = offset_targets(x, q)
             with torch.autocast("cuda", dtype=torch.float16):
-                pred = predict(model, grid, q).float()
+                pred = retry_on_oom(lambda: predict(model, grid, q).float(), what=f"validation posQ{q}")
             sums[q][0] += float(((pred - tgt) ** 2).sum())
             sums[q][1] += float((tgt ** 2).sum())
             sums[q][2] += tgt.numel()

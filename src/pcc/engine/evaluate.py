@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from pathlib import Path
 import torch
 
 from pcc.data.lidar import quantize, read_points
@@ -30,10 +31,12 @@ def estimate_rate(model, files: list[str], posq_list: list[float], prequantized:
     was_training = model.training
     model.eval()
     rows = []
+    from pcc.engine.oom import retry_on_oom
+
     for f in files:
         for q in posq_list:
             bxyz = frame_bxyz(f, q, prequantized, device)
-            out = model(bxyz, posq=q, return_details=per_level)
+            out = retry_on_oom(lambda: model(bxyz, posq=q, return_details=per_level), what=f"validation {Path(f).name} posQ{q}")
             row = dict(file=f, posq=q, n_points=int(out["n_points"]), bits=float(out["bits"]),
                        bpp=float(out["bpp"]), total_bitdepth=out["total_bitdepth"])
             if per_level:

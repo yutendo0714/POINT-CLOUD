@@ -43,3 +43,18 @@ def test_other_errors_pass_through(monkeypatch):
 
     with pytest.raises(ValueError):
         oom.retry_on_oom(step, what="test", max_tries=3, wait_s=0)
+
+
+def test_cublas_alloc_failure_counts_as_oom(monkeypatch):
+    monkeypatch.setattr(oom.torch.cuda, "empty_cache", lambda: None)
+    calls = []
+
+    def step():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("CUDA error: CUBLAS_STATUS_ALLOC_FAILED when calling `cublasCreate(handle)`")
+        return "ok"
+
+    assert oom.retry_on_oom(step, what="test", max_tries=3, wait_s=0) == "ok"
+    assert oom.is_oom(RuntimeError("CUDA out of memory. Tried to allocate 184.00 MiB"))
+    assert not oom.is_oom(RuntimeError("index_add_(): self (Float) and source (Half) must have the same scalar type"))

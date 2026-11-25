@@ -14,12 +14,24 @@ import time
 import torch
 
 
+# Out-of-memory can also surface as a RuntimeError from CUDA libraries: cuBLAS cannot allocate its workspace or create
+# its handle when the GPU is full (seen as CUBLAS_STATUS_NOT_INITIALIZED with SparsePCGC, 2026-11-20).
+_OOM_MESSAGES = ("out of memory", "CUBLAS_STATUS_ALLOC_FAILED", "CUBLAS_STATUS_NOT_INITIALIZED")
+
+
+def is_oom(err: BaseException) -> bool:
+    return isinstance(err, torch.cuda.OutOfMemoryError) or (
+        isinstance(err, RuntimeError) and any(m in str(err) for m in _OOM_MESSAGES))
+
+
 def retry_on_oom(step_fn, *, what: str, max_tries: int = 60, wait_s: float = 60.0):
     for attempt in range(1, max_tries + 1):
         try:
             return step_fn()
-        except torch.cuda.OutOfMemoryError:
-            pass   # leave the except block first: its traceback keeps the failed step's tensors alive
+        except RuntimeError as err:   # torch.cuda.OutOfMemoryError is a RuntimeError
+            if not is_oom(err):
+                raise
+            del err   # leave the except block first: its traceback keeps the failed step's tensors alive
         gc.collect()
         torch.cuda.empty_cache()
         print(f"[oom] {what}: CUDA out of memory (attempt {attempt}/{max_tries}); retrying the same batch in "

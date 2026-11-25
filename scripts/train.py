@@ -54,6 +54,36 @@ def claim_reservation(exp_id: str):
     return None
 
 
+def wait_for_free_gpu_memory(cfg: dict) -> None:
+    """Start only when train.min_free_mb (default 4000) MiB of GPU memory are free. Three trainings share the GPU;
+    on 2026-11-25 four runs started next to two heavy ones and died at steps 700-1000. Peaks later in a run are
+    covered by the out-of-memory retry (pcc.engine.oom). Queried with nvidia-smi: no CUDA context while waiting."""
+    import subprocess
+    import time
+
+    if os.environ.get("PCC_IGNORE_HOLD") == "1":
+        return
+    need = int(cfg.get("train", {}).get("min_free_mb", 4000))
+    t0 = last = time.time()
+    while True:
+        try:
+            out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                                 capture_output=True, text=True, check=True).stdout.split()
+            free = int(out[0])
+        except Exception as e:   # no nvidia-smi: do not block
+            print(f"[train] free-memory check skipped ({e})", flush=True)
+            return
+        if free >= need:
+            if time.time() - t0 > 1:
+                print(f"[train] {cfg.get('exp_id')}: {free} MiB free after {(time.time() - t0) / 60:.0f} min", flush=True)
+            return
+        if time.time() - last > 600 or last == t0:
+            print(f"[train] {cfg.get('exp_id')} waiting for {need} MiB free GPU memory (now {free}; "
+                  f"{time.strftime('%F %T')})", flush=True)
+            last = time.time()
+        time.sleep(60)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("config")
@@ -88,6 +118,7 @@ def main() -> None:
         for p in parents:
             node = node.setdefault(p, {})
         node[leaf] = yaml.safe_load(val)
+    wait_for_free_gpu_memory(cfg)
     if cfg.get("task", "codec") == "offset":   # post-decoding offset networks (HB-33)
         from pcc.engine.train_offset import run_offset_training
         run_offset_training(cfg, use_wandb=not args.no_wandb)

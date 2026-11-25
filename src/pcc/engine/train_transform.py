@@ -69,11 +69,15 @@ def validate(model, files: list[str], posq: float, device: str, max_frames: int 
         for q in parts:
             if q.shape[0] < 8:
                 continue
-            with torch.autocast("cuda", dtype=torch.float16):
-                (c3, y), (c2, _), (c1, _) = model.encode(q, info)
-                y_hat, lik = model.entropy_bottleneck(y, "round")
-                stages, _ = model.decode(c3, y_hat, [len(c2), len(c1), len(q)], [c2, c1, q], info)   # as in training
-                _, rec = model.decode(c3, y_hat, [len(c2), len(c1), len(q)], None, info)              # test time
+            def run_part(q=q):
+                with torch.autocast("cuda", dtype=torch.float16):
+                    (c3, y), (c2, _), (c1, _) = model.encode(q, info)
+                    y_hat, lik = model.entropy_bottleneck(y, "round")
+                    stages, _ = model.decode(c3, y_hat, [len(c2), len(c1), len(q)], [c2, c1, q], info)   # as in training
+                    _, rec = model.decode(c3, y_hat, [len(c2), len(c1), len(q)], None, info)              # test time
+                return c3, c2, c1, lik, stages, rec
+
+            c3, c2, c1, lik, stages, rec = retry_on_oom(run_part, what="validation sector")
             bces = stage_bce_bits(stages, [c2, c1, q])
             bits += float(-torch.log2(lik).sum())
             n_pts += q.shape[0]
