@@ -4,7 +4,7 @@
 - マイルストーン / ブランチ: m4/gfa3d
 - wandb: run 名は実験 ID（group: M4-dev-offset）
 - 出力: `outputs/runs/EXP-0060/` 〜 `EXP-0062/`
-- 状態: EXP-0060 / 0061 は完了し、D1 / D2 も評価した（2026-11-25）。EXP-0062 は学習中
+- 状態: EXP-0060 / 0061 は D1 / D2 まで評価した（2026-11-25）。EXP-0062 も完了（2026-11-25、学習中の検証まで。D1 / D2 は次の空き枠で）
 
 ## 目的・仮説
 非可逆の方向 A。GLIC の synthesis 変換にあたるのは、復号した格子点の位置を補正するネットワーク。そこに GFA-3D（C1g 型）を入れると、補正が良くなるか。
@@ -67,7 +67,8 @@ python scripts/eval/eval_offset.py --exp-id EXP-0060 --frames dev_val --model gr
 | | posQ 4 | posQ 16 | posQ 64 | wandb |
 |---|---|---|---|---|
 | O-A（EXP-0060、GFA なし） | +0.02 dB | +1.13 dB | +1.84 dB | [27cl8o8c](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/27cl8o8c) |
-| **O-C1g（EXP-0061、GFA あり）** | **+1.71 dB** | **+2.38 dB** | **+2.31 dB** | [svmdghnw](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/svmdghnw) |
+| O-C1g（EXP-0061、GFA を 1 か所） | +1.71 dB | +2.38 dB | +2.31 dB | [svmdghnw](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/svmdghnw) |
+| **O-C1g × 2（EXP-0062、GFA を 2 か所）** | **+2.50 dB** | **+2.97 dB** | **+2.66 dB** | [5tj7405j](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/5tj7405j) |
 
 - これは点群の D1 / D2 ではなく、ボクセル内の位置の誤差の改善。
 

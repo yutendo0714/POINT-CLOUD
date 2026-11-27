@@ -1,6 +1,6 @@
 # EXP-0002〜0038: 開発プロトコルでの比較（すべてゼロからの学習）
 
-- 開始: 2026-11-18 / 最終更新: 2026-11-25 15:15
+- 開始: 2026-11-18 / 最終更新: 2026-11-27 23:10
 - マイルストーン / ブランチ: M3–M5 / m4/gfa3d
 - 設定: `configs/experiments/_dev_base.yaml`（40k）、`_dev100k_base.yaml`（100k）と、実験ごとの `EXP-XXXX_*.yaml`
 - wandb: project `POINT-CLOUD`、group `M4-dev-ablation`（100k は `M4-dev-long`）。run 名 = 実験 ID
@@ -16,7 +16,7 @@
 | 学習 | 40k ステップ、Adam 5e-4、30k / 37k で ×0.1、AMP、バッチ 1。初期値とデータ順は seed で固定し、全変種でそろえる |
 | GFA-3D | bit depth ≥ 11 に挿入、k̄=12（EXP-0036 は 24）、ヘッド 4、メッセージに相対位置を加算。グラフは同じレベルのサイトで共有 |
 
-## 結果（40k、ゼロから、08 の 200 フレーム。2026-11-25 15:00 時点で完了した 33 本）
+## 結果（40k、ゼロから、08 の 200 フレーム。2026-11-27 23:00 時点で完了した 42 本）
 推定 bpp。Δ は A（EXP-0002、seed 0）との比。BD-rate は同一歪み（posQ 4 / 16 / 64 の bpp 比の幾何平均）。
 
 | 変種 | ID（seed） | posQ4 | posQ16 | posQ64 | BD-rate | wandb |
@@ -41,12 +41,21 @@
 | 混合選別: 距離と特徴の類似で半分ずつ（HB-03） | 0045（0） | 11.036（−8.36%） | 6.891（−3.55%） | 2.909（−0.63%） | −4.23% | [xydcze33](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/xydcze33) |
 | 学習したスコアで選ぶ（attn_topk、HB-04） | 0039（0） | 10.858（−9.84%） | 6.838（−4.29%） | 2.907（−0.69%） | −5.02% | [kk6ko4xu](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/kk6ko4xu) |
 | A + 市松模様の符号化順（HB-48） | 0075（0） | 11.890（−1.28%） | 6.974（−2.39%） | 2.833（−3.22%） | −2.30% | [no4hwnba](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/no4hwnba) |
-| **C1g + 市松模様の符号化順（HB-48）** | 0076（0） | **10.815（−10.20%）** | **6.682（−6.48%）** | **2.803（−4.26%）** | **−7.01%** | [cnqg7vbd](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/cnqg7vbd) |
+| C1g + 市松模様の符号化順（HB-48） | 0076（0） | 10.815（−10.20%） | 6.682（−6.48%） | 2.803（−4.26%） | −7.01% | [cnqg7vbd](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/cnqg7vbd) |
 | RENO + C1g（R-C1g、HB-25。R-A 比は −6.06%） | 0043（0） | 11.866（−1.47%） | 7.366（+3.09%） | 3.058（+4.46%） | +2.00% | [99fei01q](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/99fei01q) |
 | RENO（R-A、HB-25） | 0041（0） | 13.294（+10.38%） | 7.785（+8.95%） | 3.116（+6.43%） | +8.58% | [fnehl1sp](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/fnehl1sp) |
-| **C1g を 2 層重ねる（HB-19）** | 0048（0） | 10.625（−11.78%） | 6.787（−5.01%） | 2.900（−0.92%） | **−6.01%** | [98svnx5o](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/98svnx5o) |
+| C1g を 2 層重ねる（HB-19） | 0048（0） | 10.625（−11.78%） | 6.787（−5.01%） | 2.900（−0.92%） | −6.01% | [98svnx5o](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/98svnx5o) |
 | C1（cos 選別）、k̄=24（HB-02） | 0046（0） | 11.029（−8.42%） | 6.869（−3.87%） | 2.906（−0.74%） | −4.40% | [t5jj8sy0](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/t5jj8sy0) |
 | 似ていない近傍を選ぶ（反コサイン、HB-06） | 0053（0） | 11.356（−5.71%） | 7.008（−1.92%） | 2.916（−0.39%） | −2.70% | [ycgca9ux](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ycgca9ux) |
+| **C1g を 2 層 + 市松模様（組み合わせ）** | 0087（0） | **10.491（−12.89%）** | **6.591（−7.75%）** | 2.796（−4.50%） | **−8.44%** | [wbnpng3q](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/wbnpng3q) |
+| 学習で選ぶ + 市松模様 + b9 から + s2（組み合わせ） | 0083（0） | 10.631（−11.73%） | 6.598（−7.66%） | **2.772（−5.32%）** | −8.27% | [0ctojhw4](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/0ctojhw4) |
+| 学習で選ぶ + 市松模様（組み合わせ） | 0081（0） | 10.755（−10.70%） | 6.676（−6.56%） | 2.807（−4.12%） | −7.17% | [toe6k3tu](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/toe6k3tu) |
+| C1 で粗いレベルは距離選別（HB-07） | 0057（0） | 11.207（−6.94%） | 6.920（−3.15%） | 2.912（−0.53%） | −3.58% | [e2jbv3no](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/e2jbv3no) |
+| ELiC-Large（D=64、HB-21） | 0049（0） | 11.308（−6.11%） | 6.753（−5.48%） | 2.831（−3.28%） | −4.97% | [9c7pqvde](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/9c7pqvde) |
+| ELiC を 5³ の畳み込みで（HB-36） | 0067（0） | 11.358（−5.69%） | 6.884（−3.66%） | 2.887（−1.39%） | −3.60% | [69xbhb8p](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/69xbhb8p) |
+| A を複数レートで学習（HB-46） | 0078（0） | 12.261（+1.81%） | 7.204（+0.82%） | 2.916（−0.37%） | +0.75% | [ku7bw99k](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ku7bw99k) |
+| RENO + B2（R-B2、R-A 比 −6.04%） | 0042（0） | 11.885（−1.31%） | 7.360（+3.01%） | 3.057（+4.44%） | — | [xfn3sezb](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/xfn3sezb) |
+| RENO + C1（R-C1、R-A 比 −5.07%） | 0044（0） | 12.212（+1.40%） | 7.399（+3.55%） | 3.053（+4.30%） | — | [o31tu9yc](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/o31tu9yc) |
 | C2: C1 + GLIC の適応次数 | 0005（0） | 11.260（−6.50%） | 6.941（−2.86%） | 2.913（−0.49%） | −3.32% | [vmcczk00](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/vmcczk00) |
 | C3: C1 + 親の符号量による次数 | 0006（0） | 11.267（−6.45%） | 6.943（−2.83%） | 2.914（−0.46%） | −3.28% | [ojehy089](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ojehy089) |
 | D: C1 + 距離比例の次数 | 0007（0） | 11.259（−6.51%） | 6.928（−3.03%） | 2.911（−0.57%） | −3.40% | [7v69grv3](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/7v69grv3) |
@@ -100,6 +109,13 @@ python scripts/analysis/compare_runs.py --ref EXP-0031 --runs EXP-0052 --csv val
 - b04〜b08 は 1 点あたりのビットがもともと小さい（合計で約 0.25 bit）ので、割合が大きくても全体への効きは小さい。
 
 ## 考察
+- **2026-11-27 の結果。**
+  - **最良は C1g を 2 層 + 市松模様（EXP-0087）の −8.44%**（1 seed）。2 層（−6.01%）と市松模様（C1g に足して −7.01%）を足し合わせた形。学習で選ぶ + 市松模様 + b9 から + s2（EXP-0083）は −8.27% で、低レート（posQ64）では最良の −5.32%。
+  - 学習で選ぶ + 市松模様（EXP-0081）は −7.17%。市松模様がない場合（学習で選ぶ −5.02% 対 C1g −4.05%）ほどは、選び方の差が出なかった。
+  - 粗いレベルを距離選別にした C1（HB-07、EXP-0057）: −3.58%。C1（−3.49%）と差なし。
+  - 筋 C: ELiC-Large（EXP-0049）は −4.97%（論文の ELiC 比 −5.7% と整合）。5³ の ELiC（HB-36、EXP-0067）は −3.60%（posQ64 で −1.39%。受容野を広げると低レートに効く）。A を複数レートで学習（HB-46、EXP-0078）は +0.75%（この条件では下回った）。
+  - **RENO でも傾向は同じ**（R-A 比）: R-C1g −6.06%、R-B2 −6.04%、R-C1（コサイン選別）−5.07%。距離選別がコサイン選別を上回る。RENO では走査候補（C1g）と球面幾何だけ（B2）の差はなかった。
+  - **nuScenes（32 ビーム）でも C1g が効く**: nuScenes の A（EXP-0064）比で −6.40%（EXP-0065、KITTI では −4.05%）。疎なセンサほど走査を意識した設計が効く、という仮説（HB-32）を支持する。
 - **2026-11-25 の結果。**
   - **C1g を 2 層重ねる（HB-19、EXP-0048）: −6.01%。** C1g の平均（−4.05%）より約 2 ポイント良い。深くすると効く。市松模様との組み合わせ（EXP-0087）を筋 A の 2 番目に入れた。
   - **RENO でも GFA が効く（HB-25）。** R-C1g（EXP-0043）は R-A（EXP-0041）比で −6.06%。ELiC での C1g（−4.05%）より大きい。RENO そのものは ELiC より 8.6% 弱いベース。
