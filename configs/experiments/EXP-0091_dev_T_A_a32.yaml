@@ -1,0 +1,6 @@
+base: configs/experiments/EXP-0084_dev_T_A.yaml
+exp_id: EXP-0091
+description: "T-A: PCGCv2-type transform codec, no context modules - alpha 32 (EXP-0088..0090 calibration: alpha 32 -> latent 10.5 bpp, recall 79%; alpha 128 -> 20.8 bpp, 94%; alpha 1 collapsed to zero rate)"
+tags: [scratch, transform, HB-26, glic-faithful, alpha-32]
+train:
+  alpha: 32.0

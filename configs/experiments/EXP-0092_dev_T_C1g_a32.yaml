@@ -1,0 +1,6 @@
+base: configs/experiments/EXP-0085_dev_T_C1g.yaml
+exp_id: EXP-0092
+description: "T-C1g: GFA-3D (C1g recipe) inside both transforms, enc0-2 / dec0-2 - alpha 32 (EXP-0088..0090 calibration: alpha 32 -> latent 10.5 bpp, recall 79%; alpha 128 -> 20.8 bpp, 94%; alpha 1 collapsed to zero rate)"
+tags: [scratch, transform, HB-26, glic-faithful, alpha-32]
+train:
+  alpha: 32.0
