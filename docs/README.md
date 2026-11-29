@@ -30,7 +30,8 @@
 | [EXP-0054](experiments/EXP-0054_sparsepcgc_vs_elic_same_frames.md) | SparsePCGC（公式の重み）の再現と、ELiC との同じフレーム・同じ指標での比較。オフセット補正の効き（HB-33 の土台） | 完了: KITTI の 16〜12 bit で SparsePCGC は ELiC とほぼ同じ（D1 −0.85%）、補正込みで −6.40%。Ford の 2 フレームで SparsePCGC の復号が一致しない問題あり | group EXP-0054 |
 | [EXP-0055](experiments/EXP-0055_elic_plus_offset.md) | ELiC の復号結果に SparsePCGC のオフセット補正を後付け（学習なし、HB-34） | 完了: KITTI の 16〜12 bit で D1 −5.56%、D2 −7.90%（ビットはそのまま） | group EXP-0055 |
 | [EXP-0060〜0062](experiments/EXP-0060-0062_dev_offset.md) | 復号後のオフセット補正にグラフ文脈（HB-33、非可逆の方向 A） | 0060 / 0061 完了: KITTI の 110 フレームで、ELiC と同じビットのまま 16〜12 bit の BD-rate が D1 −12.64% / D2 −18.96%（GFA あり）。GFA なしは −7.03% / −9.73%、公式の重みは −5.55% / −7.90% | group M4-dev-offset |
-| [EXP-0084〜0086](experiments/EXP-0084-0086_dev_transform.md) | 変換型（PCGCv2 型）: GFA なし / C1g 型 / 学習で選ぶ形を、符号化側と復号側の変換に（HB-26、ADR-0007） | 完了: PCGCv2 の既定の重み（α = 1）では潜在表現のビットが 0 に潰れ、符号化器として働かなかった（この条件での結果）。α の見当つけ（EXP-0088〜0090）を予約 | group M4-dev-transform |
+| [EXP-0084〜0086](experiments/EXP-0084-0086_dev_transform.md) | 変換型（PCGCv2 型）: GFA なし / C1g 型 / 学習で選ぶ形を、符号化側と復号側の変換に（HB-26、ADR-0007） | 完了: PCGCv2 の既定の重み（α = 1）では潜在表現のビットが 0 に潰れ、符号化器として働かなかった（この条件での結果）。α の見当つけ（EXP-0088〜0090）も完了（α 32 から働く） | group M4-dev-transform |
+| [EXP-0091〜0100](experiments/EXP-0091-0100_dev_transform_alpha.md) | 変換型を α 32 / 128 でやり直す（HB-26）と、原因の切り分け（GFA の場所、学習済みの重みから始める。HB-65 / 66） | α 32: GFA ありが GFA なしを下回った（この条件での結果）。切り分けの 4 本と α 128 の 3 本は予約 | group M4-dev-transform |
 | [EXP-S](experiments/EXP-S_screening.md) | スクリーニング（中止。実行前に取り消し、ADR-0005） | 中止 | — |
 
 ## 分析

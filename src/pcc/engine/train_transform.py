@@ -115,12 +115,30 @@ def run_transform_training(cfg: dict, use_wandb: bool = True) -> Path:
 
     lr = float(tcfg.get("lr", 8e-4))
     alpha, beta = float(tcfg.get("alpha", 1.0)), float(tcfg.get("beta", 1.0))
-    opt = torch.optim.Adam(model.parameters(), lr=lr, betas=(0.9, 0.999), weight_decay=float(tcfg.get("weight_decay", 1e-4)))
+    wd = float(tcfg.get("weight_decay", 1e-4))
+    # HB-30 for the transforms: separate learning rate for the context modules (ctx_sites.*). ctx_lr_mult == 1 keeps
+    # the original single-group optimiser (bit-identical to the earlier runs).
+    ctx_lr_mult = float(tcfg.get("ctx_lr_mult", 1.0))
+    if ctx_lr_mult != 1.0:
+        ctx_ids = {id(p) for n, p in model.named_parameters() if n.startswith("ctx_sites.")}
+        if not ctx_ids:
+            raise ValueError("train.ctx_lr_mult set but the model has no context modules")
+        groups = [dict(params=[p for p in model.parameters() if id(p) not in ctx_ids], lr_mult=1.0),
+                  dict(params=[p for p in model.parameters() if id(p) in ctx_ids], lr_mult=ctx_lr_mult)]
+        opt = torch.optim.Adam(groups, lr=lr, betas=(0.9, 0.999), weight_decay=wd)
+        for g in opt.param_groups:
+            g["lr"] = lr * g["lr_mult"]
+    else:
+        opt = torch.optim.Adam(model.parameters(), lr=lr, betas=(0.9, 0.999), weight_decay=wd)
     amp = bool(tcfg.get("amp", True))
     scaler = torch.cuda.amp.GradScaler(enabled=amp)
     max_steps = int(tcfg["max_steps"])
     decay_steps = [int(s) for s in tcfg.get("lr_decay_steps", [])]
     decay = float(tcfg.get("lr_decay", 0.1))
+    # linear warm-up of the learning rate over the first lr_warmup_steps steps (0 = none, as the earlier runs). For
+    # warm starts: a fresh Adam state at a trained point moves every weight by ~lr in its first steps
+    # (2026-11-29 smoke: from EXP-0091 at 8e-4 the loss went 13 -> 91 within a few effective steps).
+    warmup = int(tcfg.get("lr_warmup_steps", 0))
     crop_deg = float(tcfg.get("crop_sector_deg", 0))
     crop_rng = torch.Generator().manual_seed(int(cfg.get("seed", 0)) + 1)
     min_points = int(tcfg.get("min_points", 1000))
@@ -136,6 +154,16 @@ def run_transform_training(cfg: dict, use_wandb: bool = True) -> Path:
         scaler.load_state_dict(st["scaler"])
         step, lr = st["step"] + 1, st["lr"]
         print(f"[transform] resumed from step {st['step']}", flush=True)
+    elif cfg.get("init_from"):
+        # warm start (HB-66): weights of a trained transform (model_final.pt / ckpt). Only context modules may be
+        # missing; they are zero-initialised residuals, so the starting function is exactly the loaded model.
+        src = Path(str(cfg["init_from"]))
+        src = src if src.is_absolute() else REPO_ROOT / src
+        sd = torch.load(src, map_location=device)["model"]
+        missing, unexpected = model.load_state_dict(sd, strict=False)
+        if unexpected or [k for k in missing if not k.startswith("ctx_sites.")]:
+            raise RuntimeError(f"init_from mismatch: missing={missing} unexpected={unexpected}")
+        print(f"[transform] initialised from {src} ({len(missing)} context tensors new)", flush=True)
 
     resolved = dict(cfg, n_params=n_params, n_train_files=len(train_files), n_val_files=len(val_files))
     (out_dir / "config.yaml").write_text(yaml.safe_dump(resolved, sort_keys=False))
@@ -162,6 +190,10 @@ def run_transform_training(cfg: dict, use_wandb: bool = True) -> Path:
                 q = sector_crop(q, posq, float(torch.rand(1, generator=crop_rng)) * 2 * math.pi, crop_deg)
             if q.shape[0] < min_points:
                 continue
+            if warmup > 0 and step <= warmup:
+                for g in opt.param_groups:
+                    g["lr"] = lr * g.get("lr_mult", 1.0) * min(1.0, (step + 1) / warmup)
+
             def one_step():   # retried on the same batch after a CUDA OOM (pcc.engine.oom)
                 opt.zero_grad(set_to_none=True)
                 with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
@@ -179,17 +211,17 @@ def run_transform_training(cfg: dict, use_wandb: bool = True) -> Path:
                 h = np.mean(hist, axis=0)
                 dt = time.time() - t0
                 logs = {"train/loss": h[0], "train/latent_bpp": h[1], "train/bce0": h[2], "train/bce1": h[3],
-                        "train/bce2": h[4], "train/lr": lr, "train/steps_per_s": len(hist) / max(dt, 1e-9),
+                        "train/bce2": h[4], "train/lr": opt.param_groups[0]["lr"], "train/steps_per_s": len(hist) / max(dt, 1e-9),
                         "train/max_mem_gb": torch.cuda.max_memory_allocated() / 2**30}
                 print(f"[transform] step {step} loss {h[0]:.4f} latent_bpp {h[1]:.4f} bce {h[2]:.3f}/{h[3]:.3f}/{h[4]:.3f} "
-                      f"lr {lr:.2e} {logs['train/steps_per_s']:.2f} it/s mem {logs['train/max_mem_gb']:.2f}GB", flush=True)
+                      f"lr {logs['train/lr']:.2e} {logs['train/steps_per_s']:.2f} it/s mem {logs['train/max_mem_gb']:.2f}GB", flush=True)
                 if run is not None:
                     run.log(logs, step=step)
                 hist, t0 = [], time.time()
             if step in decay_steps:
                 lr *= decay
                 for g in opt.param_groups:
-                    g["lr"] = lr
+                    g["lr"] = lr * g.get("lr_mult", 1.0)
                 print(f"[transform] lr decay at step {step} -> {lr:.2e}", flush=True)
             if step > 0 and step % val_every == 0 and step < max_steps:
                 logs = validate(model, val_files, posq, device, val_frames, val_sector)

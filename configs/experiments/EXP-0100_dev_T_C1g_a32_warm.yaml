@@ -1,0 +1,10 @@
+base: configs/experiments/EXP-0092_dev_T_C1g_a32.yaml
+exp_id: EXP-0100
+description: "HB-66 warm start: T-C1g (GFA-3D at all 6 sites) initialised from T-A's final weights (EXP-0091; the zero-initialised GFA residuals make the start exactly T-A), 20k steps on EXP-0099's schedule. Tests whether GFA adds on top of a trained transform (the from-scratch T-C1g learned slower: 10k steps 9.0 bpp / 52% recall vs T-A 10.6 / 80%)"
+tags: [warmstart, transform, HB-26, HB-66, glic-faithful, alpha-32]
+init_from: outputs/runs/EXP-0091/model_final.pt
+train:
+  max_steps: 20000
+  lr: 2.0e-4               # fine-tuning: 1/4 of the from-scratch peak, with a linear warm-up (a fresh Adam
+  lr_warmup_steps: 1000    # state at 8e-4 blew the trained model up: loss 13 -> 91, 2026-11-29 smoke)
+  lr_decay_steps: [15000, 18500]
