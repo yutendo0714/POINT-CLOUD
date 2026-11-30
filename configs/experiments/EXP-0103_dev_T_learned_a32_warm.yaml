@@ -1,0 +1,10 @@
+base: configs/experiments/EXP-0093_dev_T_learned_a32.yaml
+exp_id: EXP-0103
+description: "HB-66: T-learned (attn_topk at all 6 sites) from T-A's weights (EXP-0091), 20k steps on EXP-0099's schedule. From scratch it was far below (EXP-0093: recall 70.9%, val loss 17.94 vs 12.97): learned selection itself, or its early training?"
+tags: [warmstart, transform, HB-26, HB-66, glic-faithful, alpha-32]
+init_from: outputs/runs/EXP-0091/model_final.pt
+train:
+  max_steps: 20000
+  lr: 2.0e-4               # fine-tuning schedule of EXP-0099 / 0100 (1k linear warm-up; x0.1 at 15k / 18.5k)
+  lr_warmup_steps: 1000
+  lr_decay_steps: [15000, 18500]

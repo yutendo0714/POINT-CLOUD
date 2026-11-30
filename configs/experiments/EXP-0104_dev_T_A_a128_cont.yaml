@@ -1,0 +1,10 @@
+base: configs/experiments/EXP-0094_dev_T_A_a128.yaml
+exp_id: EXP-0104
+description: "HB-66 at alpha 128, control: T-A alpha 128 continued from EXP-0094 for 20k steps (EXP-0099's schedule). Pair of EXP-0105"
+tags: [warmstart, transform, HB-26, HB-66, alpha-128]
+init_from: outputs/runs/EXP-0094/model_final.pt
+train:
+  max_steps: 20000
+  lr: 2.0e-4               # fine-tuning schedule of EXP-0099 / 0100 (1k linear warm-up; x0.1 at 15k / 18.5k)
+  lr_warmup_steps: 1000
+  lr_decay_steps: [15000, 18500]

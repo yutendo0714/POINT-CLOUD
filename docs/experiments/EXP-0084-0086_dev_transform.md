@@ -5,7 +5,7 @@
 - wandb: group `M4-dev-transform`、run 名は実験 ID（EXP-0084 [y83j8fs5](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/y83j8fs5)、EXP-0085 [04918qll](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/04918qll)、EXP-0086 [pydyxjjz](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/pydyxjjz)）
 - 出力: `outputs/runs/EXP-0084/` 〜 `EXP-0086/`
 - 方針: [ADR-0007](../decisions/ADR-0007_glic_faithful_transform_track.md)
-- 状態: 完了。**この条件では、変換型は符号化器として働かなかった**（潜在表現のビットが 0 に潰れた）。α の見当つけ（EXP-0088〜0090）も完了。α 32 / 128 での本番と切り分けは [EXP-0091〜0100](EXP-0091-0100_dev_transform_alpha.md)
+- 状態: 完了。**この条件では、変換型は符号化器として働かなかった**（潜在表現のビットが 0 に潰れた）。α の見当つけ（EXP-0088〜0090）も完了。α 32 / 128 での本番と切り分けは [EXP-0091〜0105](EXP-0091-0105_dev_transform_alpha.md)
 
 ## 目的・仮説
 PCGCv2 型の変換符号化の、符号化側と復号側の変換に GLIC 型の集約（GFA-3D）を入れると、同じ予算で良くなるか。

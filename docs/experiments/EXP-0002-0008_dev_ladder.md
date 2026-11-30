@@ -1,6 +1,6 @@
 # EXP-0002〜0038: 開発プロトコルでの比較（すべてゼロからの学習）
 
-- 開始: 2026-11-18 / 最終更新: 2026-11-29 18:20
+- 開始: 2026-11-18 / 最終更新: 2026-11-30 09:20
 - マイルストーン / ブランチ: M3–M5 / m4/gfa3d
 - 設定: `configs/experiments/_dev_base.yaml`（40k）、`_dev100k_base.yaml`（100k）と、実験ごとの `EXP-XXXX_*.yaml`
 - wandb: project `POINT-CLOUD`、group `M4-dev-ablation`（100k は `M4-dev-long`）。run 名 = 実験 ID
@@ -16,7 +16,7 @@
 | 学習 | 40k ステップ、Adam 5e-4、30k / 37k で ×0.1、AMP、バッチ 1。初期値とデータ順は seed で固定し、全変種でそろえる |
 | GFA-3D | bit depth ≥ 11 に挿入、k̄=12（EXP-0036 は 24）、ヘッド 4、メッセージに相対位置を加算。グラフは同じレベルのサイトで共有 |
 
-## 結果（40k、ゼロから、08 の 200 フレーム。2026-11-29 18:20 時点で完了した 47 本）
+## 結果（40k、ゼロから、08 の 200 フレーム。2026-11-30 09:20 時点で完了した 48 本）
 推定 bpp。Δ は A（EXP-0002、seed 0）との比。BD-rate は同一歪み（posQ 4 / 16 / 64 の bpp 比の幾何平均）。
 
 | 変種 | ID（seed） | posQ4 | posQ16 | posQ64 | BD-rate | wandb |
@@ -56,6 +56,7 @@
 | C1 で粗いレベルは距離選別（HB-07） | 0057（0） | 11.207（−6.94%） | 6.920（−3.15%） | 2.912（−0.53%） | −3.58% | [e2jbv3no](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/e2jbv3no) |
 | C1g で粗いレベルはコサイン選別（HB-07） | 0056（0） | 11.029（−8.42%） | 6.891（−3.56%） | 2.908（−0.66%） | −4.27% | [ra4uv6pw](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ra4uv6pw) |
 | C1 + P: 球面 PE の後に C1（HB-22） | 0051（0） | 11.141（−7.50%） | 6.882（−3.69%） | 2.910（−0.60%） | −3.97% | [umvxl1qe](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/umvxl1qe) |
+| C1g + 相対位置の Fourier 特徴（HB-23） | 0058（0） | 11.026（−8.45%） | 6.891（−3.55%） | 2.911（−0.56%） | −4.24% | [67e45e0t](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/67e45e0t) |
 | ELiC-Large（D=64、HB-21） | 0049（0） | 11.308（−6.11%） | 6.753（−5.48%） | 2.831（−3.28%） | −4.97% | [9c7pqvde](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/9c7pqvde) |
 | ELiC を 5³ の畳み込みで（HB-36） | 0067（0） | 11.358（−5.69%） | 6.884（−3.66%） | 2.887（−1.39%） | −3.60% | [69xbhb8p](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/69xbhb8p) |
 | A を複数レートで学習（HB-46） | 0078（0） | 12.261（+1.81%） | 7.204（+0.82%） | 2.916（−0.37%） | +0.75% | [ku7bw99k](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ku7bw99k) |
@@ -81,8 +82,10 @@ python scripts/analysis/compare_runs.py --ref EXP-0031 --runs EXP-0052 --csv val
 | A 100k | 0031 | 11.787 | 7.013 | 2.895 | ±0 | [mgw7j6zq](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/mgw7j6zq) |
 | B 100k | 0032 | 11.122（−5.64%） | 6.857（−2.23%） | 2.890（−0.19%） | −2.71% | [xcj4fzd5](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/xcj4fzd5) |
 | C1g 100k | 0052 | 10.560（−10.41%） | 6.739（−3.91%） | 2.879（−0.55%） | **−5.05%** | [hnqtwn85](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/hnqtwn85) |
+| C1 100k | 0033 | 10.925（−7.32%） | 6.774（−3.41%） | 2.878（−0.60%） | −3.82% | [i8ww2z7f](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/i8ww2z7f) |
 
 - A は 100k で 40k より 1.7% 良くなる（40k の A は、100k の A に対して +1.72%）。
+- C1 の 100k（EXP-0033）は −3.82%（40k では 2 seed の平均 −3.39%）。C1g（−5.05%）との差は、40k の 0.66 ポイントから 100k で 1.23 ポイントに広がった。**長く学習しても、コサイン選別は距離選別に追いつかなかった**（HB-01、この条件で）。3 組とも、40k での順位（C1g > C1 > B）が 100k でも保たれた。
 - C1g の改善は、40k の −4.05%（2 seed の平均）から、100k で −5.05% に広がった。**40k での順位は 100k でも保たれ、差は大きくなった**（この 1 組での確認）。
 
 ### seed によるばらつき
@@ -116,6 +119,9 @@ python scripts/analysis/compare_runs.py --ref EXP-0031 --runs EXP-0052 --csv val
 - b04〜b08 は 1 点あたりのビットがもともと小さい（合計で約 0.25 bit）ので、割合が大きくても全体への効きは小さい。
 
 ## 考察
+- **2026-11-30 の結果。**
+  - C1g + 相対位置の Fourier 特徴（HB-23、EXP-0058）: −4.24%。C1g（−4.27%）と差なし。相対位置は、すでに球面幾何と直交座標の差で十分に表されているのかもしれない。
+  - C1 の 100k（EXP-0033）: A 100k 比 −3.82%。C1g 100k（−5.05%）との差は広がった（上の 100k の節）。
 - **2026-11-29 の結果。**
   - 粗いレベル（bit depth < 13）だけコサイン選別にした C1g（HB-07、EXP-0056）: −4.27%。C1g（seed 0 は −4.27%、2 seed の平均 −4.05%）と差なし。C1 で逆向き（粗いレベルを距離選別、EXP-0057）にしたときも差なしだった。この条件では、粗いレベルの選び方は効きに出ない（粗いレベルのビットはもともと小さい）。
   - C1 + 球面 PE（HB-22、EXP-0051）: −3.97%。C1 比 −0.49%（C1g + P は C1g 比 −0.23%）。コサイン選別の方が、絶対角を足したときの伸びがやや大きいが、seed のばらつき（0.5 ポイント）の範囲。
@@ -183,15 +189,17 @@ python scripts/analysis/compare_runs.py --ref EXP-0031 --runs EXP-0052 --csv val
    - 機構の仮説: 占有の予測で効くのは、幾何的に近い点がどこにあるかという情報。特徴が似た点は冗長で、新しい情報が少ない。
    - 内容適応を生かすなら、幾何と特徴を合わせて学習で選ぶ方向が次の候補になる（未着手）。
 
-## 実行中・予約中（2026-11-29 18:20 更新）
-- 変換型の α 32 の本番（[EXP-0091〜0100](EXP-0091-0100_dev_transform_alpha.md)）で、GFA ありの 2 本が GFA なしを下回った。原因を切り分ける 4 本（HB-65 / HB-66）を、α 128 の 3 本より先にした（qB2 の 0094〜0096 は延期の印を置き、qB3 が拾う）。
+## 実行中・予約中（2026-11-30 09:20 更新）
+- 変換型（[EXP-0091〜0105](EXP-0091-0105_dev_transform_alpha.md)）: 学習済みの T-A から始めると、GFA ありが上回った（0100、検証の損失 −2.13%、1 seed）。その seed の確認（0101 / 0102）を筋 B の先頭にした。qB3 の残り（0098、0094〜0096）は延期の印を置き、qB4 が拾う。
+- 筋 C は qC の 0035 で空になるので、GLIC によらない 2 つの改善（市松模様、5³）の重ね合わせと、それを最良の形に足す組み合わせを入れた（qC2）。始まる前に、組み合わせの GPU の smoke を、枠を借りて行う。
 
 | キュー（待つ相手） | 順番 |
 |---|---|
-| qA2（実行中） | **0058**（C1g + Fourier、11/29 19:00 ごろ完了）→ 0068 → 0069 → 0070 → 0071 → 0072 → 0073 → 0074 → 0077 → 0059 → 0066 → 0079 → 0047 → 0034 |
-| qB2（実行中） | **0093**（T-learned、α 32、11/29 19:30 ごろ完了）→（0094〜0096 は延期） |
-| qB3（qB2 の後） | 0099（T-A を続けて 20k、対照）→ 0100（T-A から T-C1g を始める）→ 0097（GFA は復号側だけ）→ 0098（GFA は符号化側だけ）→ 0094（T-A、α 128）→ 0095（T-C1g、α 128）→ 0096（T-learned、α 128） |
-| qC（実行中） | **0033**（C1 100k、11/29 23:30 ごろ完了）→ 0035 |
+| qA2（実行中） | **0068**（C1 + 大域格子の別枠、11/30 10:00 ごろ完了）→ 0069 → 0070 → 0071 → 0072 → 0073 → 0074 → 0077 → 0059 → 0066 → 0079 → 0047 → 0034 |
+| qB3（実行中） | **0097**（GFA は復号側だけ、11/30 11:30 ごろ完了）→（0098、0094〜0096 は延期） |
+| qB4（qB3 の後） | 0101 → 0102（0099 / 0100 の seed の確認）→ 0098（GFA は符号化側だけ）→ 0103（学習で選ぶ形を学習済みの T-A から）→ 0094（T-A、α 128）→ 0104 → 0105（α 128 で学習済みから始める 1 組）→ 0095 → 0096 |
+| qC（実行中） | **0035**（C1g + 親の符号量による次数、11/30 11:30 ごろ完了） |
+| qC2（smoke → qC の後） | 0106（A + 市松模様 + 5³、GFA なし）→ 0107（C1g 2 層 + 市松模様 + 5³） |
 
 各実験の仮説は [仮説バンク](../research/07_hypothesis_bank.md) を参照。
 

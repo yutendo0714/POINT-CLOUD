@@ -1,0 +1,5 @@
+base: configs/experiments/EXP-0099_dev_T_A_a32_cont.yaml
+exp_id: EXP-0101
+seed: 1
+description: "HB-66 check (seed 1 of the fine-tuning: data order, crops, noise): control - T-A alpha 32 continued from EXP-0091 for 20k steps. Pair of EXP-0102 (seed 0 pair: EXP-0099 / 0100, GFA -2.13% val loss)"
+tags: [warmstart, transform, HB-26, HB-66, alpha-32, seed-replicate]
