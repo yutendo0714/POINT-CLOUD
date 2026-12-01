@@ -402,26 +402,54 @@ def s_problem(d, F):
 
 
 def s_related(d):
-    s = d.content(d.t("関連研究", "Related Work"),
-                  d.t("関連研究です。RENO、ELiC、ELiCv2 は実時間で動きますが、局所的な窓しか見ません。TopNet や AnyPcc は広い文脈を使って性能は高いのですが、そのぶん遅く、特に TopNet は復号にとても時間がかかります。\n"
-                      "そこで、実時間のまま窓の外まで適応的に見ることを目標にしました。そのヒントになるのが、画像圧縮の GLIC です。グラフで「どこを見るか」を選ぶので、全部を見なくても広い範囲の手がかりを使えます。",
-                      "Related work. RENO, ELiC and ELiCv2 run in real time but only look at a local window. TopNet and AnyPcc use "
+    s = d.content(d.t("関連研究①：八分木 ＋ 確率モデル（可逆）", "Related Work 1: Octree + Entropy Model (Lossless)"),
+                  d.t("関連研究は 2 つの系統に分けて紹介します。1 つ目は、八分木の占有コードを確率モデルで予測して送る可逆の系統で、今回の主線です。\n"
+                      "OctAttention は八分木の広い範囲に注意をかけて性能を上げましたが、復号がとても遅いです。EHEM はそれを速くしましたが、論文でも G-PCC 程度の速さで、実時間の学習型ほどではありません。RENO、ELiC、ELiCv2 は実時間で動きますが、3×3×3 の局所的な窓しか見ません。TopNet や AnyPcc は広い文脈を使って性能は高いのですが、そのぶん遅く、特に TopNet は復号にとても時間がかかります。\n"
+                      "つまり、速いものは狭く見て、広く見るものは遅い、という状況です。そこで、実時間のまま窓の外まで適応的に見ることを目標にしました。今回は ELiC をベースにしています。",
+                      "I group related work into two families. The first codes the octree's occupancy losslessly with a learned "
+                      "probability model; this is our main line.\n"
+                      "OctAttention applies attention over a large octree context and compresses well, but decodes very slowly; EHEM "
+                      "speeds this up to about G-PCC's latency, still slower than the real-time learned codecs. RENO, ELiC and ELiCv2 run in real time but only look at a local 3×3×3 window. TopNet and AnyPcc use "
                       "wider context and compress better, but they are slower; TopNet's decoding in particular is very slow.\n"
-                      "Our goal is adaptive, wider context at real-time cost. The hint comes from GLIC in image compression: it uses "
-                      "a graph to choose where to look, so it can use wide context without looking at everything."),
-                  [d.t("実時間のものは**局所の窓**だけを見る。広く見るものは遅い", "Real-time codecs look only at a **local window**; wider context is slow"),
-                   d.t("**目標**：実時間のまま、窓の外まで適応的に見る", "**Goal**: adaptive, wider context at real-time cost"),
-                   d.t("→ 画像圧縮の GLIC は、グラフで「どこを見るか」を選んで広い文脈を使う", "→ GLIC (image compression) chooses where to look with a graph")],
-                  box=(0.62, 4.75, 12.1, 1.85), sizes=d.t((20, 18), (22, 18)))
+                      "So fast methods look narrowly and wide-context methods are slow. Our goal is adaptive, wider context at "
+                      "real-time cost. ELiC is our base."),
+                  [d.t("速いものは**局所の窓**だけを見る。広く見るものは遅い", "Fast codecs look only at a **local window**; wide-context ones are slow"),
+                   d.t("**目標**：実時間のまま、窓の外まで適応的に見る", "**Goal**: adaptive, wider context at real-time cost")],
+                  box=(0.62, 5.3, 12.1, 1.25), sizes=d.t((20, 18), (22, 18)))
     rows = [[d.t("手法", "Method"), d.t("発表", "Venue"), d.t("文脈の取り方", "Context"), d.t("速さ", "Speed")],
             ["G-PCC", d.t("MPEG 標準", "MPEG standard"), d.t("人が設計した規則", "hand-crafted rules"), d.t("中程度（CPU）", "moderate (CPU)")],
+            ["OctAttention", "AAAI 2022", d.t("八分木の広い範囲に注意", "attention over a large octree context"), d.t("復号が非常に遅い", "very slow decoding")],
+            ["EHEM", "CVPR 2023", d.t("階層的な注意 ＋ グループ化した文脈", "hierarchical attention + grouped context"), d.t("G-PCC 程度（論文）", "≈ G-PCC (reported)")],
             ["RENO", "CVPR 2025", d.t("3×3×3 の疎な畳み込み", "3×3×3 sparse convolution"), d.t("実時間", "real-time")],
-            ["ELiC", "CVPR 2026", d.t("3×3×3 の疎な畳み込み", "3×3×3 sparse convolution"), d.t("実時間", "real-time")],
+            [d.t("ELiC（ベース）", "ELiC (our base)"), "CVPR 2026", d.t("3×3×3 の疎な畳み込み", "3×3×3 sparse convolution"), d.t("実時間", "real-time")],
             ["ELiCv2", "arXiv 2026", d.t("疎な畳み込み ＋ 前のフレーム", "sparse convolution + previous frame"), d.t("実時間", "real-time")],
             ["AnyPcc", "CVPR 2026", d.t("市松模様・チャネルの文脈", "checkerboard / channel context"), d.t("ELiC より遅い", "slower than ELiC")],
             ["TopNet", "CVPR 2025", d.t("スライド窓の注意", "sliding-window attention"), d.t("復号がとても遅い", "very slow decoding")]]
-    booktabs(s, 1.2, 1.3, 10.9, rows, [1.9, 2.3, 4.3, 2.4], size=d.t(16, 17), row_h=0.43, shade_rows=(3,))
-    text(s, 1.2, 4.35, 10.9, 0.25, [d.t("色付き：今回のベース", "shaded: our base")], size=11, color=GREY)
+    booktabs(s, 0.9, 1.3, 11.5, rows, [2.3, 1.9, 4.9, 2.4], size=d.t(16, 17), row_h=0.42, shade_rows=(5,))
+
+
+def s_related2(d):
+    s = d.content(d.t("関連研究②：変換型・マルチスケール符号化", "Related Work 2: Transform and Multiscale Coding"),
+                  d.t("2 つ目の系統は、南京大学のグループの PCGC 系です。PCGC と PCGCv2 は、点群をオートエンコーダで潜在表現に変えて送る変換型で、主に密な点群向けに作られています。PCGCv2 は疎な畳み込みで多段に縮小・拡大します。\n"
+                      "SparsePCGC は疎なテンソルのマルチスケール符号化で、可逆と非可逆の両方に対応し、復号後に点の位置を補正するネットワークも持っています。Unicorn はその後継です。\n"
+                      "今回は、PCGCv2 を変換側の実験のベースに、SparsePCGC の補正ネットを補正の実験のベースに使っています。そして GLIC がグラフを入れているのも、この「変換」の部分です。次に GLIC を紹介します。",
+                      "The second family is the PCGC line from Nanjing University. PCGC and PCGCv2 are transform codecs: an "
+                      "autoencoder turns the point cloud into a latent, mainly designed for dense point clouds. PCGCv2 down- and "
+                      "up-samples in several stages with sparse convolutions.\n"
+                      "SparsePCGC codes multiscale sparse tensors, supports both lossless and lossy coding, and has a network that "
+                      "refines point positions after decoding. Unicorn is its successor.\n"
+                      "We use PCGCv2 as the base of the transform-side experiment and SparsePCGC's refinement network as the base of "
+                      "the refinement experiment. GLIC, too, puts its graph inside such transforms; that is next."),
+                  [d.t("変換型（PCGC、PCGCv2）：点群を潜在表現に変えて送る。主に密な点群向け", "Transform codecs (PCGC, PCGCv2): send a latent of the point cloud; mainly for dense clouds"),
+                   d.t("SparsePCGC：可逆・非可逆の両方。復号後に点の位置を補正するネットも持つ", "SparsePCGC: lossless and lossy, plus a network that refines points after decoding"),
+                   d.t("→ GLIC がグラフを入れているのも、この「変換」の部分", "→ GLIC also puts its graph inside such transforms")],
+                  box=(0.62, 4.45, 12.1, 2.1), sizes=d.t((20, 18), (22, 18)))
+    rows = [[d.t("手法", "Method"), d.t("発表", "Venue"), d.t("方式", "Approach"), d.t("本研究での使い方", "Use in this work")],
+            ["PCGC", "TCSVT 2021", d.t("3 次元畳み込みのオートエンコーダ（非可逆）", "3-D convolutional autoencoder (lossy)"), "—"],
+            ["PCGCv2", "DCC 2021", d.t("疎な畳み込みで多段に縮小・拡大（非可逆）", "multiscale sparse-conv autoencoder (lossy)"), d.t("変換側のベース（実験③）", "transform-side base (Exp. 3)")],
+            ["SparsePCGC", "TPAMI 2022", d.t("疎なテンソルのマルチスケール符号化（可逆・非可逆）", "multiscale sparse tensors (lossless / lossy)"), d.t("補正のベース（実験②）", "refinement base (Exp. 2)")],
+            ["Unicorn", "TPAMI 2024", d.t("SparsePCGC の後継。静的・動的に対応", "successor of SparsePCGC; static and dynamic"), "—"]]
+    booktabs(s, 0.75, 1.35, 11.85, rows, [1.75, 1.6, 5.65, 2.85], size=d.t(16, 16), row_h=0.5, shade_rows=(2, 3))
 
 
 def s_glic(d, A):
@@ -810,6 +838,7 @@ def build(lang, template, out_dir):
     s_background(d)
     s_problem(d, F)
     s_related(d)
+    s_related2(d)
     s_glic(d, A)
     s_idea(d)
     s_gfa3d(d)
