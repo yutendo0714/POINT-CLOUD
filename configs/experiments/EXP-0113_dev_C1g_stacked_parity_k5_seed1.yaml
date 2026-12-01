@@ -1,0 +1,5 @@
+base: configs/experiments/EXP-0107_dev_C1g_stacked_parity_k5.yaml
+exp_id: EXP-0113
+seed: 1
+description: "Seed check of EXP-0107 (two stacked C1g + parity + 5^3), queued before its final result: at 20k / 30k its intermediate validations were 1.3-2.2% below the best so far (EXP-0087) at every posQ"
+tags: [scratch, combination, HB-19, HB-36, HB-48, octant-grouping, depth, kernel-size, geometric-selection, seed-replicate]
