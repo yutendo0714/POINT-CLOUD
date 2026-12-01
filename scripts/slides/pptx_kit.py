@@ -81,6 +81,43 @@ class Deck:
         self.notes(s, notes)
         return s
 
+    def content(self, title: str, notes: str, items=(), box=(0.62, 1.2, 12.1, 5.3), sizes=None, title_size=26):
+        """Title-and-content slide whose bullets go into the layout's own content placeholder (template bullets).
+        items: str | (str, level); '**bold**' marks bold runs. Without items the placeholder is removed."""
+        s = self.prs.slides.add_slide(self.layouts["タイトルとコンテンツ"])
+        s.shapes.title.text = title
+        for r in s.shapes.title.text_frame.paragraphs[0].runs:
+            r.font.size = Pt(title_size)
+            r.font.bold = True
+        body = [ph for ph in s.placeholders if ph.placeholder_format.type == PP_PLACEHOLDER.OBJECT][0]
+        if items:
+            x, y, w, h = box
+            body.left, body.top, body.width, body.height = Inches(x), Inches(y), Inches(w), Inches(h)
+            sizes = sizes or ((24, 20) if self.lang == "en" else (22, 18))
+            tf = body.text_frame
+            tf.word_wrap = True
+            for i, it in enumerate(items):
+                txt, lvl = (it, 0) if isinstance(it, str) else it
+                para = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+                para.level = lvl
+                for seg, b in parse_bold(txt):
+                    r = para.add_run()
+                    r.text = seg
+                    r.font.size = Pt(sizes[min(lvl, len(sizes) - 1)])
+                    if b:
+                        r.font.bold = True
+        else:
+            body._element.getparent().remove(body._element)
+        self._footer(s)
+        self.notes(s, notes)
+        return s
+
+    def blank(self, notes: str):
+        s = self.prs.slides.add_slide(self.layouts["白紙"])
+        self._footer(s)
+        self.notes(s, notes)
+        return s
+
     def _footer(self, s):
         tree = s.shapes._spTree
         next_id = max(int(e.get("id")) for e in tree.iter(qn("p:cNvPr"))) + 1
@@ -493,3 +530,83 @@ def lidar_rings(s, x, y, w, h, deck: Deck, mode="window", labels=True):
     if labels:
         text(s, cx + 0.1, sy - 0.17, 1.2, 0.3, [deck.t("センサ", "Sensor")], size=11, color=GREY_D)
     return F, R, dth, f, (cx, sy)
+
+
+# -------------------------------------------------------------------- plain research-slide helpers
+def parse_bold(text: str):
+    """'a **b** c' -> [('a ', False), ('b', True), (' c', False)]"""
+    return [(seg, i % 2 == 1) for i, seg in enumerate(text.split("**")) if seg]
+
+
+def picture(s, path, x, y, w=None, h=None):
+    kw = {}
+    if w is not None:
+        kw["width"] = Inches(w)
+    if h is not None:
+        kw["height"] = Inches(h)
+    return s.shapes.add_picture(path, Inches(x), Inches(y), **kw)
+
+
+def cite(s, txt, y=6.5, size=10):
+    return text(s, 0.62, y, 12.1, 0.3, [txt], size=size, color=GREY)
+
+
+NO_STYLE = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}"          # PowerPoint "No Style, No Grid"
+
+
+def _borders(cell, top=None, bottom=None):
+    """Horizontal rules only (booktabs look); widths in pt, None = no line."""
+    tcPr = cell._tc.get_or_add_tcPr()
+    for tag in ("a:lnL", "a:lnR", "a:lnT", "a:lnB"):
+        for e in tcPr.findall(qn(tag)):
+            tcPr.remove(e)
+    for i, (tag, wpt) in enumerate((("a:lnL", None), ("a:lnR", None), ("a:lnT", top), ("a:lnB", bottom))):
+        ln = etree.Element(qn(tag))
+        if wpt:
+            ln.set("w", str(int(wpt * 12700)))
+            fill = etree.SubElement(ln, qn("a:solidFill"))
+            etree.SubElement(fill, qn("a:srgbClr")).set("val", "000000")
+        else:
+            etree.SubElement(ln, qn("a:noFill"))
+        tcPr.insert(i, ln)
+
+
+def booktabs(s, x, y, w, rows, col_w, size=16, row_h=0.42, align=None, bold_rows=(), shade_rows=(),
+             shade=RGBColor(0xFC, 0xE4, 0xD6), bold_cells=()):
+    """Plain table like the ones pasted from papers: no fills, rules above / below the header and at the end."""
+    n_r, n_c = len(rows), len(rows[0])
+    gf = s.shapes.add_table(n_r, n_c, Inches(x), Inches(y), Inches(w), Inches(row_h * n_r))
+    tbl = gf.table
+    tblPr = gf._element.graphic.graphicData.tbl.tblPr
+    sid = tblPr.find(qn("a:tableStyleId"))
+    if sid is None:
+        sid = etree.SubElement(tblPr, qn("a:tableStyleId"))
+    sid.text = NO_STYLE
+    tbl.first_row = False
+    tbl.horz_banding = False
+    align = align or ["l"] * n_c
+    for j, cw in enumerate(col_w):
+        tbl.columns[j].width = Inches(cw)
+    for i in range(n_r):
+        tbl.rows[i].height = Inches(row_h)
+        for j in range(n_c):
+            cell = tbl.cell(i, j)
+            cell.margin_left = cell.margin_right = Inches(0.08)
+            cell.margin_top = cell.margin_bottom = Inches(0.02)
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            tf = cell.text_frame
+            tf.word_wrap = True
+            para = tf.paragraphs[0]
+            para.alignment = {"l": PP_ALIGN.LEFT, "c": PP_ALIGN.CENTER, "r": PP_ALIGN.RIGHT}[align[j]]
+            for seg, b in parse_bold(str(rows[i][j])):
+                r = para.add_run()
+                r.text = seg
+                _apply_run(r, size, INK, b or i == 0 or i in bold_rows or (i, j) in bold_cells)
+            if i in shade_rows:
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = shade
+            else:
+                cell.fill.background()
+            _borders(cell, top=1.5 if i == 0 else None,
+                     bottom=0.75 if i == 0 else (1.5 if i == n_r - 1 else None))
+    return gf
