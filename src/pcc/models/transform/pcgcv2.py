@@ -189,15 +189,94 @@ class EntropyBottleneck(nn.Module):
         return y, torch.clamp(self.likelihood(y), min=1e-9)
 
 
+def gaussian_bin_likelihood(y_hat: torch.Tensor, mu: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
+    """Mass of the unit bin around y_hat under N(mu, sigma) (float32; computed on the left tail for stability, as
+    CompressAI's GaussianConditional). With uniform noise in training this is the density of y + u."""
+    v = (y_hat.float() - mu.float()).abs()
+    s = sigma.float()
+    lik = torch.special.ndtr((0.5 - v) / s) - torch.special.ndtr((-0.5 - v) / s)
+    return torch.clamp(lik, min=1e-9)
+
+
+def _quantise(y: torch.Tensor, mu: torch.Tensor, mode: str | None) -> torch.Tensor:
+    if mode == "noise":
+        return y + torch.empty_like(y).uniform_(-0.5, 0.5)
+    if mode == "round":                                                    # integer offsets from the mean; straight-through
+        r = y - mu
+        return mu + r + (torch.round(r) - r).detach()
+    return y
+
+
+class SkeletonPrior(nn.Module):
+    """HB-67: conditional prior of the latent y (at the 1/8-scale voxels c3) given the skeleton c3 itself, which the
+    decoder already has (coded by ELiC) - a hyperprior that costs no bits. A small sparse CNN on the skeleton's occupancy
+    predicts a mean and a scale per latent channel; Gaussian conditional likelihood (Balle et al. 2018, Minnen et al.
+    2018). checkerboard (He et al. 2021): voxels with even x + y + z (anchors) are coded first from the skeleton alone;
+    the others also see the decoded anchor latents of their 3^3 neighbourhood (inputs at non-anchors are zeroed, so no
+    latent of a non-anchor ever reaches a prediction)."""
+
+    def __init__(self, channels: int, width: int = 32, checkerboard: bool = False, scale_bound: float = 0.11,
+                 init_scale: float = 10.0):
+        super().__init__()
+        self.channels, self.checkerboard, self.scale_bound = channels, checkerboard, scale_bound
+        self.net = nn.Sequential(spnn.Conv3d(1, width, 3, bias=True), spnn.ReLU(True),
+                                 spnn.Conv3d(width, width, 3, bias=True), spnn.ReLU(True),
+                                 spnn.Conv3d(width, width, 3, bias=True), spnn.ReLU(True))
+        self.head = spnn.Conv3d(width, 2 * channels, 1, bias=True)
+        if checkerboard:
+            self.ctx = nn.Sequential(spnn.Conv3d(channels + 1, width, 3, bias=True), spnn.ReLU(True),
+                                     spnn.Conv3d(width, width, 3, bias=True), spnn.ReLU(True))
+            self.head2 = spnn.Conv3d(2 * width, 2 * channels, 1, bias=True)
+        # start with a wide prior (scale ~init_scale), like the factorised prior (init_scale 8): a narrow initial
+        # Gaussian (~0.8) made the rate pull the latent onto the mean before the decoder used it - the smoke run's latent
+        # went 8.4 -> 1.4 bpp in 200 steps with the BCE stuck (2026-12-01), the alpha = 1 collapse again
+        logit = math.log(math.expm1(init_scale - scale_bound))
+        with torch.no_grad():
+            for head in [self.head] + ([self.head2] if checkerboard else []):
+                head.bias[channels:].fill_(logit)
+
+    def _params(self, raw: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        mu, s = raw.float().split(self.channels, dim=1)
+        return mu, self.scale_bound + F.softplus(s)
+
+    def forward(self, y: torch.Tensor, c3: torch.Tensor, mode: str | None = "noise") -> tuple[torch.Tensor, torch.Tensor]:
+        """y (N, C) at the voxels c3 (N, 3) -> (y_hat, likelihood), both (N, C) float32."""
+        y = y.float()
+        x = sparse(c3, torch.ones((c3.shape[0], 1), device=y.device))
+        h = self.net(x)
+        mu, sigma = self._params(self.head(h).feats)
+        if not self.checkerboard:
+            y_hat = _quantise(y, mu, mode)
+            return y_hat, gaussian_bin_likelihood(y_hat, mu, sigma)
+        anchor = ((c3[:, 0] + c3[:, 1] + c3[:, 2]) & 1) == 0
+        a = anchor.unsqueeze(1)
+        y_hat_a = _quantise(y, mu, mode)                                    # used at the anchors only
+        ctx_in = torch.cat([y_hat_a * a, a.to(y_hat_a.dtype)], dim=1)
+        c = self.ctx(_like(h, ctx_in.to(h.feats.dtype)))
+        mu2, sigma2 = self._params(self.head2(_like(h, torch.cat([h.feats, c.feats], dim=1))).feats)
+        mu = torch.where(a, mu, mu2)
+        sigma = torch.where(a, sigma, sigma2)
+        y_hat = torch.where(a, y_hat_a, _quantise(y, mu2, mode))
+        return y_hat, gaussian_bin_likelihood(y_hat, mu, sigma)
+
+
 class PCGCv2(nn.Module):
     """PCGCv2 with optional GLIC-faithful context modules in the transforms."""
 
     def __init__(self, enc_channels=(1, 16, 32, 64, 32, 8), dec_channels=(8, 64, 32, 16), ctx_builder=None,
-                 ctx_where: tuple | list = ()):
+                 ctx_where: tuple | list = (), latent_prior: str = "factorized", prior_width: int = 32):
         super().__init__()
         self.encoder = Encoder(enc_channels)
         self.decoder = Decoder(dec_channels)
-        self.entropy_bottleneck = EntropyBottleneck(enc_channels[-1])
+        # latent prior: "factorized" (upstream), "skeleton" or "skeleton_cb" (HB-67: conditioned on the 1/8-scale
+        # voxels, without / with the checkerboard pass)
+        if latent_prior not in ("factorized", "skeleton", "skeleton_cb"):
+            raise ValueError(f"unknown latent_prior {latent_prior!r}")
+        self.latent_prior = latent_prior
+        if latent_prior == "factorized":
+            self.entropy_bottleneck = EntropyBottleneck(enc_channels[-1])
+        else:
+            self.skeleton_prior = SkeletonPrior(enc_channels[-1], prior_width, checkerboard=latent_prior == "skeleton_cb")
         unknown = set(ctx_where) - set(ENC_SITES) - set(DEC_SITES)
         if unknown:
             raise ValueError(f"unknown transform context sites {unknown}; use {sorted(ENC_SITES)} / {sorted(DEC_SITES)}")
@@ -252,9 +331,15 @@ class PCGCv2(nn.Module):
             c, f = c[keep], f[keep]
         return stages, c
 
+    def latent_code(self, y: torch.Tensor, c3: torch.Tensor, mode: str | None) -> tuple[torch.Tensor, torch.Tensor]:
+        """Quantised latent and its likelihood under the configured prior (mode: "noise" in training, "round")."""
+        if self.latent_prior == "factorized":
+            return self.entropy_bottleneck(y, mode)
+        return self.skeleton_prior(y, c3, mode)
+
     def forward(self, coords0: torch.Tensor, info: dict | None = None, training: bool = True) -> dict:
         (c3, y), (c2, _), (c1, _) = self.encode(coords0, info)
-        y_hat, lik = self.entropy_bottleneck(y, "noise" if training else "round")
+        y_hat, lik = self.latent_code(y, c3, "noise" if training else "round")
         gts = [c2, c1, coords0]
         stages, rec = self.decode(c3, y_hat, [len(g) for g in gts], gts if training else None, info)
         return dict(stages=stages, gts=gts, likelihood=lik, latent=y_hat, coarse=c3, rec=rec)

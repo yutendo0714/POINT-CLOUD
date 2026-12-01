@@ -61,4 +61,5 @@ def _build_transform(mcfg: dict):
         builder = lambda c: _build_one(dict(one), c)  # noqa: E731
     return PCGCv2(enc_channels=tuple(mcfg.get("enc_channels", (1, 16, 32, 64, 32, 8))),
                   dec_channels=tuple(mcfg.get("dec_channels", (8, 64, 32, 16))), ctx_builder=builder,
-                  ctx_where=tuple(mcfg.get("ctx_where", []) if ctx else ()))
+                  ctx_where=tuple(mcfg.get("ctx_where", []) if ctx else ()),
+                  latent_prior=str(mcfg.get("latent_prior", "factorized")), prior_width=int(mcfg.get("prior_width", 32)))

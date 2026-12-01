@@ -2,11 +2,11 @@
 
 - 日付: 2026-11-28 〜
 - マイルストーン / ブランチ: m4/gfa3d
-- wandb: group `M4-dev-transform`、run 名は実験 ID（EXP-0091 [6bseq906](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/6bseq906)、EXP-0092 [tdrpatjz](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/tdrpatjz)、EXP-0093 [08resir8](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/08resir8)、EXP-0099 [dyrcb9o7](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/dyrcb9o7)、EXP-0100 [gezmcakw](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/gezmcakw)、EXP-0097 [9qpcyr5u](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/9qpcyr5u)）
+- wandb: group `M4-dev-transform`、run 名は実験 ID（EXP-0091 [6bseq906](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/6bseq906)、EXP-0092 [tdrpatjz](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/tdrpatjz)、EXP-0093 [08resir8](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/08resir8)、EXP-0099 [dyrcb9o7](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/dyrcb9o7)、EXP-0100 [gezmcakw](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/gezmcakw)、EXP-0097 [9qpcyr5u](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/9qpcyr5u)、EXP-0098 [n7ifmltu](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/n7ifmltu)、EXP-0101 [5gff2yib](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/5gff2yib)、EXP-0102 [ikhgxfes](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ikhgxfes)、EXP-0103 [ubcl0mm1](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ubcl0mm1)）
 - 出力: `outputs/runs/EXP-0091/` 〜
 - 前の実験: [EXP-0084〜0086](EXP-0084-0086_dev_transform.md)（α = 1 では潜在表現が潰れた。α の見当つけ EXP-0088〜0090 も同じ文書）
 - 方針: [ADR-0007](../decisions/ADR-0007_glic_faithful_transform_track.md)、仮説は HB-26 / 65 / 66（[仮説バンク](../research/07_hypothesis_bank.md)）
-- 状態: α 32 の 3 本（0091〜0093）と、学習済みの重みから始める 1 組（0099、0100）が完了。0097 は学習中。seed の確認（0101、0102）、0098、0103、α 128（0094〜0096、0104、0105）は予約（qB4）
+- 状態: α 32 の 3 本、学習済みの重みから始める 2 組（0099〜0102）、GFA の場所（0097、0098）、学習で選ぶ形の学習済みから（0103）が完了。0094（α 128）は学習中。0108（0103 の seed の確認）、0104 / 0105、0095 / 0096 は予約
 
 ## 目的・仮説
 PCGCv2 型の変換符号化で、符号化側と復号側の変換に GLIC 型の集約（GFA-3D）を入れると、同じ予算で良くなるか（HB-26）。α = 1 では潜在表現が潰れたので、見当つけで符号化器として働いた α 32 / 128 でやり直す。
@@ -83,15 +83,37 @@ PCGCv2 型の変換符号化で、符号化側と復号側の変換に GLIC 型�
 - 同じ重みから、同じデータの順番で比べているので、独立な seed 同士より揺れは小さいはず。それでも 1 seed なので、fine-tune の seed を変えた 1 組（0101 / 0102）を筋 B の先頭に入れた。
 - 変換型の土台は、まだ ELiC から遠い（骨格と合わせて約 15.1 bpp、非可逆）。GFA の伸び（損失で −2%）は、この差に比べて小さい。土台を LiDAR に合わせる案（HB-67）と組み合わせて見る必要がある。
 
-### GFA を復号側だけ（HB-65、0097、学習中）
-- 30k の途中の検証（50 フレーム）: 潜在表現 11.45 bpp、正しさ 92.9%、損失 13.76。同じ時点の T-A は 10.60 / 90.8% / 13.57、6 か所の T-C1g は 11.54 / 88.9% / 15.03。6 か所より T-A に近い。
+### seed の確認（0101 / 0102、2026-12-01）と、学習で選ぶ形（0103）
+| | 潜在表現の bpp | 復元の正しさ | 検証の損失 | 対照との差 |
+|---|---|---|---|---|
+| 0099: T-A をさらに 20k（seed 0） | 10.294 | 92.61% | 12.716 | — |
+| 0101: 同（seed 1） | 10.291 | 92.56% | 12.725 | — |
+| 0100: T-C1g を学習済みから（seed 0） | 10.226 | 93.26% | 12.445 | −2.13% |
+| 0102: 同（seed 1） | 10.216 | 93.20% | 12.471 | −2.00% |
+| **0103: 学習で選ぶ形を学習済みから（seed 0）** | **10.066** | 93.18% | **12.345** | **−2.92%** |
 
-## 追加（2026-11-30、qB4）
+- **seed を変えても再現した**（−2.13% / −2.00%）。対照どうしの差は 0.07%、T-C1g どうしは 0.21% なので、差はばらつきの 10 倍ある。
+- **学習で選ぶ形が最良**（−2.92%）。ゼロからでは正しさ 70.9% と最も悪かった形で、学習の初めの問題を外すと、選び方の差が出た。ELiC でも、学習で選ぶ形が単独では最良だった（−5.02%）。seed の確認（0108）を筋 B の先頭に入れた。
+
+### GFA の場所（HB-65、ゼロから 40k、検証 200 フレーム）
+| | 潜在表現の bpp | BCE（段 0 / 1 / 2） | 復元の正しさ | 検証の損失 | T-A との差 |
+|---|---|---|---|---|---|
+| T-A（0091） | 10.280 | 0.0019 / 0.0288 / 0.0533 | 91.54% | 12.968 | — |
+| 符号化側だけ（0098） | 10.591 | 0.0012 / 0.0246 / 0.0439 | 93.23% | **12.821** | **−1.13%** |
+| 復号側だけ（0097） | 11.210 | 0.0017 / 0.0275 / 0.0284 | 94.37% | 13.053 | +0.66% |
+| 両側（0092） | 11.117 | 0.0027 / 0.0493 / 0.0368 | 90.75% | 13.959 | +7.64% |
+
+- **片側ずつなら下回らない。両側を一緒に入れたときにだけ大きく下回る。** 符号化側だけなら、ゼロからでも上回った（−1.13%）。
+- 復号側の GFA は、正しさを最も上げる（94.4%）が、潜在表現も最も増える。最も細かい段の BCE は、復号側に GFA がある 2 本で低い（0.028 / 0.037）。
+- 両側のときの学習の遅れ（潜在表現を使い始めるのが遅い）は、符号化側と復号側の GFA が同時に学ぶことの組み合わせで起きているように見える。
+
+## 追加（2026-11-30、qB4。2026-12-01 に 0108 を足した）
 | ID | 何を見るか | 設定 |
 |---|---|---|
 | 0101 / 0102 | 0099 / 0100 の seed の確認（fine-tune のデータの順番、切り出し、ノイズを変える） | 0099 / 0100 に `seed: 1` |
 | 0103 | 学習で選ぶ形も、学習済みの T-A から始めれば働くか（ゼロからは正しさ 70.9%） | 0093 を、EXP-0091 の重みから 0099 の予定で 20k |
 | 0104 / 0105 | α 128 で、学習済みの T-A（0094）から始める 1 組（対照 / T-C1g） | 0099 / 0100 と同じ予定 |
+| 0108 | 0103（学習で選ぶ形を学習済みから）の seed の確認。対照は 0101 | 0103 に `seed: 1` |
 
 順番: 0097（実行中）→ 0101 → 0102 → 0098 → 0103 → 0094 → 0104 → 0105 → 0095 → 0096。
 
@@ -109,6 +131,6 @@ scripts/tmux/launch.sh pcc-qB3 outputs/logs/exp/queueB3_<ts>.log bash -c "source
 ```
 
 ## 次のアクション
-- 0097、0101 / 0102 の結果を足す。
+- 0108、0104 / 0105 の結果を足す。
 - 土台を LiDAR に合わせる案から、HB-67（骨格で条件づけた潜在表現の確率モデル）を実装する。GFA は、学習済みの重みから始める形で比べる。
 - 1 段で学習する直し方（GFA の学習率を下げる、途中から有効にする）も、HB-66 の候補として残す。

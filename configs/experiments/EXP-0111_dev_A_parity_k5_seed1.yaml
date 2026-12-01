@@ -1,0 +1,5 @@
+base: configs/experiments/EXP-0106_dev_A_parity_k5.yaml
+exp_id: EXP-0111
+seed: 1
+description: "Lane C check: A + parity + 5x5x5 kernels (no GFA) with seed 1. Seed 0 (EXP-0106): -5.12% vs A (parity -2.30%, 5^3 -3.60% alone); also the GFA-ablated control of EXP-0107"
+tags: [scratch, combination, HB-36, HB-48, octant-grouping, kernel-size, A, seed-replicate]

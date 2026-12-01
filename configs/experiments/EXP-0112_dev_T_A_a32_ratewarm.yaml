@@ -1,0 +1,6 @@
+base: configs/experiments/EXP-0091_dev_T_A_a32.yaml
+exp_id: EXP-0112
+description: "HB-67 control: T-A (factorised prior) with the same rate warm-up as EXP-0109 / 0110 (latent-bits weight 0 -> beta over 5k steps). Alpha 32, from scratch; isolates the skeleton prior from the warm-up"
+tags: [scratch, transform, HB-26, HB-67, latent-prior, alpha-32, control]
+train:
+  rate_warmup_steps: 5000

@@ -72,7 +72,7 @@ def validate(model, files: list[str], posq: float, device: str, max_frames: int 
             def run_part(q=q):
                 with torch.autocast("cuda", dtype=torch.float16):
                     (c3, y), (c2, _), (c1, _) = model.encode(q, info)
-                    y_hat, lik = model.entropy_bottleneck(y, "round")
+                    y_hat, lik = model.latent_code(y, c3, "round")
                     stages, _ = model.decode(c3, y_hat, [len(c2), len(c1), len(q)], [c2, c1, q], info)   # as in training
                     _, rec = model.decode(c3, y_hat, [len(c2), len(c1), len(q)], None, info)              # test time
                 return c3, c2, c1, lik, stages, rec
@@ -139,6 +139,11 @@ def run_transform_training(cfg: dict, use_wandb: bool = True) -> Path:
     # warm starts: a fresh Adam state at a trained point moves every weight by ~lr in its first steps
     # (2026-11-29 smoke: from EXP-0091 at 8e-4 the loss went 13 -> 91 within a few effective steps).
     warmup = int(tcfg.get("lr_warmup_steps", 0))
+    # rate warm-up (HB-67): the latent-bits weight ramps linearly from 0 to beta over rate_warmup_steps (0 = none, as
+    # the earlier runs), so the decoder learns to use the latent before the rate pulls it onto the prior. A conditional
+    # prior can sharpen fast through its feature weights: without it the skeleton prior's latent fell 32 -> 4 bpp
+    # within 300 steps while the stage-1 BCE got worse (2026-12-01 smoke)
+    rate_warmup = int(tcfg.get("rate_warmup_steps", 0))
     crop_deg = float(tcfg.get("crop_sector_deg", 0))
     crop_rng = torch.Generator().manual_seed(int(cfg.get("seed", 0)) + 1)
     min_points = int(tcfg.get("min_points", 1000))
@@ -199,7 +204,8 @@ def run_transform_training(cfg: dict, use_wandb: bool = True) -> Path:
                 with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
                     out = model(q, info, training=True)
                 bces, bpp = losses(out, q.shape[0])
-                loss = alpha * sum(bces) + beta * bpp
+                b = beta * min(1.0, (step + 1) / rate_warmup) if rate_warmup > 0 else beta
+                loss = alpha * sum(bces) + b * bpp
                 scaler.scale(loss).backward()
                 scaler.step(opt)
                 scaler.update()

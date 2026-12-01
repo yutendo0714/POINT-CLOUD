@@ -1,0 +1,9 @@
+base: configs/experiments/EXP-0091_dev_T_A_a32.yaml
+exp_id: EXP-0110
+description: "HB-67: T-A with the skeleton-conditioned prior plus a checkerboard pass (anchors with even x+y+z first; the others also see the decoded anchor latents of their 3^3 neighbourhood). Alpha 32, from scratch, rate warm-up 5k; control EXP-0112 (factorised, same warm-up), also vs EXP-0091 / 0109"
+tags: [scratch, transform, HB-26, HB-67, latent-prior, checkerboard, alpha-32]
+model:
+  latent_prior: skeleton_cb
+train:
+  rate_warmup_steps: 5000   # the latent-bits weight ramps 0 -> beta over 5k steps (smoke 2026-12-01: without it the
+                            # conditional prior pulled the latent onto its mean before the decoder used it)
