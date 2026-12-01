@@ -1,0 +1,5 @@
+# Optional, CPU-only tools for building/reviewing seminar presentations.
+python-pptx>=1.0.2
+matplotlib>=3.7
+Pillow>=10
+PyMuPDF>=1.24
