@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0118
+description: "W3: W2 + how many - a per-window budget of 64 x 32 keys split by feature1d complexity (RMS of the feature difference along the order: GLIC's Sobel RMS in 1-D, diff_scale 1.5)"
+tags: [scratch, HB-69, ADR-0009, window-gfa, rope, W3, where, how-many]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope, k_mean: 32, degree: feature1d}, {name: gfa_window, order: scan, geometry: rope, k_mean: 32, degree: feature1d}]
+      s1: [{name: gfa_window, order: morton, geometry: rope, k_mean: 32, degree: feature1d}, {name: gfa_window, order: scan, geometry: rope, k_mean: 32, degree: feature1d}]

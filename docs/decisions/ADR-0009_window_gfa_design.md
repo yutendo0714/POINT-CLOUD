@@ -1,7 +1,7 @@
 # ADR-0009: GLIC の計算の形を点群に移した「窓 GFA」を設計する（どこ・何点を、計算量を増やさずに選ぶ）
 
 - 日付: 2026-12-02
-- 状態: 提案（段階 0 は済み: [ANA-0005](../analysis/ANA-0005_window_gfa_stage0.md)。位置の入れ方を `rope` に変えた。段階 1 は未着手）
+- 状態: 提案（段階 0 は済み: [ANA-0005](../analysis/ANA-0005_window_gfa_stage0.md)。位置の入れ方を `rope` に変えた。段階 1 は予約: [EXP-0115〜0118](../experiments/EXP-0115-0118_dev_window_gfa.md)）
 - 関連: [ADR-0004](ADR-0004_gfa3d_design.md)（GFA-3D の設計）、[ADR-0005](ADR-0005_proper_training_for_decisions.md)（判断に使う学習）、[ADR-0006](ADR-0006_geometric_selection_over_feature_similarity.md)（距離選別を本線に）、[ANA-0002](../analysis/ANA-0002_candidate_neighbourhoods.md)（候補の質とコスト）、[仮説バンク](../research/07_hypothesis_bank.md) の HB-69（この設計）と HB-04 / 10 / 47 / 52 / 55 / 57 / 58 / 59（部品）
 
 ## 背景

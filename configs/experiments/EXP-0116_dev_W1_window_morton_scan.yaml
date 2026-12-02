@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0116
+description: "W1: window GFA, two layers per site - Morton windows then scan windows (as GLIC alternates local and global layers), all keys, RoPE geometry. Pair: C1g x2 (EXP-0048, same depth)"
+tags: [scratch, HB-69, ADR-0009, window-gfa, rope, W1]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}]
+      s1: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}]
