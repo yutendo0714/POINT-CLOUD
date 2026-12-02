@@ -16,17 +16,25 @@ ctx config (model.ctx in configs/experiments/*.yaml), two forms:
       s0: [{name: spe}, {name: gfa3d, select: cos}]
       s1: {name: gfa3d, global_k: 256, use_local: false}
       s2: {name: gfa3d}
+
+  # window GFA (ADR-0009): two layers per site, Morton windows then scan windows
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton}, {name: gfa_window, order: scan}]
+      s1: [{name: gfa_window, order: morton}, {name: gfa_window, order: scan}]
 """
 from __future__ import annotations
 
 import torch.nn as nn
 
 from .gfa3d import GFA3D
+from .gfa_window import GFAWindow
 from .gpool import GlobalPool
 from .spe import SphericalPE
 
 _RESERVED = ("name", "where", "min_bitdepth", "sites")
-_MODULES = {"gfa3d": GFA3D, "spe": SphericalPE, "gpool": GlobalPool}
+_MODULES = {"gfa3d": GFA3D, "gfa_window": GFAWindow, "spe": SphericalPE, "gpool": GlobalPool}
 SITES = ("s0", "s1", "s2")
 
 
@@ -83,4 +91,4 @@ def make_ctx_builder(ctx_cfg: dict):
     return builder
 
 
-__all__ = ["GFA3D", "SphericalPE", "GlobalPool", "CtxStack", "make_ctx_builder", "SITES"]
+__all__ = ["GFA3D", "GFAWindow", "SphericalPE", "GlobalPool", "CtxStack", "make_ctx_builder", "SITES"]
