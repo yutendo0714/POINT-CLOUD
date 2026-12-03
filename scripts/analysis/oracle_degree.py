@@ -84,6 +84,7 @@ def main():
     _, val = dataset_files(cfg["data"], ROOT / cfg["data"]["root"])
     files = val[: args.frames]
     ks = np.array([min(k, ALL) for k in args.ks], dtype=np.float64)
+    budgets = [float(b) for b in args.budgets]
 
     def set_k(k):
         for m in mods:
@@ -121,8 +122,13 @@ def main():
     skip = np.minimum(Lall[:, 0], Lall[:, -1])
     res["skip_oracle"] = (const + skip.sum() - base) / base
     res["skip_frac"] = float((Lall[:, 0] < Lall[:, -1]).mean())
+    # noise baseline: the best of two nearly identical predictors (k = 64 and all) - a gain that comes only from
+    # picking, with the true symbol, whichever prediction happened to be better
+    j64 = args.ks.index(64) if 64 in args.ks else None
+    if j64 is not None:
+        res["best_of_64_all"] = (const + np.minimum(Lall[:, j64], Lall[:, -1]).sum() - base) / base
     res["budget"] = {}
-    for bud in args.budgets:
+    for bud in budgets:
         c, tot = lagrangian(Lall, ks, bud)
         fixed_same = totals[int(bud)] if int(bud) in totals else None
         res["budget"][str(bud)] = dict(oracle=(const + tot - base) / base, mean_k=float(ks[c].mean()),
@@ -152,7 +158,7 @@ def main():
     res["per_level_k"] = dict(choice={str(b): args.ks[j] for b, j in choice.items()},
                               gain_on_gfa_levels=(tot_b - tot_all) / tot_all)
     # ---- re-evaluate the budget oracle with a full forward (neighbours see the mixed allocation)
-    c, _ = lagrangian(Lall, ks, args.reeval_budget)
+    c, _ = lagrangian(Lall, ks, float(args.reeval_budget))
     off = 0
     per_node = {}
     for key in sorted(lv):
@@ -168,10 +174,14 @@ def main():
         re_tot += run_forward(model, bxyz, args.posq)[0]
     set_k(ALL)
     res["reeval"] = dict(budget=args.reeval_budget, independent_estimate=res["budget"].get(str(float(args.reeval_budget)), {}).get("oracle"),
+                         fixed_same_k=res["fixed"].get(str(int(args.reeval_budget))),
                          full_forward=(re_tot - base) / base)
     out = ROOT / args.out
     out.mkdir(parents=True, exist_ok=True)
     (out / f"oracle_{args.run}.json").write_text(json.dumps(res, indent=1))
+    np.savez_compressed(out / f"lengths_{args.run}.npz", L=Lall.astype(np.float32), ks=ks,
+                        level=np.concatenate([np.full(lv[key].shape[0], key[1]) for key in sorted(lv)]),
+                        frame=np.concatenate([np.full(lv[key].shape[0], key[0]) for key in sorted(lv)]))
     print(json.dumps(res, indent=1))
 
 
