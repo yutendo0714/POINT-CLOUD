@@ -6,7 +6,7 @@
 - 出力: `outputs/runs/EXP-0119/` 〜
 - 前の実験: [EXP-0115〜0118](EXP-0115-0118_dev_window_gfa.md)（W1 −6.01% = C1g × 2、W2 −5.74%）
 - 方針: [ADR-0010](../decisions/ADR-0010_lanes_how_where_what.md)（筋の組み替え）、[提案書（2026-12-03）](../research/proposal_GLIC_point_cloud_2026-12-03.txt)
-- 状態: 0119 と 0120 は学習中（2026-12-03 17:22 から）。0123 は 0119 の後、0121 と 0122 は W0（EXP-0115）の後
+- 状態: 0119 と 0120 は学習中（2026-12-03 17:22 から。3 本同時で約 0.7 it/s、12/4 9:00〜9:30 ごろ完了の見込み）。0123 は 0119 の後、0121 → 0122 は 0120 の後（19:47 に組み直した。前は W0 の後）
 
 ## 目的・仮説
 W1 は C1g × 2 と同じビットを、より安く出した。ただし最も細かいレベルでは負けている（b15 で −18.3% 対 −25.2%）。また、硬く選ぶ「どこ」（W2）は効かなかった。そこで次の 4 つを確かめる。
@@ -51,6 +51,17 @@ scripts/tmux/launch.sh pcc-q1b outputs/logs/exp/queue1b_20261203_172207.log scri
   $C/EXP-0121_dev_W_morton_x2.yaml $C/EXP-0122_dev_W_scan_x2.yaml $C/EXP-0077_dev_C1g_rope.yaml \
   $C/EXP-0073_dev_C1g_dist_sph.yaml $C/EXP-0066_dev_glic_faithful_posmsg.yaml $C/EXP-0059_dev_C1g_ctx_lr3.yaml \
   $C/EXP-0047_dev_C1g_all_levels.yaml $C/EXP-0074_dev_C1g_entropy_degree.yaml \
+  $C/EXP-0034_dev_C1g_sparsity_degree.yaml $C/EXP-0079_dev_C1g_multirate.yaml
+
+# 19:47 組み直し: 上の pcc-q1b（待っていただけ）を止め、0121 / 0122 は q3a（0120）の後、延期分は q1c（qA3 の後）に回した。
+# 延期の印は qA3 の一覧にも残っているので、消すのは qA3 が終わってから（q1c の --clear-skip）。
+tmux kill-session -t =pcc-q1b
+scripts/tmux/launch.sh pcc-q1b outputs/logs/exp/queue1b_20261203_194705.log scripts/exp/after_session.sh pcc-q3a \
+  $C/EXP-0121_dev_W_morton_x2.yaml $C/EXP-0122_dev_W_scan_x2.yaml
+scripts/tmux/launch.sh pcc-q1c outputs/logs/exp/queue1c_20261203_194705.log scripts/exp/after_session.sh pcc-qA3 \
+  --clear-skip EXP-0073,EXP-0074,EXP-0077,EXP-0059,EXP-0066,EXP-0079,EXP-0047,EXP-0034 \
+  $C/EXP-0077_dev_C1g_rope.yaml $C/EXP-0073_dev_C1g_dist_sph.yaml $C/EXP-0066_dev_glic_faithful_posmsg.yaml \
+  $C/EXP-0059_dev_C1g_ctx_lr3.yaml $C/EXP-0047_dev_C1g_all_levels.yaml $C/EXP-0074_dev_C1g_entropy_degree.yaml \
   $C/EXP-0034_dev_C1g_sparsity_degree.yaml $C/EXP-0079_dev_C1g_multirate.yaml
 ```
 
