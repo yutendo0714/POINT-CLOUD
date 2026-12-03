@@ -69,6 +69,7 @@
 | C1g の距離で z を 0.25 倍（HB-39） | 0072（0） | 11.081（−7.99%） | 6.915（−3.22%） | 2.914（−0.47%） | −3.94% | [k2eefb03](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/k2eefb03) |
 | **窓 GFA W1: Morton → 走査の 2 層、全候補、RoPE（HB-69）** | 0116（0） | 10.822（−10.14%） | 6.731（−5.80%） | 2.872（−1.90%） | **−6.01%** | [it2cvdde](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/it2cvdde) |
 | 窓 GFA W2: W1 + 上位 32 を選ぶ（どこ） | 0117（0） | 10.843（−9.97%） | 6.751（−5.51%） | 2.881（−1.57%） | −5.74% | [fgqgm6gr](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/fgqgm6gr) |
+| 窓 GFA W3: W2 + 特徴の差で窓の予算を配る（何点） | 0118（0） | 10.853（−9.88%） | 6.755（−5.46%） | 2.881（−1.59%） | −5.71% | [5es1ez8x](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/5es1ez8x) |
 | ELiC-Large（D=64、HB-21） | 0049（0） | 11.308（−6.11%） | 6.753（−5.48%） | 2.831（−3.28%） | −4.97% | [9c7pqvde](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/9c7pqvde) |
 | ELiC を 5³ の畳み込みで（HB-36） | 0067（0） | 11.358（−5.69%） | 6.884（−3.66%） | 2.887（−1.39%） | −3.60% | [69xbhb8p](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/69xbhb8p) |
 | A を複数レートで学習（HB-46） | 0078（0） | 12.261（+1.81%） | 7.204（+0.82%） | 2.916（−0.37%） | +0.75% | [ku7bw99k](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ku7bw99k) |
@@ -131,6 +132,10 @@ python scripts/analysis/compare_runs.py --ref EXP-0031 --runs EXP-0052 --csv val
 - b04〜b08 は 1 点あたりのビットがもともと小さい（合計で約 0.25 bit）ので、割合が大きくても全体への効きは小さい。
 
 ## 考察
+- **2026-12-04 の結果。**
+  - 窓 GFA W3（EXP-0118、W2 ＋ 特徴の差で窓の予算を配る）: −5.71%。W2（−5.74%）と同じ。レベル別も W2 とほぼ同じ。
+    - 学習済みのモデルで配り方を測ると、ほぼ一様だった。どの層・レベルでも、9 割の点が 19〜50 個（平均 32、変動係数 0.24〜0.30）、64 個以上は 1% 未満、1 個以下は 0%（[EXP-0115〜0118](EXP-0115-0118_dev_window_gfa.md)）。この形の「何点」は、ほとんど上位 32 と同じ働きしかしていない。
+    - 粗い Oracle（ANA-0006）で、点ごとの次数に大きな伸びしろが見えなかったのと同じ向き。正式版は EXP-0120 で測る。
 - **2026-12-03 の結果。**
   - **窓 GFA W1（EXP-0116、HB-69）: −6.01%。C1g × 2（EXP-0048、−6.01%）と同じ**（1 seed）。推論は ELiC の 1.34 倍（C1g × 2 は 1.99 倍、ANA-0005）。学習は、ほかの学習と同時に走らせて 0.83 対 0.56 it/s。
     - レベル別（posQ4）では分かれ方が違う。粗い〜中くらいのレベルは W1 が良い（b11 −3.7% 対 −2.2%、b12 −6.9% 対 −5.0%）。最も細かいレベルは C1g × 2 が良い（b14 −14.3% 対 −17.8%、b15 −18.3% 対 −25.2%）。
@@ -231,7 +236,7 @@ python scripts/analysis/compare_runs.py --ref EXP-0031 --runs EXP-0052 --csv val
 | キュー（待つ相手） | 順番 |
 |---|---|
 | qA2（完了） | 0071（−4.54%）→ 0072（−3.94%）。0073 以降は延期の印を置き、qA3 に回した |
-| qA3（実行中） | 0116（W1、−6.01%）→ 0117（W2、−5.74%）→ **0118**（W3、12/4 5:30 ごろ完了）→ 0115（W0、12/4 夕方〜夜）。延期分は q1c に回した |
+| qA3（実行中） | 0116（W1、−6.01%）→ 0117（W2、−5.74%）→ 0118（W3、−5.71%）→ **0115**（W0、12/4 5:33 から、夕方ごろ完了）。延期分は q1c に回した |
 | q1a（筋 1、実行中） | **0119**（W1 ＋ 2 次のモーメント、12/4 9:00 ごろ）→ 0123（W1 ＋ 市松模様 ＋ 5³）（[EXP-0119〜0123](EXP-0119-0123_dev_window_gfa_followups.md)） |
 | q3a（筋 3、実行中） | **0120**（Oracle 用の W1: 選ぶ数をランダムに学習、12/4 9:30 ごろ） |
 | q1b（筋 1、q3a の後） | 0121（Morton × 2）→ 0122（走査 × 2） |
