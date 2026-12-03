@@ -148,3 +148,12 @@ scripts/tmux/launch.sh pcc-qB3 outputs/logs/exp/queueB3_<ts>.log bash -c "source
 - 0114 の結果を足す。
 - 土台を LiDAR に合わせる案から、HB-67（骨格で条件づけた潜在表現の確率モデル）を実装する。GFA は、学習済みの重みから始める形で比べる。
 - 1 段で学習する直し方（GFA の学習率を下げる、途中から有効にする）も、HB-66 の候補として残す。
+
+## α 128 の残り（EXP-0114、0095、0096、2026-12-02〜03）
+| ID | 中身 | 潜在表現の bpp | ΣBCE | 正しさ | 検証の損失（bpp + 128 × ΣBCE） | 比べる相手との差 | wandb |
+|---|---|---|---|---|---|---|---|
+| 0114 | 学習済みの T-A（0094）から、学習で選ぶ形 | 13.649 | 0.0211 | 98.1% | 16.354 | **0104 比 −2.6%** | [282i1rqv](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/282i1rqv) |
+| 0095 | T-C1g、ゼロから | 15.766 | 0.0253 | 97.8% | 19.003 | 0094 比 +12.5% | [ugwdas3i](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ugwdas3i) |
+| 0096 | 学習で選ぶ形、ゼロから | 17.195 | 0.0236 | 98.0% | 20.217 | 0094 比 +19.7% | [q1kkigpg](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/q1kkigpg) |
+
+- α 128 でも α 32 と同じ: **学習済みから足すと上回り（学習で選ぶ形 −2.6%、C1g −1.7%）、ゼロから両側に入れると大きく下回る。** 学習で選ぶ形が最良なのも α 32（−2.92% / −2.63%）と同じ。
