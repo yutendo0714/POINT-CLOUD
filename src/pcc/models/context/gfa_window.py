@@ -26,6 +26,13 @@ sharing.
               the values; the attention is one fused kernel (scaled_dot_product_attention, fp32). Stage 0 of ADR-0009
               showed that materialising per-pair tensors (bucket indices, bias) is what makes the "cpb" path slow.
 
+  pos_moments=2: the values also carry the products of the window-relative Cartesian coordinates, so each query also
+              receives the attention-weighted covariance of its neighbours' positions (orientation and spread of the
+              local surface; proposal 2026-12-03, 6.5), still without per-pair work.
+  k_mode="random": during training every query draws its number of keys from k_choices (0 = no message), so one
+              model is valid at any k - the shared predictor of the oracle-degree diagnostics (ANA-0006). At
+              evaluation, `k_eval` (one k for all queries) or `k_override` ({bitdepth: per-node k}) set the keys.
+
 Windows, bucket indices and position features depend only on decoded integer coordinates and the sensor origin
 (stable sorts): the decoder rebuilds them. They are cached per level and shared by the modules of the level that
 use the same order and window settings. Residual branches are zero-initialised: an untrained module is the
@@ -64,6 +71,14 @@ def _bucket3(d0, d1, d2, per_octave: int, nmax: int) -> torch.Tensor:
         return (torch.sign(v) * torch.round(per_octave * torch.log2(1.0 + v.abs())).clamp_max(nmax)).long() + nmax
 
     return ((b(d0) * S + b(d1)) * S + b(d2)).to(torch.int16)
+
+
+def _topk_mask(s: torch.Tensor, allowed: torch.Tensor, kq: torch.Tensor) -> torch.Tensor:
+    """Keep exactly min(k_i, #allowed) keys per query: rank by s (descending), ties broken by the key slot (stable)."""
+    order = torch.argsort(s.masked_fill(~allowed, float("-inf")), dim=-1, descending=True, stable=True)
+    rank = torch.empty_like(order)
+    rank.scatter_(-1, order, torch.arange(s.shape[-1], device=s.device).expand_as(order))
+    return allowed & (rank < kq[..., None])
 
 
 @torch.no_grad()
@@ -135,7 +150,8 @@ class GFAWindow(nn.Module):
                  diff_scale: float = 1.5, k_min: int = 1, col_deg: float = 0.4, bucket_per_octave: int = 2,
                  bucket_max: int = 15, cpb_hidden: int = 64, rel_pos_value: bool = True, ffn_ratio: float = 2.0,
                  use_checkpoint: bool = True, pair_chunk: int = 1 << 23, geometry: str = "cpb",
-                 rope_max: float = 1024.0, rope_base: float = 4.0):
+                 rope_max: float = 1024.0, rope_base: float = 4.0, pos_moments: int = 1, k_mode: str = "fixed",
+                 k_choices=(0, 4, 8, 16, 32, 64, 128)):
         super().__init__()
         assert channels % heads == 0
         assert order in ORDERS, order
@@ -144,7 +160,12 @@ class GFAWindow(nn.Module):
         assert (2 * bucket_max + 1) ** 3 <= 32767, "bucket indices are stored as int16"
         hd = channels // heads
         assert geometry != "rope" or hd % 4 == 0, "rope needs a head dimension divisible by 4"
-        self.geometry = geometry
+        assert pos_moments in (1, 2) and (pos_moments == 1 or geometry == "rope"), "second moments: rope path only"
+        assert k_mode in ("fixed", "random"), k_mode
+        self.geometry, self.pos_moments = geometry, int(pos_moments)
+        self.k_mode, self.k_choices = k_mode, tuple(int(k) for k in k_choices)
+        self.k_eval: int | None = None          # evaluation: the same k for every query (oracle diagnostics)
+        self.k_override: dict | None = None     # evaluation: {bitdepth: (N,) per-node k in node order}
         self.register_buffer("rope_freqs", torch.tensor([rope_max / rope_base ** f for f in range(hd // 4)]),
                              persistent=False)
         self.C, self.H = channels, heads
@@ -175,7 +196,7 @@ class GFAWindow(nn.Module):
                                           nn.Linear(cpb_hidden, heads, bias=False))
             self.cpb_sph = nn.Sequential(nn.Linear(3, cpb_hidden), nn.ReLU(inplace=True),
                                          nn.Linear(cpb_hidden, heads, bias=False))
-        self.pos_v = nn.Linear(heads * POS_DIM, channels) if rel_pos_value else None
+        self.pos_v = nn.Linear(heads * POS_DIM * self.pos_moments, channels) if rel_pos_value else None
         hid = int(channels * ffn_ratio)
         self.ffn = nn.Sequential(nn.Linear(channels, hid), nn.GELU(), nn.Linear(hid, channels))
         for m in (self.proj, self.ffn[-1]):  # identity at initialisation
@@ -197,11 +218,25 @@ class GFAWindow(nn.Module):
 
     @torch.no_grad()
     def quota(self, x: torch.Tensor, level, lay: dict) -> torch.Tensor | None:
-        """(Wn, P) number of keys each query keeps, or None (keep all)."""
-        if self.k_mean is None:
-            return None
+        """(Wn, P) number of keys each query keeps, or None (keep all).
+
+        Precedence: k_override (per node, evaluation) > k_eval > random draw (k_mode="random", training) > k_mean."""
         Wn, P, N = lay["Wn"], lay["P"], lay["N"]
         nkeys = lay["nkeys"][:, None]
+        if self.k_override is not None and level.bitdepth in self.k_override:
+            kn = self.k_override[level.bitdepth].to(device=x.device, dtype=torch.long)
+            k = torch.zeros(Wn * P, dtype=torch.long, device=x.device)
+            k[:N] = kn if lay["perm"] is None else kn[lay["perm"]]
+            return torch.minimum(k.view(Wn, P), nkeys)
+        if self.k_eval is not None:
+            return torch.minimum(torch.full((Wn, P), int(self.k_eval), dtype=torch.long, device=x.device), nkeys)
+        if self.k_mode == "random":
+            if not self.training:
+                return None
+            ch = torch.tensor(self.k_choices, dtype=torch.long, device=x.device)
+            return torch.minimum(ch[torch.randint(len(ch), (Wn, P), device=x.device)], nkeys)
+        if self.k_mean is None:
+            return None
         c = None
         if self.degree == "feature1d":
             xs = x.detach().float() if lay["perm"] is None else x.detach().float()[lay["perm"]]
@@ -244,6 +279,7 @@ class GFAWindow(nn.Module):
         tab = (self.cpb_cart(self.centres).float(), self.cpb_sph(self.centres).float())   # (S^3, H) each
         use_pos = self.pos_v is not None
         outs, pos_outs = [], []
+        deg = torch.zeros((), dtype=torch.long, device=x.device)
         step = max(1, self.pair_chunk // (H * P * L))
         for w0 in range(0, Wn, step):
             w1 = min(Wn, w0 + step)
@@ -254,11 +290,9 @@ class GFAWindow(nn.Module):
             bias = 16 * torch.sigmoid(tab[0][lay["ic"][w0:w1].long()] + tab[1][lay["isph"][w0:w1].long()])
             logits = Q @ K.transpose(-1, -2) + bias.permute(0, 3, 1, 2)          # (w, H, P, L)
             allowed = lay["allowed"][w0:w1]                                       # (w, P, L)
-            if kq is not None:   # where: top-k_i keys by the head-averaged logits (threshold = k_i-th value)
-                s = logits.detach().mean(1).masked_fill(~allowed, float("-inf"))
-                srt = torch.sort(s, dim=-1, descending=True).values
-                thr = srt.gather(-1, (kq[w0:w1] - 1).clamp_min(0)[..., None])
-                allowed = allowed & (s >= thr) & (kq[w0:w1] > 0)[..., None]
+            if kq is not None:   # where: exactly the top-k_i keys by the head-averaged logits
+                allowed = _topk_mask(logits.detach().mean(1), allowed, kq[w0:w1])
+            deg = deg + (allowed & lay["qvalid"][w0:w1, :, None]).sum()
             att = torch.softmax(logits.masked_fill(~allowed[:, None], -1e9), dim=-1) * allowed[:, None]
             outs.append((att @ V).permute(0, 2, 1, 3).reshape(-1, H, d))       # (w*P, H, d) in sequence order
             if use_pos:
@@ -268,6 +302,7 @@ class GFAWindow(nn.Module):
                 r = lay["rq"][w0:w1, None, :, None]
                 rel = torch.cat([rel[..., :4], _wrap(rel[..., 4:5]) * r, rel[..., 5:6] * r], dim=-1)
                 pos_outs.append(_slog(rel).permute(0, 2, 1, 3).reshape(-1, H * POS_DIM))
+        self.last_stats["degree_mean"] = deg.float() / max(N, 1)
         o = torch.cat(outs, 0)[:N].reshape(N, C)
         if use_pos:
             o = o + self.pos_v(torch.cat(pos_outs, 0)[:N].to(x.dtype)).float()
@@ -298,8 +333,11 @@ class GFAWindow(nn.Module):
             q, k = self._rotate(q, lay["az"], lay["el"]), self._rotate(k, lay["az"], lay["el"])
         q = q * scale[None, :, None]
         use_pos = self.pos_v is not None
-        D = d if not use_pos else 8 * math.ceil((d + POS_DIM) / 8)   # one head dim for q, k, v (zero padding)
+        mom = use_pos and self.pos_moments == 2
+        extra = (POS_DIM + (6 if mom else 0)) if use_pos else 0
+        D = 8 * math.ceil((d + extra) / 8) if use_pos else d     # one head dim for q, k, v (zero padding)
         outs, pos_outs = [], []
+        deg = torch.zeros((), dtype=torch.long, device=x.device)
         step = max(1, self.pair_chunk // (H * P * L))
         with torch.autocast("cuda", enabled=False):
             for w0 in range(0, Wn, step):
@@ -308,31 +346,48 @@ class GFAWindow(nn.Module):
                 w = w1 - w0
                 Qn, Kn = q[qi], k[ki]                                   # (w, P, H, d), (w, L, H, d)
                 allowed = lay["allowed"][w0:w1]
-                if kq is not None:   # where: top-k_i keys by the head-averaged logits (one matmul over C)
+                if kq is not None:   # where: exactly the top-k_i keys by the head-averaged logits (one matmul)
                     s = (Qn.reshape(w, P, C) @ Kn.reshape(w, L, C).transpose(1, 2)).detach() / H
-                    s = s.masked_fill(~allowed, float("-inf"))
-                    thr = torch.sort(s, dim=-1, descending=True).values.gather(-1, (kq[w0:w1] - 1).clamp_min(0)[..., None])
-                    allowed = allowed & (s >= thr) & (kq[w0:w1] > 0)[..., None]
+                    allowed = _topk_mask(s, allowed, kq[w0:w1])
+                deg = deg + (allowed & lay["qvalid"][w0:w1, :, None]).sum()
                 Q, K, V = Qn.permute(0, 2, 1, 3), Kn.permute(0, 2, 1, 3), v[ki].permute(0, 2, 1, 3)
                 if D > d:
                     pad = (0, D - d)
                     Q, K = F.pad(Q, pad), F.pad(K, pad)
-                    fk = lay["fk"][w0:w1, None].expand(w, H, L, POS_DIM)
-                    V = torch.cat([V, fk, V.new_zeros(w, H, L, D - d - POS_DIM)], dim=-1)
+                    fk = lay["fk"][w0:w1]                                           # (w, L, 6)
+                    parts = [V, fk[:, None].expand(w, H, L, POS_DIM)]
+                    if mom:   # products of the window-relative Cartesian coordinates -> second moments
+                        xyz = fk[..., :3]
+                        f2 = torch.cat([xyz * xyz, xyz[..., 0:1] * xyz[..., 1:3], xyz[..., 1:2] * xyz[..., 2:3]], -1)
+                        parts.append(f2[:, None].expand(w, H, L, 6))
+                    parts.append(V.new_zeros(w, H, L, D - d - extra))
+                    V = torch.cat(parts, dim=-1)
+                # queries without keys (k = 0): let the kernel see every key, then zero the message - a fully
+                # masked row would give NaN in the forward and, worse, NaN gradients in the backward
+                has_row = allowed.any(-1)
+                attn = allowed | ~has_row[..., None]
                 if sdpa:
                     o = F.scaled_dot_product_attention(Q.contiguous(), K.contiguous(), V.contiguous(),
-                                                       attn_mask=allowed[:, None], scale=1.0)
+                                                       attn_mask=attn[:, None], scale=1.0)
                 else:   # reference path (tests): explicit softmax
-                    logits = (Q @ K.transpose(-1, -2)).masked_fill(~allowed[:, None], float("-inf"))
+                    logits = (Q @ K.transpose(-1, -2)).masked_fill(~attn[:, None], float("-inf"))
                     o = torch.softmax(logits, dim=-1) @ V
-                has = allowed.any(-1)[:, None, :, None]
-                o = torch.nan_to_num(o) * has                          # queries without keys: no message
+                has = has_row[:, None, :, None]
+                o = o * has                                            # queries without keys: no message
                 outs.append(o[..., :d].permute(0, 2, 1, 3).reshape(-1, C))
                 if use_pos:
-                    rel = (o[..., d:d + POS_DIM] - lay["fq"][w0:w1, None]) * has
+                    m1 = o[..., d:d + POS_DIM]
+                    rel = (m1 - lay["fq"][w0:w1, None]) * has
                     r = lay["rq"][w0:w1, None, :, None]
                     rel = torch.cat([rel[..., :4], _wrap(rel[..., 4:5]) * r, rel[..., 5:6] * r], dim=-1)
-                    pos_outs.append(_slog(rel).permute(0, 2, 1, 3).reshape(-1, H * POS_DIM))
+                    feats = [rel]
+                    if mom:   # covariance of the neighbours' positions: E[p p^T] - mu mu^T (translation-invariant)
+                        mu, m2 = m1[..., :3], o[..., d + POS_DIM:d + POS_DIM + 6]
+                        mm = torch.cat([mu * mu, mu[..., 0:1] * mu[..., 1:3], mu[..., 1:2] * mu[..., 2:3]], -1)
+                        feats.append((m2 - mm) * has)
+                    pf = _slog(torch.cat(feats, dim=-1))
+                    pos_outs.append(pf.permute(0, 2, 1, 3).reshape(-1, H * POS_DIM * self.pos_moments))
+        self.last_stats["degree_mean"] = deg.float() / max(N, 1)
         o = torch.cat(outs, 0)[:N]
         if use_pos:
             o = o + self.pos_v(torch.cat(pos_outs, 0)[:N].to(x.dtype)).float()

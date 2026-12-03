@@ -76,7 +76,8 @@ def _reference(g, x, lv):
         Tc, Ts = g.cpb_cart(g.centres), g.cpb_sph(g.centres)
     seq = torch.arange(N, device=x.device) if lay["perm"] is None else lay["perm"]
     o = torch.zeros(N, H, d, device=x.device)
-    pos = torch.zeros(N, H, POS_DIM, device=x.device)
+    PD = POS_DIM * g.pos_moments
+    pos = torch.zeros(N, H, PD, device=x.device)
     for p in range(N):
         i, w, s = int(seq[p]), p // P, p % P
         slots = [l for l in range(lay["L"]) if int(lay["k_idx"][w, l]) >= 0 and int(lay["k_idx"][w, l]) != i]
@@ -98,18 +99,26 @@ def _reference(g, x, lv):
             keep[torch.topk(logit.mean(1), kk).indices] = True
         a = torch.softmax(logit.masked_fill(~keep[:, None], float("-inf")), dim=0) * keep[:, None]   # (n, H)
         o[i] = (a[:, :, None] * v[js]).sum(0)
-        m = (a[:, :, None] * fk[:, None, :]).sum(0) - fq[None]                                   # (H, 6)
+        m1 = (a[:, :, None] * fk[:, None, :]).sum(0)                                            # (H, 6)
+        m = m1 - fq[None]
         m = torch.cat([m[:, :4], _wrap(m[:, 4:5]) * r, m[:, 5:6] * r], dim=1)
-        pos[i] = _slog(m)
-    out = o.reshape(N, C) + g.pos_v(pos.reshape(N, H * POS_DIM))
+        feats = [m]
+        if g.pos_moments == 2:   # covariance of the attended positions, per head
+            p3 = fk[:, :3]
+            mu = (a[:, :, None] * p3[:, None, :]).sum(0)                                        # (H, 3)
+            cov = torch.einsum("nh,ni,nj->hij", a, p3, p3) - mu[:, :, None] * mu[:, None, :]
+            iu = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)]
+            feats.append(torch.stack([cov[:, i, j] for i, j in iu], dim=1))
+        pos[i] = _slog(torch.cat(feats, dim=1))
+    out = o.reshape(N, C) + g.pos_v(pos.reshape(N, H * PD))
     x = x + g.proj(out)
     return x + g.ffn(g.norm2(x))
 
 
-@pytest.mark.parametrize("geometry", ["cpb", "rope"])
+@pytest.mark.parametrize("geometry,moments", [("cpb", 1), ("rope", 1), ("rope", 2)])
 @pytest.mark.parametrize("order,k_mean,degree", [("morton", None, "uniform"), ("scan", None, "uniform"),
                                                  ("morton", 5, "uniform"), ("scan", 6, "feature1d")])
-def test_matches_reference(order, k_mean, degree, geometry):
+def test_matches_reference(order, k_mean, degree, geometry, moments):
     from pcc.graph.neighbors import morton_order
     from pcc.models.context.gfa_window import GFAWindow
 
@@ -119,7 +128,7 @@ def test_matches_reference(order, k_mean, degree, geometry):
     origin = torch.tensor([-15.0, 20.0, 20.0], device="cuda")       # all azimuths in (-pi/2, pi/2): no wrap
     lv = FakeLevel(c, origin)
     g = GFAWindow(32, order=order, window=16, span=8, k_mean=k_mean, degree=degree, geometry=geometry,
-                  use_checkpoint=False).cuda().eval()
+                  pos_moments=moments, use_checkpoint=False).cuda().eval()
     for m in (g.proj, g.ffn[-1]):   # leave the identity initialisation, so that the outputs differ from x
         torch.nn.init.normal_(m.weight, std=0.2)
     x = torch.randn(c.shape[0], 32, device="cuda")
@@ -147,6 +156,48 @@ def test_rope_fused_matches_explicit(order, k_mean):
         b = g._block_rope(x, lay, kq, sdpa=False)
     # same math, different summation order: relative error ~1e-6 (fp32)
     assert ((a - b).norm() / b.norm()).item() < 1e-5, (a - b).abs().max()
+
+
+@pytest.mark.parametrize("geometry", ["cpb", "rope"])
+def test_exact_topk_with_ties(geometry):
+    """All logits equal (identical features, no sensor origin): exactly k keys per query, not more."""
+    from pcc.graph.neighbors import morton_order
+    from pcc.models.context.gfa_window import GFAWindow
+
+    c = torch.unique(torch.randint(0, 40, (400, 3), device="cuda", generator=None), dim=0)
+    c = c[morton_order(c)].int()
+    lv = FakeLevel(c, None)
+    g = GFAWindow(32, window=16, span=8, k_mean=5, geometry=geometry, use_checkpoint=False).cuda().eval()
+    x = torch.ones(c.shape[0], 32, device="cuda")
+    with torch.no_grad():
+        g(x, lv)
+    assert float(g.last_stats["degree_mean"]) == 5.0, g.last_stats["degree_mean"]
+
+
+def test_k_modes():
+    """random k in training (from k_choices), all keys at evaluation, k_eval and per-node k_override."""
+    from pcc.models.context.gfa_window import GFAWindow
+
+    lv = _finest_level()
+    N = lv.coords.shape[0]
+    g = GFAWindow(32, order="scan", geometry="rope", k_mode="random").cuda()
+    x = torch.randn(N, 32, device="cuda")
+    lay = g.layout(lv)
+    g.train()
+    full = lay["nkeys"] == lay["L"] - 1                        # interior windows: 127 keys (128 -> 127)
+    k = g.quota(x, lv, lay)[full]
+    assert set(k.unique().tolist()) == {min(c, int(lay["L"]) - 1) for c in g.k_choices}
+    g.eval()
+    assert g.quota(x, lv, lay) is None
+    g.k_eval = 8
+    assert (g.quota(x, lv, lay)[lay["qvalid"]] == 8).all()
+    kn = torch.randint(0, 20, (N,), device="cuda")
+    g.k_override = {lv.bitdepth: kn}
+    kq = g.quota(x, lv, lay)
+    assert torch.equal(kq.reshape(-1)[:N], kn[lay["perm"]])
+    with torch.no_grad():
+        g._block_rope(x, lay, kq)
+    assert abs(float(g.last_stats["degree_mean"]) - kn.float().mean().item()) < 1e-3
 
 
 def test_quota_budget():
@@ -191,6 +242,11 @@ def test_deterministic(geometry):
             dict(name="gfa_window", order="scan", k_mean=32, degree="feature1d")],
         s1=[dict(name="gfa_window", order="morton", k_mean=32, degree="entropy"),
             dict(name="gfa_window", order="scan", k_mean=32, degree="entropy")])),
+    dict(min_bitdepth=11, sites=dict(
+        s0=[dict(name="gfa_window", order="morton", geometry="rope", pos_moments=2, k_mode="random"),
+            dict(name="gfa_window", order="scan", geometry="rope", pos_moments=2, k_mode="random")],
+        s1=[dict(name="gfa_window", order="morton", geometry="rope", pos_moments=2),
+            dict(name="gfa_window", order="scan", geometry="rope", pos_moments=2)])),
     dict(min_bitdepth=11, sites=dict(
         s0=[dict(name="gfa_window", order="morton", geometry="rope"),
             dict(name="gfa_window", order="scan", geometry="rope", k_mean=32, degree="feature1d")],

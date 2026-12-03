@@ -1,7 +1,7 @@
 # ADR-0008: GPU の 3 枠を「3 本の筋」（集約の改良 / モデルの改良 / GLIC 以外の改良）として並行させる
 
 - 日付: 2026-11-24（同日、筋の名前を A / B / C に改めた。2026-12-01 に、変種の記号や旧「方向 A / B」と紛らわしいので、言葉の名前に改めた: A → 集約の改良、B → モデルの改良、C → GLIC 以外の改良）
-- 状態: 採用（ユーザーと確認）
+- 状態: 置き換え（→ [ADR-0010](ADR-0010_lanes_how_where_what.md)、2026-12-03）。採用時はユーザーと確認
 - 関連: [ADR-0005](ADR-0005_proper_training_for_decisions.md)、[ADR-0007](ADR-0007_glic_faithful_transform_track.md)、[仮説バンク](../research/07_hypothesis_bank.md)
 
 ## 背景

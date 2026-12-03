@@ -1,0 +1,10 @@
+base: configs/experiments/EXP-0107_dev_C1g_stacked_parity_k5.yaml
+exp_id: EXP-0123
+description: "W1 on the strong base (parity + 5x5x5): does the window GFA keep up with C1g x2 there? Pair: EXP-0107 / 0113 (C1g x2 + parity + 5^3, -9.72% / -9.51%) and EXP-0106 / 0111 (no GFA)"
+tags: [scratch, HB-69, ADR-0009, window-gfa, rope, combination, HB-48, HB-36]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}]
+      s1: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}]

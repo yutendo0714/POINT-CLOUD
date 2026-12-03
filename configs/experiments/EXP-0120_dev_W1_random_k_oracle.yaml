@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0120
+description: "Oracle teacher (ADR-0010 lane 3, proposal 2026-12-03 3.1): W1 trained with a random number of keys per query and layer (k in 0/4/8/16/32/64/all; 0 = no message), so one model is valid at any k. ANA-0006 then measures per-node code length vs k (degree / shape oracle)"
+tags: [scratch, HB-71, ADR-0010, window-gfa, rope, oracle]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope, k_mode: random}, {name: gfa_window, order: scan, geometry: rope, k_mode: random}]
+      s1: [{name: gfa_window, order: morton, geometry: rope, k_mode: random}, {name: gfa_window, order: scan, geometry: rope, k_mode: random}]

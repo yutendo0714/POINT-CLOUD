@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0119
+description: "W1 + second moments (proposal 2026-12-03, 6.5): the values also carry products of the window-relative coordinates, so each query receives the attention-weighted covariance of its neighbours' positions. Targets the finest levels, where W1 lost to C1g x2 (b15 -18.3% vs -25.2%). Pair: W1 (EXP-0116)"
+tags: [scratch, HB-69, HB-70, ADR-0009, ADR-0010, window-gfa, rope, moments]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope, pos_moments: 2}, {name: gfa_window, order: scan, geometry: rope, pos_moments: 2}]
+      s1: [{name: gfa_window, order: morton, geometry: rope, pos_moments: 2}, {name: gfa_window, order: scan, geometry: rope, pos_moments: 2}]
