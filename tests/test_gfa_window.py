@@ -78,6 +78,7 @@ def _reference(g, x, lv):
     o = torch.zeros(N, H, d, device=x.device)
     PD = POS_DIM * g.pos_moments
     pos = torch.zeros(N, H, PD, device=x.device)
+    cross = torch.zeros(N, H, d, 3, device=x.device)
     for p in range(N):
         i, w, s = int(seq[p]), p // P, p % P
         slots = [l for l in range(lay["L"]) if int(lay["k_idx"][w, l]) >= 0 and int(lay["k_idx"][w, l]) != i]
@@ -110,15 +111,20 @@ def _reference(g, x, lv):
             iu = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)]
             feats.append(torch.stack([cov[:, i, j] for i, j in iu], dim=1))
         pos[i] = _slog(torch.cat(feats, dim=1))
+        if g.cross_pos:   # which feature lies in which direction: sum_j a_j v_j (x) (p_j - p_i)
+            cross[i] = _slog(torch.einsum("nh,nhd,ni->hdi", a, v[js], fk[:, :3] - fq[None, :3]))
     out = o.reshape(N, C) + g.pos_v(pos.reshape(N, H * PD))
+    if g.cross_pos:
+        out = out + g.cross_v(cross.reshape(N, H * d * 3))
     x = x + g.proj(out)
     return x + g.ffn(g.norm2(x))
 
 
-@pytest.mark.parametrize("geometry,moments", [("cpb", 1), ("rope", 1), ("rope", 2)])
+@pytest.mark.parametrize("geometry,moments,cross", [("cpb", 1, False), ("rope", 1, False), ("rope", 2, False),
+                                                   ("rope", 1, True), ("rope", 2, True)])
 @pytest.mark.parametrize("order,k_mean,degree", [("morton", None, "uniform"), ("scan", None, "uniform"),
                                                  ("morton", 5, "uniform"), ("scan", 6, "feature1d")])
-def test_matches_reference(order, k_mean, degree, geometry, moments):
+def test_matches_reference(order, k_mean, degree, geometry, moments, cross):
     from pcc.graph.neighbors import morton_order
     from pcc.models.context.gfa_window import GFAWindow
 
@@ -128,7 +134,7 @@ def test_matches_reference(order, k_mean, degree, geometry, moments):
     origin = torch.tensor([-15.0, 20.0, 20.0], device="cuda")       # all azimuths in (-pi/2, pi/2): no wrap
     lv = FakeLevel(c, origin)
     g = GFAWindow(32, order=order, window=16, span=8, k_mean=k_mean, degree=degree, geometry=geometry,
-                  pos_moments=moments, use_checkpoint=False).cuda().eval()
+                  pos_moments=moments, cross_pos=cross, use_checkpoint=False).cuda().eval()
     for m in (g.proj, g.ffn[-1]):   # leave the identity initialisation, so that the outputs differ from x
         torch.nn.init.normal_(m.weight, std=0.2)
     x = torch.randn(c.shape[0], 32, device="cuda")
@@ -139,13 +145,13 @@ def test_matches_reference(order, k_mean, degree, geometry, moments):
     assert torch.allclose(a, b, atol=2e-4, rtol=1e-4), (a - b).abs().max()
 
 
-@pytest.mark.parametrize("order,k_mean", [("morton", None), ("scan", 32)])
-def test_rope_fused_matches_explicit(order, k_mean):
+@pytest.mark.parametrize("order,k_mean,cross", [("morton", None, False), ("scan", 32, False), ("scan", None, True)])
+def test_rope_fused_matches_explicit(order, k_mean, cross):
     """The fused attention kernel and the explicit softmax give the same block output (real level)."""
     from pcc.models.context.gfa_window import GFAWindow
 
     lv = _finest_level()
-    g = GFAWindow(32, order=order, k_mean=k_mean, geometry="rope", use_checkpoint=False).cuda().eval()
+    g = GFAWindow(32, order=order, k_mean=k_mean, geometry="rope", cross_pos=cross, use_checkpoint=False).cuda().eval()
     for m in (g.proj, g.ffn[-1]):
         torch.nn.init.normal_(m.weight, std=0.2)
     x = torch.randn(lv.coords.shape[0], 32, device="cuda")
@@ -247,6 +253,11 @@ def test_deterministic(geometry):
             dict(name="gfa_window", order="scan", geometry="rope", pos_moments=2, k_mode="random")],
         s1=[dict(name="gfa_window", order="morton", geometry="rope", pos_moments=2),
             dict(name="gfa_window", order="scan", geometry="rope", pos_moments=2)])),
+    dict(min_bitdepth=11, sites=dict(
+        s0=[dict(name="gfa_window", order="morton", geometry="rope", cross_pos=True),
+            dict(name="gfa_window", order="scan", geometry="rope", cross_pos=True, k_mode="random")],
+        s1=[dict(name="gfa_window", order="morton", geometry="rope", cross_pos=True, pos_moments=2),
+            dict(name="gfa_window", order="scan", geometry="rope", cross_pos=True)])),
     dict(min_bitdepth=11, sites=dict(
         s0=[dict(name="gfa_window", order="morton", geometry="rope"),
             dict(name="gfa_window", order="scan", geometry="rope", k_mean=32, degree="feature1d")],

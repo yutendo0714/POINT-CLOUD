@@ -6,7 +6,7 @@
 - 出力: `outputs/runs/EXP-0119/` 〜
 - 前の実験: [EXP-0115〜0118](EXP-0115-0118_dev_window_gfa.md)（W1 −6.01% = C1g × 2、W2 −5.74%）
 - 方針: [ADR-0010](../decisions/ADR-0010_lanes_how_where_what.md)（筋の組み替え）、[提案書（2026-12-03）](../research/proposal_GLIC_point_cloud_2026-12-03.txt)
-- 状態: 0119 と 0120 は学習中（2026-12-03 17:22 から。3 本同時で約 0.7 it/s、12/4 9:00〜9:30 ごろ完了の見込み）。0123 は 0119 の後、0121 → 0122 は 0120 の後（19:47 に組み直した。前は W0 の後）
+- 状態: 0119（12/4 8:50）と 0120（9:31）は完了。0123 は 8:50 から、0121 は 9:32 から学習中、0122 は 0121 の後
 
 ## 目的・仮説
 W1 は C1g × 2 と同じビットを、より安く出した。ただし最も細かいレベルでは負けている（b15 で −18.3% 対 −25.2%）。また、硬く選ぶ「どこ」（W2）は効かなかった。そこで次の 4 つを確かめる。
@@ -63,10 +63,40 @@ scripts/tmux/launch.sh pcc-q1c outputs/logs/exp/queue1c_20261203_194705.log scri
   $C/EXP-0077_dev_C1g_rope.yaml $C/EXP-0073_dev_C1g_dist_sph.yaml $C/EXP-0066_dev_glic_faithful_posmsg.yaml \
   $C/EXP-0059_dev_C1g_ctx_lr3.yaml $C/EXP-0047_dev_C1g_all_levels.yaml $C/EXP-0074_dev_C1g_entropy_degree.yaml \
   $C/EXP-0034_dev_C1g_sparsity_degree.yaml $C/EXP-0079_dev_C1g_multirate.yaml
+
+# 12/4 14:49: 0119 の結果を受けて、EXP-0124（W1 ＋ 特徴と相対位置の積、HB-77）を q1c の先頭に入れた（q1c は待っていただけ）
+tmux kill-session -t =pcc-q1c
+scripts/tmux/launch.sh pcc-q1c outputs/logs/exp/queue1c_20261204_144934.log scripts/exp/after_session.sh pcc-qA3 \
+  --clear-skip EXP-0073,EXP-0074,EXP-0077,EXP-0059,EXP-0066,EXP-0079,EXP-0047,EXP-0034 \
+  $C/EXP-0124_dev_W1_cross.yaml \
+  $C/EXP-0077_dev_C1g_rope.yaml $C/EXP-0073_dev_C1g_dist_sph.yaml $C/EXP-0066_dev_glic_faithful_posmsg.yaml \
+  $C/EXP-0059_dev_C1g_ctx_lr3.yaml $C/EXP-0047_dev_C1g_all_levels.yaml $C/EXP-0074_dev_C1g_entropy_degree.yaml \
+  $C/EXP-0034_dev_C1g_sparsity_degree.yaml $C/EXP-0079_dev_C1g_multirate.yaml
 ```
 
-## 結果
-（未）
+## 結果（dev、40k、seed 0。ELiC の A（EXP-0002）比）
+| ID | 形 | posQ4 | posQ16 | posQ64 | ELiC 比 | wandb |
+|---|---|---|---|---|---|---|
+| 0048 | C1g × 2（比べる相手） | 10.625（−11.78%） | 6.787（−5.01%） | 2.900（−0.92%） | −6.01% | [98svnx5o](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/98svnx5o) |
+| 0116 | W1（比べる相手） | 10.822（−10.14%） | 6.731（−5.80%） | 2.872（−1.90%） | −6.01% | [it2cvdde](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/it2cvdde) |
+| **0119** | **W1 ＋ 2 次のモーメント** | 10.795（−10.37%） | 6.712（−6.06%） | 2.869（−1.99%） | **−6.20%** | [rafkkgpp](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/rafkkgpp) |
+| 0120 | W1 を、選ぶ数をランダムにして学習（評価は全部の鍵） | 11.026（−8.45%） | 6.807（−4.73%） | 2.885（−1.43%） | −4.92% | [dae977zo](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/dae977zo) |
+
+レベル別（posQ4、ELiC 比）:
+
+| | b11 | b12 | b13 | b14 | b15 |
+|---|---|---|---|---|---|
+| C1g × 2 | −2.2% | −5.0% | −10.1% | **−17.8%** | **−25.2%** |
+| W1 | −3.7% | −6.9% | −9.8% | −14.3% | −18.3% |
+| 0119（W1 ＋ 2 次のモーメント） | **−4.0%** | **−7.2%** | −10.1% | −14.5% | −18.6% |
+| 0120（ランダムな k で学習） | −2.9% | −5.5% | −8.2% | −12.0% | −15.5% |
 
 ## 考察
-（未）
+- **0119（2 次のモーメント）: −6.20%。W1 より 0.19 ポイント良い（seed の幅の範囲）。** どのレベルも少しずつ良くなった。ただし、**最も細かいレベルで C1g × 2 に負けている分は、ほとんど埋まらなかった**（b14 で 3.3 ポイント、b15 で 6.6 ポイントの差が残る）。
+  - 近傍の位置の広がりや向き（共分散）は、細かいレベルに足りないものではなかった（この形では）。
+  - 次の疑い:
+    - メッセージに「どの近傍がどの方向にあるか」が入っていない。値は特徴の重み付き平均と、位置の平均・共分散を別々に受け取るだけ。C1g は、辺ごとの幾何の MLP で値そのものを変えている。
+    - 注意のロジットに距離（r）が入っていない。RoPE は方位角と仰角だけ。
+    - RoPE の周波数が少ない。ヘッドの次元が 8 なので、角度ごとに 2 つ。
+  - 差の大きさ: W1 の b14 と b15 が C1g × 2 と同じになれば、posQ4 で約 2.4% 減る（0.256 bpp）。窓 GFA の粗いレベルの強みを保ったまま、細かいレベルを埋めるのが、次の大きな伸びしろ。
+- **0120（選ぶ数をランダムにして学習）を全部の鍵で評価すると −4.92%。W1 より 1.1 ポイント悪い。** ランダムな k で学習した代わりに、全部の鍵での性能は落ちた。0120 は Oracle の先生（どの k でも分布の中）として使う。候補の形ではない。正式版の Oracle は [ANA-0007](../analysis/ANA-0007_oracle_degree_formal.md)。

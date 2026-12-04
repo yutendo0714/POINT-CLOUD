@@ -29,6 +29,11 @@ sharing.
   pos_moments=2: the values also carry the products of the window-relative Cartesian coordinates, so each query also
               receives the attention-weighted covariance of its neighbours' positions (orientation and spread of the
               local surface; proposal 2026-12-03, 6.5), still without per-pair work.
+  cross_pos=True: the values also carry v (x) p (each key's value times its window-relative Cartesian position), so
+              each query receives sum_j a_j v_j (x) (p_j - p_i): which feature lies in which direction, i.e. a
+              position-dependent value modulation that is exact for modulations linear in the relative position (the
+              per-edge geometry MLP of GFA-3D acts on the values; the position mean and covariance above do not tell
+              which neighbour is where). Still no per-pair work; the head dimension of the fused kernel grows by 3d.
   k_mode="random": during training every query draws its number of keys from k_choices (0 = no message), so one
               model is valid at any k - the shared predictor of the oracle-degree diagnostics (ANA-0006). At
               evaluation, `k_eval` (one k for all queries) or `k_override` ({bitdepth: per-node k}) set the keys.
@@ -151,7 +156,7 @@ class GFAWindow(nn.Module):
                  bucket_max: int = 15, cpb_hidden: int = 64, rel_pos_value: bool = True, ffn_ratio: float = 2.0,
                  use_checkpoint: bool = True, pair_chunk: int = 1 << 23, geometry: str = "cpb",
                  rope_max: float = 1024.0, rope_base: float = 4.0, pos_moments: int = 1, k_mode: str = "fixed",
-                 k_choices=(0, 4, 8, 16, 32, 64, 128)):
+                 k_choices=(0, 4, 8, 16, 32, 64, 128), cross_pos: bool = False):
         super().__init__()
         assert channels % heads == 0
         assert order in ORDERS, order
@@ -162,7 +167,8 @@ class GFAWindow(nn.Module):
         assert geometry != "rope" or hd % 4 == 0, "rope needs a head dimension divisible by 4"
         assert pos_moments in (1, 2) and (pos_moments == 1 or geometry == "rope"), "second moments: rope path only"
         assert k_mode in ("fixed", "random"), k_mode
-        self.geometry, self.pos_moments = geometry, int(pos_moments)
+        assert not cross_pos or geometry == "rope", "cross_pos: rope path only"
+        self.geometry, self.pos_moments, self.cross_pos = geometry, int(pos_moments), bool(cross_pos)
         self.k_mode, self.k_choices = k_mode, tuple(int(k) for k in k_choices)
         self.k_eval: int | None = None          # evaluation: the same k for every query (oracle diagnostics)
         self.k_override: dict | None = None     # evaluation: {bitdepth: (N,) per-node k in node order}
@@ -197,6 +203,7 @@ class GFAWindow(nn.Module):
             self.cpb_sph = nn.Sequential(nn.Linear(3, cpb_hidden), nn.ReLU(inplace=True),
                                          nn.Linear(cpb_hidden, heads, bias=False))
         self.pos_v = nn.Linear(heads * POS_DIM * self.pos_moments, channels) if rel_pos_value else None
+        self.cross_v = nn.Linear(3 * channels, channels) if cross_pos else None
         hid = int(channels * ffn_ratio)
         self.ffn = nn.Sequential(nn.Linear(channels, hid), nn.GELU(), nn.Linear(hid, channels))
         for m in (self.proj, self.ffn[-1]):  # identity at initialisation
@@ -334,9 +341,11 @@ class GFAWindow(nn.Module):
         q = q * scale[None, :, None]
         use_pos = self.pos_v is not None
         mom = use_pos and self.pos_moments == 2
-        extra = (POS_DIM + (6 if mom else 0)) if use_pos else 0
-        D = 8 * math.ceil((d + extra) / 8) if use_pos else d     # one head dim for q, k, v (zero padding)
-        outs, pos_outs = [], []
+        cross = self.cross_pos
+        c0 = d + ((POS_DIM + (6 if mom else 0)) if use_pos else 0)   # offset of the cross moments in the values
+        extra = c0 - d + (3 * d if cross else 0)
+        D = 8 * math.ceil((d + extra) / 8) if extra else d       # one head dim for q, k, v (zero padding)
+        outs, pos_outs, cross_outs = [], [], []
         deg = torch.zeros((), dtype=torch.long, device=x.device)
         step = max(1, self.pair_chunk // (H * P * L))
         with torch.autocast("cuda", enabled=False):
@@ -355,11 +364,15 @@ class GFAWindow(nn.Module):
                     pad = (0, D - d)
                     Q, K = F.pad(Q, pad), F.pad(K, pad)
                     fk = lay["fk"][w0:w1]                                           # (w, L, 6)
-                    parts = [V, fk[:, None].expand(w, H, L, POS_DIM)]
+                    xyz = fk[..., :3]
+                    parts = [V]
+                    if use_pos:
+                        parts.append(fk[:, None].expand(w, H, L, POS_DIM))
                     if mom:   # products of the window-relative Cartesian coordinates -> second moments
-                        xyz = fk[..., :3]
                         f2 = torch.cat([xyz * xyz, xyz[..., 0:1] * xyz[..., 1:3], xyz[..., 1:2] * xyz[..., 2:3]], -1)
                         parts.append(f2[:, None].expand(w, H, L, 6))
+                    if cross:   # each key's value times its position: (w, H, L, d, 3) -> 3d channels
+                        parts.append((V[..., :, None] * xyz[:, None, :, None, :]).flatten(-2))
                     parts.append(V.new_zeros(w, H, L, D - d - extra))
                     V = torch.cat(parts, dim=-1)
                 # queries without keys (k = 0): let the kernel see every key, then zero the message - a fully
@@ -375,6 +388,11 @@ class GFAWindow(nn.Module):
                 has = has_row[:, None, :, None]
                 o = o * has                                            # queries without keys: no message
                 outs.append(o[..., :d].permute(0, 2, 1, 3).reshape(-1, C))
+                if cross:   # sum_j a_j v_j (x) (p_j - p_i), translation-invariant
+                    xc = o[..., c0:c0 + 3 * d].unflatten(-1, (d, 3))                  # (w, H, P, d, 3)
+                    xq = lay["fq"][w0:w1, :, :3][:, None, :, None, :]                 # (w, 1, P, 1, 3)
+                    xc = (xc - o[..., :d, None] * xq) * has[..., None]
+                    cross_outs.append(_slog(xc).permute(0, 2, 1, 3, 4).reshape(-1, 3 * C))
                 if use_pos:
                     m1 = o[..., d:d + POS_DIM]
                     rel = (m1 - lay["fq"][w0:w1, None]) * has
@@ -391,6 +409,8 @@ class GFAWindow(nn.Module):
         o = torch.cat(outs, 0)[:N]
         if use_pos:
             o = o + self.pos_v(torch.cat(pos_outs, 0)[:N].to(x.dtype)).float()
+        if cross:
+            o = o + self.cross_v(torch.cat(cross_outs, 0)[:N].to(x.dtype)).float()
         if lay["inv"] is not None:
             o = o[lay["inv"]]
         x = x + self.proj(o.to(x.dtype))

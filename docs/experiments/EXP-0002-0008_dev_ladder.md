@@ -70,6 +70,8 @@
 | **窓 GFA W1: Morton → 走査の 2 層、全候補、RoPE（HB-69）** | 0116（0） | 10.822（−10.14%） | 6.731（−5.80%） | 2.872（−1.90%） | **−6.01%** | [it2cvdde](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/it2cvdde) |
 | 窓 GFA W2: W1 + 上位 32 を選ぶ（どこ） | 0117（0） | 10.843（−9.97%） | 6.751（−5.51%） | 2.881（−1.57%） | −5.74% | [fgqgm6gr](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/fgqgm6gr) |
 | 窓 GFA W3: W2 + 特徴の差で窓の予算を配る（何点） | 0118（0） | 10.853（−9.88%） | 6.755（−5.46%） | 2.881（−1.59%） | −5.71% | [5es1ez8x](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/5es1ez8x) |
+| 窓 GFA W1 + 2 次のモーメント（HB-70） | 0119（0） | 10.795（−10.37%） | 6.712（−6.06%） | 2.869（−1.99%） | −6.20% | [rafkkgpp](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/rafkkgpp) |
+| 窓 GFA W1 を、選ぶ数をランダムにして学習（Oracle 用、評価は全部の鍵） | 0120（0） | 11.026（−8.45%） | 6.807（−4.73%） | 2.885（−1.43%） | −4.92% | [dae977zo](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/dae977zo) |
 | ELiC-Large（D=64、HB-21） | 0049（0） | 11.308（−6.11%） | 6.753（−5.48%） | 2.831（−3.28%） | −4.97% | [9c7pqvde](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/9c7pqvde) |
 | ELiC を 5³ の畳み込みで（HB-36） | 0067（0） | 11.358（−5.69%） | 6.884（−3.66%） | 2.887（−1.39%） | −3.60% | [69xbhb8p](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/69xbhb8p) |
 | A を複数レートで学習（HB-46） | 0078（0） | 12.261（+1.81%） | 7.204（+0.82%） | 2.916（−0.37%） | +0.75% | [ku7bw99k](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ku7bw99k) |
@@ -136,6 +138,8 @@ python scripts/analysis/compare_runs.py --ref EXP-0031 --runs EXP-0052 --csv val
   - 窓 GFA W3（EXP-0118、W2 ＋ 特徴の差で窓の予算を配る）: −5.71%。W2（−5.74%）と同じ。レベル別も W2 とほぼ同じ。
     - 学習済みのモデルで配り方を測ると、ほぼ一様だった。どの層・レベルでも、9 割の点が 19〜50 個（平均 32、変動係数 0.24〜0.30）、64 個以上は 1% 未満、1 個以下は 0%（[EXP-0115〜0118](EXP-0115-0118_dev_window_gfa.md)）。この形の「何点」は、ほとんど上位 32 と同じ働きしかしていない。
     - 粗い Oracle（ANA-0006）で、点ごとの次数に大きな伸びしろが見えなかったのと同じ向き。正式版は EXP-0120 で測る。
+  - 窓 GFA W1 ＋ 2 次のモーメント（EXP-0119、HB-70）: −6.20%。W1（−6.01%）より 0.19 ポイント良い（seed の幅の範囲）。どのレベルも少しずつ良くなったが、最も細かいレベルの C1g × 2 との差は埋まらない（b14 −14.5% 対 −17.8%、b15 −18.6% 対 −25.2%）。→ 値に「どの近傍がどの方向にあるか」を入れる EXP-0124（HB-77）を q1c の先頭に入れた。
+  - 選ぶ数をランダムにして学習した W1（EXP-0120）: 全部の鍵で評価すると −4.92%（W1 より 1.1 ポイント悪い）。Oracle の先生として使う（[ANA-0007](../analysis/ANA-0007_oracle_degree_formal.md)）。
 - **2026-12-03 の結果。**
   - **窓 GFA W1（EXP-0116、HB-69）: −6.01%。C1g × 2（EXP-0048、−6.01%）と同じ**（1 seed）。推論は ELiC の 1.34 倍（C1g × 2 は 1.99 倍、ANA-0005）。学習は、ほかの学習と同時に走らせて 0.83 対 0.56 it/s。
     - レベル別（posQ4）では分かれ方が違う。粗い〜中くらいのレベルは W1 が良い（b11 −3.7% 対 −2.2%、b12 −6.9% 対 −5.0%）。最も細かいレベルは C1g × 2 が良い（b14 −14.3% 対 −17.8%、b15 −18.3% 対 −25.2%）。
@@ -237,10 +241,10 @@ python scripts/analysis/compare_runs.py --ref EXP-0031 --runs EXP-0052 --csv val
 |---|---|
 | qA2（完了） | 0071（−4.54%）→ 0072（−3.94%）。0073 以降は延期の印を置き、qA3 に回した |
 | qA3（実行中） | 0116（W1、−6.01%）→ 0117（W2、−5.74%）→ 0118（W3、−5.71%）→ **0115**（W0、12/4 5:33 から、夕方ごろ完了）。延期分は q1c に回した |
-| q1a（筋 1、実行中） | **0119**（W1 ＋ 2 次のモーメント、12/4 9:00 ごろ）→ 0123（W1 ＋ 市松模様 ＋ 5³）（[EXP-0119〜0123](EXP-0119-0123_dev_window_gfa_followups.md)） |
-| q3a（筋 3、実行中） | **0120**（Oracle 用の W1: 選ぶ数をランダムに学習、12/4 9:30 ごろ） |
-| q1b（筋 1、q3a の後） | 0121（Morton × 2）→ 0122（走査 × 2） |
-| q1c（筋 1、qA3 の後） | 延期分: 0077 → 0073 → 0066 → 0059 → 0047 → 0074 → 0034 → 0079 |
+| q1a（筋 1、実行中） | 0119（W1 ＋ 2 次のモーメント、−6.20%）→ **0123**（W1 ＋ 市松模様 ＋ 5³、12/4 8:50 から、12/5 朝ごろ完了）（[EXP-0119〜0123](EXP-0119-0123_dev_window_gfa_followups.md)） |
+| q3a（筋 3、完了） | 0120（Oracle 用の W1: 選ぶ数をランダムに学習、−4.92%）。Oracle は [ANA-0007](../analysis/ANA-0007_oracle_degree_formal.md) |
+| q1b（筋 1、実行中） | **0121**（Morton × 2、12/4 9:32 から、深夜ごろ完了）→ 0122（走査 × 2） |
+| q1c（筋 1、qA3 の後） | **0124**（W1 ＋ 特徴と相対位置の積、HB-77。12/4 14:49 に先頭に入れた）→ 延期分: 0077 → 0073 → 0066 → 0059 → 0047 → 0074 → 0034 → 0079 |
 | qB5（完了） | 0108、0104、0105、0112、0109、0110 |
 | qB6（完了） | 0114 → 0095 → 0096 |
 | qC2（完了） | 0107（C1g 2 層 + 市松模様 + 5³）: −9.72%（2026-12-02） |
