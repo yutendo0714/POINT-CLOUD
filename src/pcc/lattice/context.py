@@ -49,7 +49,7 @@ def undo_motion(m: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
 
 def build_context(b: dict, posq: float, prev: int = 4,
                   rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8,
-                  order: str = "raster") -> dict:
+                  order: str = "raster", planes: bool = False) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -57,6 +57,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
     order: "raster" (laser by laser, top first) or "interleave2" (EXP-0144: the even lasers first, in raster order,
     then the odd lasers, which see the decoded even rings above *and below*). A row slot is valid only if its point is
     decoded before the target. With "interleave2" a pass indicator is appended to the global features (6 instead of 5).
+    planes (EXP-0146): append, for the planes through the decoded graph neighbours (L1, U, UL) and (L1, L2, U), the
+    log range at which the target's ray crosses the plane relative to the base prediction, and a valid flag (+4).
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -142,10 +144,14 @@ def build_context(b: dict, posq: float, prev: int = 4,
             okr = torch.cat([okr & ~use_far[:, None], ok[:, far_rows] & use_far[:, None]], 1)
             row1 = row_all
         dd = dphi[:, row1].abs().masked_fill(~okr, float("inf"))
-        sU = s_nb[:, row1].gather(1, dd.argmin(1, keepdim=True))[:, 0]
+        iU = dd.argmin(1, keepdim=True)
+        sU = s_nb[:, row1].gather(1, iU)[:, 0]
         U_ok = okr.any(1)
         dl = wrap_pi(thd[nb[:, row1]] - thd[nb[:, 0]][:, None]).abs().masked_fill(~okr, float("inf"))
-        sUL = s_nb[:, row1].gather(1, dl.argmin(1, keepdim=True))[:, 0]
+        iUL = dl.argmin(1, keepdim=True)
+        sUL = s_nb[:, row1].gather(1, iUL)[:, 0]
+        PU = qd[nb[:, row1].gather(1, iU)[:, 0]]
+        PUL = qd[nb[:, row1].gather(1, iUL)[:, 0]]
         med3 = torch.stack([sL, sU, (sL + sU - sUL).clamp(0.5, 150.0)], 1).median(1).values
         shat = torch.where(L_ok & U_ok, med3, torch.where(L_ok, sL, torch.where(U_ok, sU, torch.full_like(sL, 10.0))))
     else:
@@ -162,6 +168,18 @@ def build_context(b: dict, posq: float, prev: int = 4,
     gl = [lshat / 4.0, torch.full_like(lshat, math.log2(posq) / 6.0), torch.sin(th_pred), torch.cos(th_pred), a * 3.0]
     if order != "raster":
         gl.append(pas.double())
+    if planes:
+        PL1, PL2 = qd[nb[:, 0]], qd[nb[:, 1]]
+        have_rows = len(row1) > 0
+        for (P0, P1, P2, okp) in [(PL1, PU, PUL, L_ok & U_ok) if have_rows else (PL1, PL1, PL1, torch.zeros_like(L_ok)),
+                                  (PL1, PL2, PU, L_ok & ok[:, 1] & U_ok) if have_rows else (PL1, PL1, PL1, torch.zeros_like(L_ok))]:
+            nrm = torch.cross(P1 - P0, P2 - P0, dim=1)
+            nn_ = nrm.norm(dim=1)
+            den = (nrm * d).sum(1)
+            sp = (nrm * (P0 - o)).sum(1) / torch.where(den.abs() > 1e-12, den, torch.full_like(den, 1e-12))
+            okp = okp & (nn_ > 1e-9) & (den.abs() > 0.05 * nn_) & (sp > 0.5) & (sp < 150.0)
+            gl.append(okp.double())
+            gl.append(torch.where(okp, (torch.log(sp.clamp(0.5, 150.0)) - lshat).clamp(-3, 3), torch.zeros_like(lshat)))
     f_glob = torch.stack(gl, 1)
     lo = torch.log(((e - 0.5) * dr).clamp_min(1e-4))
     hi = torch.log((e + 0.5) * dr)
