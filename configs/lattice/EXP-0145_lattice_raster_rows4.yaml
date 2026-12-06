@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0144_lattice_interleave2.yaml
+exp_id: EXP-0145
+description: "Raster twin of EXP-0144 (same slots, rows +-1 and +-2, same code): the decoding order is the only difference (the rows below are never decoded before the target in raster order)."
+tags: [HB-87, lattice, acquisition-graph, order, raster, control]
+model:
+  order: raster
