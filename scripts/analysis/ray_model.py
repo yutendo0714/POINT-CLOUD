@@ -56,7 +56,7 @@ def slab(o, d, vmin, vmax):
     return lo, hi
 
 
-def frame_analysis(path, posqs, M):
+def frame_analysis(path, posqs, M, order="raster"):
     p, laser = read_lattice(path)
     K = int(laser.max()) + 1
     m, a, c = fit_sensor(p, laser, sub=24)
@@ -98,9 +98,20 @@ def frame_analysis(path, posqs, M):
             nom = tk[0] + UNIT * u[s:e]
             td = nom + np.angle(np.exp(1j * (np.arctan2(qd[s:e, 1], qd[s:e, 0]) - nom)))
             off = td - UNIT * u[s:e]
-            win = np.lib.stride_tricks.sliding_window_view(np.r_[np.full(M, np.nan), off], M)[: e - s]
+            n_ = e - s
+            if order == "raster":
+                win = np.lib.stride_tricks.sliding_window_view(np.r_[np.full(M, np.nan), off], M)[:n_]
+            else:   # interleave_fire2: even returns first (previous even ones), odd returns see both sides
+                pad = np.r_[np.full(M, np.nan), off, np.full(M, np.nan)]
+                win = np.lib.stride_tricks.sliding_window_view(pad, 2 * M + 1)[:n_].copy()
+                j = np.arange(n_)[:, None] + np.arange(-M, M + 1)[None]
+                par_t = (np.arange(n_) % 2)[:, None]
+                par_n = j % 2
+                dec = (par_n < par_t) | ((par_n == par_t) & (j < np.arange(n_)[:, None]))
+                win[~dec] = np.nan
             pr = np.nanmedian(win, axis=1) + UNIT * u[s:e]
             pr[0] = tk[0]
+            pr = np.where(np.isfinite(pr), pr, tk[0] + UNIT * u[s:e])
             pred[s:e] = pr
         err_az = np.angle(np.exp(1j * (pred - th_true)))
         dsen = np.c_[np.cos(pred), np.sin(pred), a[laser]]
@@ -135,12 +146,13 @@ def main():
     ap.add_argument("--stride", type=int, default=400)
     ap.add_argument("--posq", type=float, nargs="+", default=[4.0, 16.0, 64.0])
     ap.add_argument("--M", type=int, default=8)
+    ap.add_argument("--order", default="raster", choices=["raster", "interleave_fire2"])
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     files = sorted((ROOT / "data/semantickitti/sequences" / args.seq / "velodyne").glob("*.bin"))[::args.stride][: args.frames]
     res = {}
     for f in files:
-        r = frame_analysis(str(f), args.posq, args.M)
+        r = frame_analysis(str(f), args.posq, args.M, args.order)
         res[f.stem] = r
         print(f.stem, json.dumps(dict(elev50=round(r["elev_resid_mrad"]["p50"], 4), cls=round(r["step_class_bits"]["h_prev_since"], 3),
                                       side=round(r["side_info_bits_per_point"], 4),
@@ -158,7 +170,7 @@ def main():
     if args.out:
         o = ROOT / args.out
         o.parent.mkdir(parents=True, exist_ok=True)
-        o.write_text(json.dumps(dict(frames=res, summary=summ, M=args.M), indent=1))
+        o.write_text(json.dumps(dict(frames=res, summary=summ, M=args.M, order=args.order), indent=1))
 
 
 if __name__ == "__main__":
