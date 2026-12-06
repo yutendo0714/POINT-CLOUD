@@ -5,7 +5,9 @@
 - wandb: group `M5-graph-principle`、run 名は実験 ID
 - 出力: `outputs/runs/EXP-0130/` 〜
 - 方針: [ADR-0011](../decisions/ADR-0011_graph_as_compression_principle.md)、[提案書（2026-12-06）](../research/proposal_graph_compression_principle_2026-12-06.txt) の G07 / G08 と EXP-B、[仮説バンク HB-78](../research/07_hypothesis_bank.md)
-- 状態: 0130 は 2026-12-06 21:56 から（pcc-qf1）。0132 と 0131 は 22:21 から（pcc-qf2、qf3。0125 / 0126 を一時停止して枠を空けた）。その後に 0133、0134。0135 は 0130 の後（pcc-qf1）。3 本とも分割した重いモデルなので、1 本あたり約 0.27 it/s の見込み（40k に約 41 時間、12/8 の午後に完了）
+- 状態: **止めた（2026-12-06 22:36、[ADR-0012](../decisions/ADR-0012_all_resources_to_new_graph_ideas.md)）。結果なし**。0130 は step 700、0131 と 0132 は step 200 で、checkpoint の前。0133〜0135 は延期（`outputs/queue/skip/`）。
+  - 理由: ユーザーの指示で、資源をすべて、グラフならではの強みを使う新しいアイデアに回した。この実験の群の分け方（Morton 順の偶奇、座標の和の偶奇、ハッシュ）はグラフから決めておらず、群に分けて先の群を文脈に使うことには前例がある。
+  - コード（`node_split`）と設定は残す。グラフで決めた順で段を分けるときの土台と、そのときのグラフなしの対照（Morton 順の分割）に使う。
 
 ## 目的・仮説
 細かいレベル（b14、b15 で総ビットの約 43%）では、ノードの子はほぼ 1 つで、符号量の大半は「その子が 8 つのどこか」に使われる。近傍のノードの実際の子の位置は、粗い幾何よりずっと直接の手がかりになるはず。
@@ -79,7 +81,7 @@ scripts/tmux/launch.sh pcc-qf3 outputs/logs/exp/queuef3_20261206_215630.log scri
 ```
 
 ## 結果
-（未）
+（なし: 2026-12-06 22:36 に止めた。止める前の学習曲線は、0130 が step 700 で 12.50 bpp、0131 / 0132 が step 200 で 15.17 / 15.16 bpp。wandb の run は中断の状態）
 
 測るもの:
 - 総ビット（posQ 4 / 16 / 64、ELiC の A（EXP-0002）比）と、レベル別。

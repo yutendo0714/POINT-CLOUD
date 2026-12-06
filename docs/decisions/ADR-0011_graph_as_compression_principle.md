@@ -1,7 +1,7 @@
 # ADR-0011: 研究の軸を「GLIC の移植」から「グラフを圧縮の原理に使う」へ移す。対象は当面、疎な LiDAR の可逆圧縮
 
 - 日付: 2026-12-06
-- 状態: 採用（ユーザーと確認、2026-12-06）。[ADR-0010](ADR-0010_lanes_how_where_what.md) の筋の分け方を置き換える
+- 状態: 採用（ユーザーと確認、2026-12-06）。[ADR-0010](ADR-0010_lanes_how_where_what.md) の筋の分け方を置き換える。5 節（GPU の筋）と 6 節（キュー）は [ADR-0012](ADR-0012_all_resources_to_new_graph_ideas.md) で更新（EXP-B0 を止め、資源をすべて新しいグラフのアイデアに使う）
 - 関連: [提案書（2026-12-06）](../research/proposal_graph_compression_principle_2026-12-06.txt)、[ANA-0003](../analysis/ANA-0003_elic_bit_allocation.md)、[ANA-0007](../analysis/ANA-0007_oracle_degree_formal.md)、[EXP-0119〜0123](../experiments/EXP-0119-0123_dev_window_gfa_followups.md)、[01_literature](../research/01_literature.md)、[仮説バンクの 9 節](../research/07_hypothesis_bank.md)
 
 ## 背景
