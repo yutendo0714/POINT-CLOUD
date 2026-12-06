@@ -30,6 +30,8 @@ def main():
     ap.add_argument("--tax", default="outputs/runs/ANA-0010/ray_model_devval.json")
     ap.add_argument("--octree", nargs="+", default=["EXP-0002", "EXP-0123"])
     ap.add_argument("--csv", default="val_final.csv")
+    ap.add_argument("--voxseg", action="store_true",
+                    help="range bits of the voxel-along-the-ray symbol (outputs/runs/<run>/voxel_segment_val.json)")
     ap.add_argument("--realistic", action="store_true",
                     help="adaptive coders: step classes (adaptive_prev_since) and the per-axis lateral coder (lateral_bits_fact)")
     args = ap.parse_args()
@@ -46,8 +48,9 @@ def main():
     table = {}
     for run in args.lattice:
         ev = json.loads((ROOT / "outputs/runs" / run / "eval_final.json").read_text())["val"]
+        vs = json.loads((ROOT / "outputs/runs" / run / "voxel_segment_val.json").read_text())["posq"] if args.voxseg else None
         for q in posqs:
-            rng = np.array(ev[q]["per_frame"])
+            rng = np.array(vs[q]["seg"]) if args.voxseg else np.array(ev[q]["per_frame"])
             table[(run, "range", q)] = rng
             table[(run, "total", q)] = rng + tax_cols[q]
     for run in args.octree:
