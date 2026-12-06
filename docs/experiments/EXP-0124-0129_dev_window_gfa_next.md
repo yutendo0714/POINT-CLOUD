@@ -6,7 +6,7 @@
 - 出力: `outputs/runs/EXP-0124/` 〜
 - 前の実験: [EXP-0115〜0118](EXP-0115-0118_dev_window_gfa.md)、[EXP-0119〜0123](EXP-0119-0123_dev_window_gfa_followups.md)
 - 方針: [ADR-0009](../decisions/ADR-0009_window_gfa_design.md)、[ADR-0010](../decisions/ADR-0010_lanes_how_where_what.md)
-- 状態: 0124 は完了（12/5 9:22）。0125（q1d）と 0126（q1e）は 12/6 13:17 から（約 0.4〜0.5 it/s、12/7 夕方ごろ完了）。**0127、0128、0129 は 2026-12-06 20:46 に延期**（研究の軸を移したため。[ADR-0011](../decisions/ADR-0011_graph_as_compression_principle.md)。目印は `outputs/queue/skip/`、設定は残してある）。0125 / 0126 はフェーズ 2 の基準として続ける
+- 状態: 0124 は完了（12/5 9:22）。0125（q1d）と 0126（q1e）は 12/6 13:17 から（約 0.4〜0.5 it/s、12/7 夕方ごろ完了）。**0127、0128、0129 は 2026-12-06 20:46 に延期**（研究の軸を移したため。[ADR-0011](../decisions/ADR-0011_graph_as_compression_principle.md)。目印は `outputs/queue/skip/`、設定は残してある）。0125 / 0126 も、ユーザーの提案で **2026-12-06 22:21 に一時停止**した（step 16,100 / 15,900。GPU をフェーズ 2 に回すため）。step 15,000 の checkpoint から再開できる（`python scripts/train.py <config>` が `ckpt_last.pt` から続ける。ただし再開後のデータの順は、止めずに走らせた場合と同じにはならない）
 
 ## 目的・仮説
 | ID | 土台 | 形 | 問い | 比べる相手 |
