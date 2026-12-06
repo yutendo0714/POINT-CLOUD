@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0121
+description: "Control for W1: two Morton-window layers per site (same depth as W1, no scan order). Separates the effect of the scan order from depth (proposal 2026-12-03, section 8)"
+tags: [scratch, HB-69, ADR-0009, window-gfa, rope, control]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: morton, geometry: rope}]
+      s1: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: morton, geometry: rope}]

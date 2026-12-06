@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0068
+description: "HB-37: C1 + 64-node global lattice with its own quota (local k=12 kept, + the 4 most similar lattice nodes) - EXP-0020 shared the budget (-2.95% vs C1 -3.49%)"
+tags: [scratch, hypothesis-bank, HB-37, global-graph, global-quota]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: uniform, k_mean: 12, global_k: 64, global_quota: 4}

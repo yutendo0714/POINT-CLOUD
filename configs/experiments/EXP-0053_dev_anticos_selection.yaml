@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0053
+description: "HB-06 anti-cosine selection: keep the LEAST similar candidates - direct test of the redundancy hypothesis behind C1 < C1g"
+tags: [scratch, hypothesis-bank, HB-06, anticos]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: anticos, degree: uniform, k_mean: 12}

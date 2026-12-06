@@ -1,0 +1,12 @@
+base: configs/experiments/_dev_transform_base.yaml
+exp_id: EXP-0088
+description: "Calibration only (not for decisions): T-A with alpha 8, 8k steps. EXP-0084..0086 (alpha 1, PCGCv2's default) collapsed to a zero-rate latent on sparse LiDAR - the per-candidate BCE outweighs nothing next to several latent bits per point. Picks the alpha range for proper 40k runs"
+tags: [transform, HB-26, calibration, alpha-sweep]
+data:
+  val_max_frames: 50
+train:
+  alpha: 8.0
+  max_steps: 8000
+  lr_decay_steps: [6000, 7400]
+  val_every: 100000
+  ckpt_every: 100000

@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0082
+seed: 1
+description: "C1g + parity octant grouping with seed 1 (replicate of EXP-0076, the best single result -7.01%)"
+tags: [scratch, seed-replicate, HB-48, octant-grouping, C1g]
+model:
+  octant_grouping: parity
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12}
+boe:
+  centers: outputs/runs/BOE-dev-parity/Centers_5.npy

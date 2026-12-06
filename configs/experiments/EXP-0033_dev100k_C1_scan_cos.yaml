@@ -1,0 +1,6 @@
+base: configs/experiments/_dev100k_base.yaml
+exp_id: EXP-0033
+description: "C1 100k steps from scratch - long-schedule check"
+tags: [C1, gfa3d, scan, cos, long, scratch]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: uniform, k_mean: 12}

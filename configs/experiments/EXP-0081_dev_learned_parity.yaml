@@ -1,0 +1,9 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0081
+description: "Combination of the two strongest mechanisms: learned selection (attn_topk, EXP-0039 -5.02%) + parity octant grouping (HB-48; C1g + parity EXP-0076 -7.01%). They act on different levels (parity: b04-b12, graph context: b13-b15)"
+tags: [scratch, combination, learned-selection, HB-04, HB-48, octant-grouping]
+model:
+  octant_grouping: parity
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: attn_topk, degree: uniform, k_mean: 12}
+boe:
+  centers: outputs/runs/BOE-dev-parity/Centers_5.npy

@@ -1,0 +1,6 @@
+base: configs/experiments/EXP-0087_dev_C1g_stacked_parity.yaml
+exp_id: EXP-0107
+description: "Combination toward SOTA: the best so far (two stacked C1g layers + parity, EXP-0087 -8.44%) + 5x5x5 kernels (HB-36, -3.60% on A). Pair of EXP-0106 (same without GFA) for GLIC's effect on the stronger base"
+tags: [scratch, combination, HB-19, HB-36, HB-48, octant-grouping, depth, kernel-size, geometric-selection]
+model:
+  kernel_size: 5

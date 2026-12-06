@@ -1,0 +1,6 @@
+base: configs/experiments/EXP-0075_dev_A_parity.yaml
+exp_id: EXP-0106
+description: "Lane C stack (no GFA): parity octant grouping (HB-48, EXP-0075) + 5x5x5 kernels (HB-36, EXP-0067 -3.60%). Do the two GLIC-independent gains add up? Also the GFA-ablated control of EXP-0107"
+tags: [scratch, combination, HB-36, HB-48, octant-grouping, kernel-size, A]
+model:
+  kernel_size: 5

@@ -1,0 +1,9 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0076
+description: "HB-48 x C1g: C1g with the parity octant grouping - does the graph context still add on top of the better grouping?"
+tags: [scratch, hypothesis-bank, HB-48, octant-grouping, C1g]
+model:
+  octant_grouping: parity
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12}
+boe:
+  centers: outputs/runs/BOE-dev-parity/Centers_5.npy

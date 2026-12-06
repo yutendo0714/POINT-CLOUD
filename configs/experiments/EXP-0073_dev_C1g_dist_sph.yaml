@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0073
+description: "HB-40 spherical distance selection: nearest in (dr, r*daz, r*del) among C1g's candidates"
+tags: [scratch, hypothesis-bank, HB-40, selection]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_sph, degree: uniform, k_mean: 12}

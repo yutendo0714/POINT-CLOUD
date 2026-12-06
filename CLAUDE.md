@@ -1,8 +1,17 @@
 # POINT-CLOUD — 作業ルール
 
 疎な LiDAR 点群のジオメトリ圧縮を研究・実験するプロジェクト。
-現在のテーマ: GLIC 型の適応グラフ文脈（どこを見るか・何点見るか）を ELiC 級の実時間コーデックに持ち込み、性能を上げる。
+現在のテーマ: GLIC のアイデア（どこを見るか・何点見るかの適応的なグラフ集約）を活用して、疎な LiDAR のジオメトリ圧縮の性能を上げる。ベースの手法は未固定（最初の試験台は ELiC）。いろいろな可能性を検討したうえで、最終的には SOTA を目指す。
 全体像は [docs/research/00_overview.md](docs/research/00_overview.md)。
+方針の原典は [提案書](docs/research/proposal_GLIC_sparse_lidar_2026-11-18.txt)。ベース、グラフを入れる場所（予測側・変換側・補正）、可逆 / 非可逆は**まだ固定せず、可能性を探りながら**進める。試したことと空白は [04_design_space_coverage](docs/research/04_design_space_coverage.md) で管理する。
+
+## 研究の進め方（原則）
+- **早い段階で見切りをつけない。** 「いろいろ検討して、仮説と実験を繰り返す」が基本。
+- 1 つの構成や 1 回の学習量で効かなかったことは、「その条件では下回った」と記録する。その方向を閉じない。
+- 理論的に見込みが薄そうでも、深層学習では実験すると効くことが普通にある。安く試せるものは試す。
+- 仮説は [仮説バンク](docs/research/07_hypothesis_bank.md) に積み、可能性を広げ続ける。
+- ある方法が良い結果を出しても、それ以外の可能性を捨てない。比較の基準点として使う。
+- **下から（今のモデルの診断）と上から（他分野の優れた機構や設計思想）の両方を、同じ重みで扱う。**研究の軸（GLIC の「どこを見るか・何点見るか」）は保ち、他分野の機構は、GLIC のアイデアを発展させる・効く条件をつくる・効きを引き出すために取り入れる。どちらから来た発想も仮説として扱い、GLIC 型の集約は外して比べられるようにしておく。
 
 ## 参照範囲
 - /workspace 以下で参照してよい研究プロジェクトは POINT-CLOUD だけ。他のディレクトリは読まず、/workspace 全体の検索もしない。
@@ -24,12 +33,14 @@
 - 状態は `scripts/tmux/status.sh` で確認する。
 
 ## 実験管理とドキュメント
+- **判断に使う実験は簡易版にしない。** 時間がかかってよいので、ゼロからの適切な学習（全変種で同じ初期値・データ順・予算、主要な比較は複数 seed）で行う。短い学習で判断するなら、長い学習で順位が保たれることを先に確かめる（[ADR-0005](docs/decisions/ADR-0005_proper_training_for_decisions.md)）。
 - 学習と評価は wandb の project `POINT-CLOUD` に記録し、run 名には実験 ID を使う。
 - 実験は docs/experiments/EXP-XXXX_<slug>.md に記録する（テンプレートは docs/templates/）。目的、設定、コマンド、wandb run、結果、考察を書く。
 - 分析は docs/analysis/ANA-XXXX_<slug>.md、設計判断は docs/decisions/ADR-XXXX_<slug>.md、日々の作業は docs/worklog/YYYY-MM-DD.md に書く。
 - 生成物は outputs/runs/<EXP-ID>/ に出す（git 管理外）。
 
 ## Git
+- コミットの名義は `yutendo <mayuyuto0714@gmail.com>`（このリポジトリのローカル設定 `git config user.name/user.email`）。マシン全体のグローバル設定は変更しない。
 - マイルストーンごとにブランチ `mN/<topic>` を切り、区切りがついたら main に `--no-ff` でマージする。
 - こまめにコミットする。秘密情報（HF トークンや wandb キー）は絶対にコミットしない。これらは ~/.cache/huggingface/token と ~/.netrc にある。
 - third_party/ の upstream は submodule でバージョンを固定し、直接は改変しない。改変が必要なものは src/pcc/ に移植してから変える。

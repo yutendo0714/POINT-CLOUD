@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0066
+description: "HB-35: GLIC-faithful structure (s0 local GN over a dense Morton window, s1 global GS over a 256-node lattice, cosine selection, feature degree) + the geometry information it lacks for point clouds: positional messages and spherical relative geometry. Separates GLIC's structure from the missing geometry (EXP-0019: -0.83%)"
+tags: [scratch, hypothesis-bank, HB-35, glic-faithful, positional-messages]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: {name: gfa3d, select: cos, degree: feature, k_mean: 16, k_local: 64, morton_window: 16, scan_window: 0, rpb_spherical: true, rel_pos_value: true}
+      s1: {name: gfa3d, select: cos, degree: feature, k_mean: 16, use_local: false, scan_window: 0, global_k: 256, rpb_spherical: true, rel_pos_value: true}

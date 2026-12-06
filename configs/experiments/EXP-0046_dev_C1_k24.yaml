@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0046
+description: "HB-02 cosine selection with more neighbours (k=24): does feature-based selection work once the budget is larger?"
+tags: [scratch, hypothesis-bank, HB-02, cos, budget]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, degree: uniform, k_mean: 24}

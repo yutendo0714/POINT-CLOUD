@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0039
+description: "GLIC content adaptivity, learned form: Cartesian + scan candidates ranked by the module's own attention logits (learned q/k + spherical geometry bias), top-12 kept (attn_topk)"
+tags: [scratch, glic-variant, learned-selection, scan]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: attn_topk, degree: uniform, k_mean: 12}

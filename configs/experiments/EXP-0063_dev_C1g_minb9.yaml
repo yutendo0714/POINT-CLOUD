@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0063
+description: "HB-17 x C1g: C1g (scan candidates + distance selection + spherical geometry) from bit depth 9, after EXP-0014 showed the coarse levels gain (C1-b9 best at posQ64)"
+tags: [scratch, hypothesis-bank, HB-17, C1g, min-bitdepth-9]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 9, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12}

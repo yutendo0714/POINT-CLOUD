@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0048
+description: "HB-19 two stacked C1g GFA layers per site (graph shared within a level, as GLIC shares one graph per GFA block)"
+tags: [scratch, hypothesis-bank, HB-19, depth, geometric-selection]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}, {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}]
+      s1: [{name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}, {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}]

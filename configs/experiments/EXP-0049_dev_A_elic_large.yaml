@@ -1,0 +1,5 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0049
+description: "HB-21 ELiC-Large baseline (D=64) under the dev protocol"
+tags: [scratch, hypothesis-bank, HB-21, elic-large]
+model: {channels: 64}

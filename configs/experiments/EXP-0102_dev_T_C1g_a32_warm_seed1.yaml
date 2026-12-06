@@ -1,0 +1,5 @@
+base: configs/experiments/EXP-0100_dev_T_C1g_a32_warm.yaml
+exp_id: EXP-0102
+seed: 1
+description: "HB-66 check (seed 1 of the fine-tuning): T-C1g (GFA at all 6 sites) from T-A's weights (EXP-0091), 20k steps. Seed 0 (EXP-0100 vs 0099): latent -0.66%, recall +0.65 pt, val loss -2.13%"
+tags: [warmstart, transform, HB-26, HB-66, glic-faithful, alpha-32, seed-replicate]

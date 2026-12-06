@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0124
+description: "W1 + cross moments (HB-77): the values also carry v (x) p, so each query receives sum_j a_j v_j (x) (p_j - p_i) - which feature lies in which direction (a value modulation exact for modulations linear in the relative position; GFA-3D's per-edge geometry MLP acts on the values, the mean and covariance of positions (EXP-0119) do not say which neighbour is where). Targets the finest levels, where W1 lost to C1g x2 (b15 -18.3% vs -25.2%) and second moments did not help (EXP-0119 b15 -18.6%). Pair: W1 (EXP-0116)"
+tags: [scratch, HB-69, HB-77, ADR-0009, ADR-0010, window-gfa, rope, cross]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope, cross_pos: true}, {name: gfa_window, order: scan, geometry: rope, cross_pos: true}]
+      s1: [{name: gfa_window, order: morton, geometry: rope, cross_pos: true}, {name: gfa_window, order: scan, geometry: rope, cross_pos: true}]

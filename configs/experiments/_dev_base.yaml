@@ -1,0 +1,31 @@
+# Development protocol (ADR-0003): train on SemanticKITTI 00-07,09,10; validate on 08 (every 10th scan).
+# Short schedule for A/B/C ablations; all variants share data order (seed), BoE centres and budget.
+group: M4-dev-ablation
+seed: 0
+model:
+  channels: 32
+  kernel_size: 3
+  K: 5
+data:
+  root: data/semantickitti
+  train_seqs: dev_train
+  train_stride: 1
+  val_seqs: dev_val
+  val_stride: 10
+  val_max_frames: 200
+  posq: 4
+  augment: true
+  num_workers: 3
+boe:
+  centers: outputs/runs/BOE-dev/Centers_5.npy   # scripts/compute_boe_centers.py --seqs dev_train --stride 10
+train:
+  max_steps: 40000
+  lr: 5.0e-4
+  lr_decay: 0.1
+  lr_decay_steps: [30000, 37000]
+  amp: true
+  log_every: 100
+  val_every: 10000
+  ckpt_every: 5000
+val:
+  posq: [4, 16, 64]

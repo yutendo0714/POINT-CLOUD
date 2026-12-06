@@ -1,0 +1,7 @@
+base: configs/experiments/_dev_transform_base.yaml
+exp_id: EXP-0085
+description: "T-C1g: GLIC-faithful - GFA-3D (scan + Cartesian candidates, distance selection, spherical geometry, k 12) inside both transforms: after each IRN block of the analysis (enc0-2) and the synthesis (dec0-2) transforms; alpha 1"
+tags: [scratch, transform, HB-26, glic-faithful, gfa3d]
+model:
+  ctx: {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}
+  ctx_where: [enc0, enc1, enc2, dec0, dec1, dec2]

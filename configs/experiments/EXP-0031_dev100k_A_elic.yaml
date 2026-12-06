@@ -1,0 +1,4 @@
+base: configs/experiments/_dev100k_base.yaml
+exp_id: EXP-0031
+description: "A (ELiC) 100k steps from scratch - long-schedule check of the 40k protocol"
+tags: [A, elic, long, scratch]

@@ -1,0 +1,20 @@
+old_sha	new_sha	date	subject
+4a05a8b	648c3c0	2026-11-18 11:54	M0: project skeleton, reproducible environment and research docs
+a38c25e	5f1e519	2026-11-18 11:54	M1: upstream ELiC RD wrapper and EXP-0001 (official weights on bundled samples)
+7873809	7750218	2026-11-18 11:54	M3: ELiC port with context-module hooks, lazy data loading and training engine
+0bbe3f9	b2108d6	2026-11-18 11:54	M4/M5: GFA-3D graph context module, candidate neighbourhoods, degree policies, ANA-0002
+b7de016	1245ad9	2026-11-18 12:00	M2: ELiC bit-allocation diagnostics (ANA-0003, preliminary on bundled samples)
+ae77a85	02b8b32	2026-11-18 12:00	M4/M5: spherical-PE control module, dev-protocol configs, config inheritance, BoE centre script
+068f8b7	c1fbea4	2026-11-18 12:01	M4/M5: faster GFA-3D aggregation (per-node normalisation) + generic rate evaluation script
+5ed9775	ccc9d92	2026-11-18 12:04	M4/M5: positional messages in GFA-3D, queue runner, dev-ladder experiment record
+4c8322f	8fd1ef4	2026-11-18 12:05	M4: Cartesian-only edge geometry for baseline B (prior-art-like kNN), BD-rate helpers
+1c62bcd	22da6cd	2026-11-18 12:10	docs: ADR-0004 GFA-3D design decisions; dev-ladder starter script
+4a7f9bd	0118bd6	2026-11-18 12:12	M1: G-PCC (tmc3) anchor script on the ELiC quantisation grid; plan: ring-thinning notes
+ce258fe	778c684	2026-11-18 12:12	docs: worklog 2026-11-18 afternoon
+49106ee	0adcc4f	2026-11-18 12:14	M4: fair ladder - identical ELiC init and data order across variants
+b3c9651	b335b78	2026-11-18 12:15	M6 prep: init_from (official ELiC weights or a state_dict) for the fine-tuning protocol
+34b6805	986f129	2026-11-18 12:15	analysis: compare_runs.py (per-posQ / per-level rate change vs reference, same-distortion BD-rate)
+fe821ce	c9b1933	2026-11-18 12:27	data: KITTI laser-ring recovery from scan order (seam-segment merging) for ring-thinning experiments
+4340b7a	0ec21ff	2026-11-18 18:37	M1/M2 results (EXP-0009/0010, ANA-0003 on test subset) + interim dev-ladder results; fix frame id in bit diagnostics
+1753547	051a56b	2026-11-18 18:43	M6 prep: real codec with context modules (exact round trip), stage-wise ELiC core, memory fixes
+1681fe1	1eb6520	2026-11-18 18:44	M5: decomposition / coverage follow-ups (EXP-0012 B2, EXP-0013 C1g, EXP-0014 C1 from bit depth 9) queued behind q1-q3

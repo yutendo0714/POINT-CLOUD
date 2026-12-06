@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0057
+description: "HB-07 reversed: coarse levels (bitdepth < 13) by distance, fine levels by cosine similarity - the opposite split of EXP-0056"
+tags: [scratch, hypothesis-bank, HB-07, per-level-selection]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: cos, select_coarse: dist_all, coarse_below: 13, degree: uniform, k_mean: 12}

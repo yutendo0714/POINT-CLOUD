@@ -1,0 +1,7 @@
+base: configs/experiments/_dev_transform_base.yaml
+exp_id: EXP-0086
+description: "T-learned: GLIC-faithful with GLIC's content-adaptive selection in its learned form (attn_topk, the best B-side selection) inside both transforms (enc0-2, dec0-2); alpha 1"
+tags: [scratch, transform, HB-26, glic-faithful, gfa3d, learned-selection]
+model:
+  ctx: {name: gfa3d, select: attn_topk, degree: uniform, k_mean: 12}
+  ctx_where: [enc0, enc1, enc2, dec0, dec1, dec2]

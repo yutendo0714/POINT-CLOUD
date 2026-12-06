@@ -1,0 +1,5 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0028
+seed: 2
+description: "A (ELiC) from scratch with seed 2 - run-to-run noise (with EXP-0002 / EXP-0027)"
+tags: [A, elic, seed-replicate, scratch]

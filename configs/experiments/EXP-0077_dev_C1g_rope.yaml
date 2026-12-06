@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0077
+description: "HB-47 (SPEM): C1g + multi-frequency spherical RoPE in the GFA attention - q / k rotated by azimuth and elevation (1024 and 256 rad^-1 per angle, head dim 8)"
+tags: [scratch, hypothesis-bank, HB-47, rope, spherical]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12, rope: sph}

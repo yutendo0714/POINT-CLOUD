@@ -1,0 +1,6 @@
+base: configs/experiments/_dev100k_base.yaml
+exp_id: EXP-0052
+description: "HB-01 / HB-31 C1g 100k from scratch - pairs with C1 100k (EXP-0033): does cosine selection catch up with longer training?"
+tags: [scratch, hypothesis-bank, HB-01, long, geometric-selection]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12}

@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0072
+description: "HB-39 anisotropic distance selection: C1g with the vertical (z) difference weighted x0.25 - prefers vertical (across-ring) neighbours"
+tags: [scratch, hypothesis-bank, HB-39, selection]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12, dist_weights: [1, 1, 0.25]}

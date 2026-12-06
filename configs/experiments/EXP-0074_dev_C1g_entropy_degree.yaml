@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0074
+description: "HB-10: C1g with the per-node degree at s1 allocated by the predictive entropy of Q1 (more neighbours where the coder is uncertain; mean 12); s0 uniform"
+tags: [scratch, hypothesis-bank, HB-10, adaptive-degree, entropy]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12}
+      s1: {name: gfa3d, select: dist_all, degree: entropy, k_mean: 12}

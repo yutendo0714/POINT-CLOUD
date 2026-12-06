@@ -1,0 +1,7 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0037
+seed: 1
+description: "C1g from scratch with seed 1 (replicate of EXP-0013, current best)"
+tags: [scratch, C1g, seed-replicate, geometric-selection]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12}

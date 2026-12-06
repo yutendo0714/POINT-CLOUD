@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0034
+description: "C1g + adaptive degree by sparsity (mean distance to local neighbours -> isolated voxels get more edges), mean 12"
+tags: [scratch, C1g, adaptive-degree, sparsity, geometric-selection]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: sparsity, k_mean: 12}

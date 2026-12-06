@@ -1,0 +1,8 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0059
+description: "HB-30 C1g with a 3x learning rate for the context (GFA-3D) modules only; same schedule otherwise"
+tags: [scratch, hypothesis-bank, HB-30, ctx-lr]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 11, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12}
+train:
+  ctx_lr_mult: 3.0

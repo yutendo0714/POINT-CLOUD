@@ -1,0 +1,6 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0047
+description: "HB-16 C1g at all levels (bit depth >= 3), even where 3^3 neighbourhoods are dense"
+tags: [scratch, hypothesis-bank, HB-16, multi-scale, geometric-selection]
+model:
+  ctx: {name: gfa3d, min_bitdepth: 3, where: [s0, s1], select: dist_all, degree: uniform, k_mean: 12}
