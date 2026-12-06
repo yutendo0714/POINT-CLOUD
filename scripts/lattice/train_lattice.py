@@ -61,7 +61,10 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
     model = LatticeRangeModel(n_slots, width=int(mcfg.get("width", 256)), depth=int(mcfg.get("depth", 3)),
                               K=int(mcfg.get("K", 5)), anchors=bool(mcfg.get("anchors", False)),
                               n_glob=5 + (order != "raster") + 4 * planes)
-    return model, dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)), order=order, planes=planes, nxt=nxt)
+    ctx_kw = dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)), order=order, planes=planes, nxt=nxt)
+    if mcfg.get("target", "bins") != "bins":
+        ctx_kw["target"] = str(mcfg["target"])
+    return model, ctx_kw
 
 
 @torch.no_grad()

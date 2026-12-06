@@ -49,7 +49,7 @@ def undo_motion(m: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
 
 def build_context(b: dict, posq: float, prev: int = 4,
                   rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8,
-                  order: str = "raster", planes: bool = False, nxt: int = 0) -> dict:
+                  order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins") -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -217,7 +217,23 @@ def build_context(b: dict, posq: float, prev: int = 4,
             gl.append(okp.double())
             gl.append(torch.where(okp, (torch.log(sp.clamp(0.5, 150.0)) - lshat).clamp(-3, 3), torch.zeros_like(lshat)))
     f_glob = torch.stack(gl, 1)
-    lo = torch.log(((e - 0.5) * dr).clamp_min(1e-4))
-    hi = torch.log((e + 0.5) * dr)
+    if target == "bins":                     # uniform bins of width dr (training loss of EXP-0138 - 0149)
+        lo = torch.log(((e - 0.5) * dr).clamp_min(1e-4))
+        hi = torch.log((e + 0.5) * dr)
+    elif target == "voxseg":                 # the predicted ray's segment inside the voxel at the true depth (real codec)
+        t_ = tproxy(torch.atan2(p[:, 1], p[:, 0]))[:, None]
+        rv_ = t_ * b["m"][:, 3:6]
+        o_f = rot_apply(rv_, o) + t_ * b["m"][:, 0:3]
+        d_f = rot_apply(rv_, d)
+        s_f = ((p - o_f) * d_f).sum(1)
+        vp = torch.round(((o_f + s_f[:, None] * d_f) * 1000.0 + OFF_MM) / posq)
+        vlo = (vp * posq - posq / 2 - OFF_MM) / 1000.0
+        dd = torch.where(d_f.abs() < 1e-12, torch.full_like(d_f, 1e-12), d_f)
+        t1, t2 = (vlo - o_f) / dd, (vlo + posq / 1000.0 - o_f) / dd
+        lo = torch.log(torch.minimum(t1, t2).max(1).values.clamp_min(1e-4))
+        hi = torch.log(torch.maximum(t1, t2).min(1).values.clamp_min(2e-4))
+        hi = torch.maximum(hi, lo + 1e-9)
+    else:
+        raise ValueError(f"target {target!r}")
     return dict(f_slot=f_slot.float(), f_glob=f_glob.float(), laser=laser, lrhat=lshat, lo=lo, hi=hi, n=N,
                 ls_nb=ls_nb, ok=ok, th_err=wrap_pi(th_pred - torch.atan2(qt[:, 1], qt[:, 0])))

@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0138_lattice_raster_graph.yaml
+exp_id: EXP-0151
+description: "EXP-0138 trained on the real codec's symbol: the voxel along the predicted ray (the mixture integrated over the ray's segment inside the voxel at the true depth) instead of uniform bins. 0138's own model already codes this symbol 3.7-5.9% below its uniform-bin estimate."
+tags: [HB-87, lattice, acquisition-graph, raster, voxseg]
+model:
+  target: voxseg
