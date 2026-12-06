@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0143_lattice_wide_anchors.yaml
+exp_id: EXP-0152
+description: "Combination: wide context (32 slots, MLP 512 x 4) + neighbour-anchored mixture components + trained on the real codec's symbol (the voxel along the predicted ray). Pairs: 0143 (bins), 0151 (small model, voxseg)."
+tags: [HB-87, HB-90, lattice, acquisition-graph, raster, wide, anchors, voxseg]
+model:
+  target: voxseg
