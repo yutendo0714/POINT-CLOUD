@@ -1,0 +1,145 @@
+"""Decodable context for range coding on the acquisition graph (EXP-0138 onward; replaces model.build_context,
+whose target angles were taken from the exact point and leaked its range, ANA-0010).
+
+What the decoder has when it reaches point (laser k, firing j), in the firing (native) order, laser by laser:
+  - side information: the motion compensation m (6) and the laser cones (a_k, c_k) of the frame, the sensor-frame
+    start azimuth of every laser, and the step classes (the number of 0.09 deg units between consecutive returns of a
+    laser; ANA-0010 counts their bits);
+  - the voxels of every point decoded so far (all lasers above, the earlier firings of laser k).
+Target ray: the cone of laser k at the predicted sensor azimuth theta_pred = median over the last M decoded points of
+the laser of (decoded azimuth - unit * u) + unit * u_j (apex (0, 0, c_k), direction (cos, sin, a_k) normalised).
+Symbol: the bin of the true point's position s along that ray, e = round(s / dr), dr = posQ / |d|_1. (Whether the
+predicted ray passes through the true voxel - the lateral correction - is ANA-0010's part.)
+Slots: the P previous firings of laser k; for each row above, the firings nearest in nominal azimuth.
+Slot features (decoded only): valid, azimuth offset to the target ray, elevation offset to the target ray (at the
+neighbour's distance), log of the neighbour's position projected on the target ray relative to the base prediction,
+and that log position itself.
+"""
+from __future__ import annotations
+
+import math
+
+import torch
+
+from pcc.lattice.model import OFF_MM, wrap_pi
+
+TWO_PI = 2.0 * math.pi
+UNIT = math.radians(0.09)          # half of the normal firing step of the HDL-64E in KITTI (9 encoder ticks)
+N_SLOT_FEAT = 5
+
+
+def rot_apply(rv: torch.Tensor, v: torch.Tensor, inverse: bool = False) -> torch.Tensor:
+    th = rv.norm(dim=1, keepdim=True)
+    k = rv / th.clamp_min(1e-30)
+    if inverse:
+        k = -k
+    c, s = torch.cos(th), torch.sin(th)
+    return v * c + torch.cross(k, v, dim=1) * s + k * (k * v).sum(1, keepdim=True) * (1 - c)
+
+
+def tproxy(phi: torch.Tensor) -> torch.Tensor:
+    return torch.remainder(phi - math.pi, TWO_PI) / TWO_PI - 0.5
+
+
+def undo_motion(m: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
+    """m (N, 6) per point (v, w per sweep); time from the file azimuth of p itself."""
+    t = tproxy(torch.atan2(p[:, 1], p[:, 0]))[:, None]
+    return rot_apply(t * m[:, 3:6], p - t * m[:, 0:3], inverse=True)
+
+
+def build_context(b: dict, posq: float, prev: int = 4,
+                  rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8) -> dict:
+    """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
+    th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
+    """
+    p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
+    N = p.shape[0]
+    dev = p.device
+    ar = torch.arange(N, device=dev)
+    same = lambda j: (j >= 0) & (j < N) & (fid[j.clamp(0, N - 1)] == fid) & (laser[j.clamp(0, N - 1)] == laser)
+
+    # decoded points (voxel centres) in the sensor frame
+    vox = torch.round((p * 1000.0 + OFF_MM) / posq)
+    cen = (vox * posq - OFF_MM) / 1000.0
+    qd = undo_motion(b["m"], cen)
+    nom = b["th0"] + UNIT * u                                   # nominal azimuth (side info), unwrapped per laser
+    thd = nom + wrap_pi(torch.atan2(qd[:, 1], qd[:, 0]) - nom)  # decoded azimuth on the laser's branch
+    off = thd - UNIT * u
+
+    # predicted azimuth of each firing from the previous M decoded points of the laser
+    vals, oks = [], []
+    for k in range(1, M + 1):
+        j = ar - k
+        ok = same(j)
+        vals.append(torch.where(ok, off[j.clamp_min(0)], torch.full_like(off, float("nan"))))
+        oks.append(ok)
+    med = torch.nanmedian(torch.stack(vals, 1), dim=1).values
+    th_pred = torch.where(torch.stack(oks, 1).any(1), med + UNIT * u, b["th0"])
+
+    # target ray (sensor frame) and the symbol
+    a, c = b["a"], b["c"]
+    d = torch.stack([torch.cos(th_pred), torch.sin(th_pred), a], 1)
+    d = d / d.norm(dim=1, keepdim=True)
+    o = torch.zeros_like(d)
+    o[:, 2] = c
+    qt = undo_motion(b["m"], p)                                  # true point in the sensor frame (target only)
+    s_true = ((qt - o) * d).sum(1).clamp_min(0.05)
+    dr = (posq / 1000.0) / d.abs().sum(1)
+    e = torch.round(s_true / dr)
+
+    # slots
+    idx, val, kind = [], [], []
+    for k in range(1, prev + 1):
+        j = ar - k
+        idx.append(j.clamp_min(0))
+        val.append(same(j))
+        kind.append(0)
+    key = fid.double() * 1000.0 + laser.double() * 10.0 + nom
+    for o_, offs in rows_above:
+        j0 = torch.searchsorted(key, fid.double() * 1000.0 + (laser - o_).double() * 10.0 + th_pred)
+        for a_ in offs:
+            j = j0 + a_
+            jc = j.clamp(0, N - 1)
+            idx.append(jc)
+            val.append((j >= 0) & (j < N) & (fid[jc] == fid) & (laser[jc] == laser - o_))
+            kind.append(o_)
+    nb = torch.stack(idx, 1)
+    ok = torch.stack(val, 1)
+    kind = torch.tensor(kind, device=dev)
+
+    rel = qd[nb] - o[:, None, :]                                  # neighbours relative to the target ray's apex
+    s_nb = (rel * d[:, None, :]).sum(2).clamp_min(0.05)          # position projected on the target ray
+    perp = rel - s_nb[..., None] * d[:, None, :]
+    ez = torch.stack([-d[:, 0] * d[:, 2], -d[:, 1] * d[:, 2], d[:, 0] ** 2 + d[:, 1] ** 2], 1)   # "up" across the ray
+    ez = ez / ez.norm(dim=1, keepdim=True).clamp_min(1e-9)
+    dele = (perp * ez[:, None, :]).sum(2) / s_nb                   # elevation offset (rad)
+    dphi = wrap_pi(thd[nb] - th_pred[:, None])
+
+    # base prediction: LOCO-I median of L (previous firing), U (nearest of the row above), UL (row above nearest L)
+    sL, L_ok = s_nb[:, 0], ok[:, 0]
+    row1 = (kind == 1).nonzero().flatten()
+    if len(row1):
+        dd = dphi[:, row1].abs().masked_fill(~ok[:, row1], float("inf"))
+        sU = s_nb[:, row1].gather(1, dd.argmin(1, keepdim=True))[:, 0]
+        U_ok = ok[:, row1].any(1)
+        dl = wrap_pi(thd[nb[:, row1]] - thd[nb[:, 0]][:, None]).abs().masked_fill(~ok[:, row1], float("inf"))
+        sUL = s_nb[:, row1].gather(1, dl.argmin(1, keepdim=True))[:, 0]
+        med3 = torch.stack([sL, sU, (sL + sU - sUL).clamp(0.5, 150.0)], 1).median(1).values
+        shat = torch.where(L_ok & U_ok, med3, torch.where(L_ok, sL, torch.where(U_ok, sU, torch.full_like(sL, 10.0))))
+    else:
+        shat = torch.where(L_ok, sL, torch.full_like(sL, 10.0))
+    lshat = torch.log(shat)
+    ls_nb = torch.log(s_nb)
+    f_slot = torch.stack([
+        ok.double(),
+        (dphi / 3e-3).clamp(-30, 30),
+        (dele / 3e-3).clamp(-30, 30),
+        (ls_nb - lshat[:, None]).clamp(-3, 3),
+        ls_nb / 4.0,
+    ], 2) * ok[..., None].double()
+    f_glob = torch.stack([lshat / 4.0, torch.full_like(lshat, math.log2(posq) / 6.0), torch.sin(th_pred),
+                          torch.cos(th_pred), a * 3.0], 1)
+    lo = torch.log(((e - 0.5) * dr).clamp_min(1e-4))
+    hi = torch.log((e + 0.5) * dr)
+    return dict(f_slot=f_slot.float(), f_glob=f_glob.float(), laser=laser, lrhat=lshat, lo=lo, hi=hi, n=N,
+                th_err=wrap_pi(th_pred - torch.atan2(qt[:, 1], qt[:, 0])))

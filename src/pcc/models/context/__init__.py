@@ -28,13 +28,15 @@ from __future__ import annotations
 
 import torch.nn as nn
 
+from .cone import ConePrior
 from .gfa3d import GFA3D
 from .gfa_window import GFAWindow
 from .gpool import GlobalPool
 from .spe import SphericalPE
 
 _RESERVED = ("name", "where", "min_bitdepth", "sites")
-_MODULES = {"gfa3d": GFA3D, "gfa_window": GFAWindow, "spe": SphericalPE, "gpool": GlobalPool}
+_MODULES = {"gfa3d": GFA3D, "gfa_window": GFAWindow, "spe": SphericalPE, "gpool": GlobalPool,
+            "cone_prior": ConePrior}
 SITES = ("s0", "s1", "s2")
 
 
@@ -91,4 +93,4 @@ def make_ctx_builder(ctx_cfg: dict):
     return builder
 
 
-__all__ = ["GFA3D", "GFAWindow", "SphericalPE", "GlobalPool", "CtxStack", "make_ctx_builder", "SITES"]
+__all__ = ["ConePrior", "GFA3D", "GFAWindow", "SphericalPE", "GlobalPool", "CtxStack", "make_ctx_builder", "SITES"]

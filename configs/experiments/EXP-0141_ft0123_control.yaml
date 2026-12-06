@@ -1,0 +1,14 @@
+base: configs/experiments/EXP-0123_dev_W1_parity_k5.yaml
+exp_id: EXP-0141
+group: M5-graph-principle
+description: "Control of EXP-0140: the same fine-tuning of EXP-0123 (steps, learning rate, data order, augmentation) without the cone prior."
+tags: [probe, control, fine-tune]
+init_from: outputs/runs/EXP-0123/model_final.pt
+data:
+  sensor: true
+train:
+  max_steps: 6000
+  lr: 1.0e-4
+  lr_decay_steps: [4500]
+  val_every: 3000
+  ckpt_every: 3000

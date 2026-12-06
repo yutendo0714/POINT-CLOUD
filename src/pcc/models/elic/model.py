@@ -359,7 +359,8 @@ class ELiC(nn.Module):
         return levels[::-1]
 
     # ---------------------------------------------------------------- forward
-    def forward(self, bxyz: torch.Tensor, posq: float | None = None, return_details: bool = False) -> dict:
+    def forward(self, bxyz: torch.Tensor, posq: float | None = None, return_details: bool = False,
+                sensor: dict | None = None) -> dict:
         """Estimated code length of one frame.
 
         Args:
@@ -367,6 +368,8 @@ class ELiC(nn.Module):
             posq: quantisation step (mm) of these coordinates; needed by context modules that use the
                   sensor origin (angles / range). Upstream training uses posQ=4.
             return_details: also return per-level / per-node bits.
+            sensor: the scan's sensor model (side information) for context modules that use the acquisition
+                    graph (cone_prior): dict(m, a, c, rot, valid); stored in every LevelInfo.cache["sensor"].
         """
         n_in = bxyz.shape[0]
         levels = self.build_hierarchy(bxyz)
@@ -386,6 +389,8 @@ class ELiC(nn.Module):
             if b >= self.ctx_min_bitdepth:
                 level = LevelInfo(coords=x_C[:, 1:], bitdepth=b, total_bitdepth=total_bitdepth,
                                   posq=posq, parent_bits=parent_bits)
+                if sensor is not None:
+                    level.cache["sensor"] = sensor
             split = self.split_for_level(self.BoE[enc_idx], x_C, b, total_bitdepth, posq, parent_bits, level)
             bits_s0, bits_s1, feats = self.BoE[enc_idx](x_C, x_O_s0, x_O_s1, feats_prop, level, split)
             total_bits = total_bits + bits_s0.sum() + bits_s1.sum()

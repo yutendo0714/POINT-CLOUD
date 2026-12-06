@@ -26,7 +26,7 @@ def frame_bxyz(path: str, posq: float, prequantized: bool, device: str | torch.d
 
 @torch.no_grad()
 def estimate_rate(model, files: list[str], posq_list: list[float], prequantized: bool = False,
-                  device: str = "cuda", per_level: bool = True) -> pd.DataFrame:
+                  device: str = "cuda", per_level: bool = True, sensor_fn=None) -> pd.DataFrame:
     """One row per (file, posQ): n_points, bits, bpp and (optionally) bits per bit-depth level."""
     was_training = model.training
     model.eval()
@@ -36,7 +36,9 @@ def estimate_rate(model, files: list[str], posq_list: list[float], prequantized:
     for f in files:
         for q in posq_list:
             bxyz = frame_bxyz(f, q, prequantized, device)
-            out = retry_on_oom(lambda: model(bxyz, posq=q, return_details=per_level), what=f"validation {Path(f).name} posQ{q}")
+            kw = {} if sensor_fn is None else dict(sensor=sensor_fn(f))
+            out = retry_on_oom(lambda: model(bxyz, posq=q, return_details=per_level, **kw),
+                               what=f"validation {Path(f).name} posQ{q}")
             row = dict(file=f, posq=q, n_points=int(out["n_points"]), bits=float(out["bits"]),
                        bpp=float(out["bpp"]), total_bitdepth=out["total_bitdepth"])
             if per_level:

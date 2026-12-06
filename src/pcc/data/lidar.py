@@ -91,13 +91,15 @@ class LidarFrameDataset(Dataset):
 
     def __getitem__(self, idx: int) -> dict:
         xyz = torch.from_numpy(np.ascontiguousarray(read_points(self.files[idx]), dtype=np.float32))
+        rot = 0.0
         if self.augment:  # random rotation about the sensor's z axis (upstream augmentation)
-            xyz = rotate_z(xyz, torch.rand(1).item() * 2 * math.pi)
+            rot = torch.rand(1).item() * 2 * math.pi
+            xyz = rotate_z(xyz, rot)
         if self.return_mm:
-            return {"xyz_mm": xyz if self.prequantized else xyz / 0.001, "path": self.files[idx]}
+            return {"xyz_mm": xyz if self.prequantized else xyz / 0.001, "path": self.files[idx], "rot": rot}
         q = quantize(xyz, self.posq, self.prequantized)
         bxyz = torch.cat([torch.zeros_like(q[:, :1]), q], dim=1)
-        return {"bxyz": bxyz, "path": self.files[idx]}
+        return {"bxyz": bxyz, "path": self.files[idx], "rot": rot}
 
 
 def collate_single(batch: list[dict]) -> dict:

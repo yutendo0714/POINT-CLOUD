@@ -1,0 +1,6 @@
+base: configs/lattice/_lattice_base.yaml
+exp_id: EXP-0139
+description: "Control without the cross-laser edges of the acquisition graph: as EXP-0138 but only the 4 previous firings of the same laser (a chain per laser, as a prediction tree along the scan)."
+tags: [HB-87, lattice, control, chain]
+model:
+  rows_above: []

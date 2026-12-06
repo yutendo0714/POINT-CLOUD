@@ -177,6 +177,12 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
                         batch_size=1, shuffle=True, num_workers=int(dcfg.get("num_workers", 6)),
                         collate_fn=lidar.collate_single, persistent_workers=True, prefetch_factor=4,
                         generator=torch.Generator().manual_seed(int(cfg.get("seed", 0))))
+    # ANA-0010 / EXP-0140: the scan's sensor model (side information) for the cone prior
+    sensor_fn = None
+    if dcfg.get("sensor"):
+        from pcc.lattice.data import sensor_for
+
+        sensor_fn = sensor_for
     log_every, val_every = int(tcfg.get("log_every", 100)), int(tcfg.get("val_every", 5000))
     ckpt_every = int(tcfg.get("ckpt_every", 5000))
     val_posq = [float(q) for q in cfg.get("val", {}).get("posq", [4, 16, 64])]
@@ -187,7 +193,7 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
 
     def validate(tag: str) -> dict:
         t = time.time()
-        df = estimate_rate(model, val_files, val_posq, device=device)
+        df = estimate_rate(model, val_files, val_posq, device=device, sensor_fn=sensor_fn)
         sm = summarize(df)
         df.to_csv(out_dir / f"val_{tag}.csv", index=False)
         logs = {}
@@ -215,8 +221,9 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
                 step_posq = posq
                 bxyz = batch["bxyz"].to(device, non_blocking=True)
             def one_step():   # retried on the same batch after a CUDA OOM (pcc.engine.oom)
+                kw = {} if sensor_fn is None else dict(sensor=sensor_fn(batch["path"], batch.get("rot", 0.0)))
                 with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
-                    loss = model(bxyz, posq=step_posq)["bpp"]
+                    loss = model(bxyz, posq=step_posq, **kw)["bpp"]
                 opt.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()
                 scaler.step(opt)

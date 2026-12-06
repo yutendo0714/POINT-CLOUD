@@ -1,0 +1,183 @@
+"""Train / evaluate the learned range coder on the acquisition graph (pcc.lattice.model, HB-87).
+
+  source env/activate.sh
+  scripts/tmux/launch.sh pcc-<name> outputs/logs/exp/<EXP-ID>.log python scripts/lattice/train_lattice.py \
+      configs/lattice/<EXP>.yaml
+  python scripts/lattice/train_lattice.py configs/lattice/<EXP>.yaml --eval-only   # final checkpoint
+
+Bits are range bits per input point (duplicates included), the mean over frames of the per-frame mean, as all our
+bpp. The other parts of a lattice coder (which firings returned, the per-firing step classes, the lateral voxel
+corrections, the sensor model) are estimated in ANA-0010 and added there.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import random
+import sys
+import time
+from pathlib import Path
+
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+import yaml  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+from pcc.data import lidar  # noqa: E402
+from pcc.lattice.context import build_context  # noqa: E402
+from pcc.lattice.data import LatticeFrames, collate, full_lattice_only  # noqa: E402
+from pcc.lattice.model import LatticeRangeModel  # noqa: E402
+from pcc.utils.tracking import init_wandb  # noqa: E402
+
+SEQS = {"dev_train": lidar.KITTI_DEV_TRAIN, "dev_val": lidar.KITTI_DEV_VAL, "train": lidar.KITTI_TRAIN,
+        "test": lidar.KITTI_TEST}
+
+
+def deep_merge(base: dict, child: dict) -> dict:
+    out = dict(base)
+    for k, v in child.items():
+        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def load_config(path: str) -> dict:
+    cfg = yaml.safe_load(Path(path).read_text())
+    if "base" in cfg:
+        cfg = deep_merge(load_config(str(ROOT / cfg.pop("base"))), cfg)
+    return cfg
+
+
+def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
+    rows = tuple((int(o), tuple(int(a) for a in offs)) for o, offs in mcfg.get("rows_above", []))
+    prev = int(mcfg.get("prev", 4))
+    n_slots = prev + sum(len(offs) for _, offs in rows)
+    model = LatticeRangeModel(n_slots, width=int(mcfg.get("width", 256)), depth=int(mcfg.get("depth", 3)),
+                              K=int(mcfg.get("K", 5)))
+    return model, dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)))
+
+
+@torch.no_grad()
+def evaluate(model, ctx_kw, files, posqs, device) -> dict:
+    model.eval()
+    ds = LatticeFrames(files)
+    batches = [collate([ds[i]]) for i in range(len(ds))]          # kept on the CPU
+    out = {}
+    for q in posqs:
+        per = [float(model(build_context({k: v.to(device) for k, v in b.items()}, q, **ctx_kw)).mean()) for b in batches]
+        out[f"{q:g}"] = dict(bits=float(np.mean(per)), per_frame=per)
+    model.train()
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("config")
+    ap.add_argument("--eval-only", action="store_true")
+    ap.add_argument("--no-wandb", action="store_true")
+    ap.add_argument("--set", nargs="*", default=[], help="overrides a.b=value (YAML values)")
+    args = ap.parse_args()
+    cfg = load_config(args.config)
+    for kv in args.set:
+        k, v = kv.split("=", 1)
+        d = cfg
+        ks = k.split(".")
+        for kk in ks[:-1]:
+            d = d.setdefault(kk, {})
+        d[ks[-1]] = yaml.safe_load(v)
+    exp = cfg["exp_id"]
+    out_dir = ROOT / "outputs" / "runs" / exp
+    out_dir.mkdir(parents=True, exist_ok=True)
+    seed = int(cfg.get("seed", 0))
+    torch.manual_seed(seed)
+    random.seed(seed)
+    np.random.seed(seed)
+    device = "cuda"
+    dcfg, tcfg = cfg["data"], cfg["train"]
+    root = ROOT / dcfg.get("root", "data/semantickitti")
+    train_files = lidar.semantickitti_files(root, SEQS[dcfg["train_seqs"]], int(dcfg.get("train_stride", 1)))
+    n_all = len(train_files)
+    train_files = full_lattice_only(train_files)
+    print(f"[lattice] training scans with all 64 lasers recovered: {len(train_files)} of {n_all}", flush=True)
+    val_files = lidar.semantickitti_files(root, SEQS[dcfg["val_seqs"]], int(dcfg.get("val_stride", 10)))
+    val_files = val_files[: int(dcfg.get("val_max_frames", 200))]
+    ana_files = lidar.semantickitti_files(root, ["08"], 400)[:10]          # the 10 frames of ANA-0009 / ANA-0010
+    model, ctx_kw = make_model(cfg["model"])
+    model.to(device)
+    n_params = sum(p.numel() for p in model.parameters())
+    print(f"[lattice] {exp}: {n_params / 1e6:.2f}M params, slots {ctx_kw}, {len(train_files)} train / {len(val_files)} val",
+          flush=True)
+    val_posq = [float(q) for q in cfg.get("val", {}).get("posq", [4, 16, 64])]
+    ckpt = out_dir / "ckpt_final.pt"
+    if args.eval_only:
+        model.load_state_dict(torch.load(ckpt, map_location=device)["model"])
+        res = dict(val=evaluate(model, ctx_kw, val_files, val_posq, device),
+                   ana10=evaluate(model, ctx_kw, ana_files, val_posq, device))
+        print(json.dumps({k: {q: v["bits"] for q, v in r.items()} for k, r in res.items()}), flush=True)
+        (out_dir / "eval_final.json").write_text(json.dumps(res, indent=1))
+        return
+
+    run = init_wandb(exp, job_type="train", group=cfg.get("group"), tags=cfg.get("tags"),
+                     notes=cfg.get("description"), config=dict(cfg, n_params=n_params), enabled=not args.no_wandb)
+    g = torch.Generator()
+    g.manual_seed(seed)
+    loader = torch.utils.data.DataLoader(LatticeFrames(train_files), batch_size=int(tcfg.get("batch_frames", 4)),
+                                         shuffle=True, generator=g, num_workers=int(dcfg.get("num_workers", 4)),
+                                         collate_fn=collate, drop_last=True, persistent_workers=True)
+    opt = torch.optim.AdamW(model.parameters(), lr=float(tcfg.get("lr", 1e-3)), weight_decay=float(tcfg.get("wd", 1e-4)))
+    max_steps = int(tcfg["max_steps"])
+    warm = int(tcfg.get("warmup", 500))
+    sched = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda s: min(1.0, (s + 1) / warm) * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * min(s, max_steps) / max_steps))))
+    posq_train = [float(q) for q in tcfg.get("posq", [4, 16, 64])]
+    prng = random.Random(seed + 1)
+    log_every, val_every = int(tcfg.get("log_every", 100)), int(tcfg.get("val_every", 5000))
+    ema = {}
+    step, t0 = 0, time.time()
+    history = []
+    while step < max_steps:
+        for batch in loader:
+            q = prng.choice(posq_train)
+            ctx = build_context({k: v.to(device, non_blocking=True) for k, v in batch.items()}, q, **ctx_kw)
+            bits = model(ctx)
+            loss = bits.mean()
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            sched.step()
+            step += 1
+            key = f"{q:g}"
+            ema[key] = float(loss) if key not in ema else 0.98 * ema[key] + 0.02 * float(loss)
+            if step % log_every == 0:
+                print(f"[lattice] step {step} posQ {q:g} bits {float(loss):.4f} ema " +
+                      " ".join(f"q{k}:{v:.3f}" for k, v in sorted(ema.items(), key=lambda kv: float(kv[0]))) +
+                      f" lr {sched.get_last_lr()[0]:.2e} {(time.time() - t0) / step:.3f}s/step", flush=True)
+                if run:
+                    run.log({f"train/bits_q{k}": v for k, v in ema.items()} | {"lr": sched.get_last_lr()[0]}, step=step)
+            if step % val_every == 0 or step == max_steps:
+                res = evaluate(model, ctx_kw, val_files, val_posq, device)
+                ana = evaluate(model, ctx_kw, ana_files, val_posq, device)
+                msg = " ".join(f"q{k}: {v['bits']:.4f}" for k, v in res.items())
+                print(f"[lattice] val step {step}: {msg} | ana10 " + " ".join(f"q{k}: {v['bits']:.4f}" for k, v in ana.items()), flush=True)
+                history.append(dict(step=step, val={k: v["bits"] for k, v in res.items()}, ana10={k: v["bits"] for k, v in ana.items()}))
+                if run:
+                    run.log({f"val/bits_q{k}": v["bits"] for k, v in res.items()} |
+                            {f"ana10/bits_q{k}": v["bits"] for k, v in ana.items()}, step=step)
+                torch.save(dict(model=model.state_dict(), step=step, cfg=cfg), out_dir / "ckpt_last.pt")
+                (out_dir / "history.json").write_text(json.dumps(history, indent=1))
+            if step >= max_steps:
+                break
+    torch.save(dict(model=model.state_dict(), step=step, cfg=cfg), ckpt)
+    res = dict(val=evaluate(model, ctx_kw, val_files, val_posq, device), ana10=evaluate(model, ctx_kw, ana_files, val_posq, device))
+    (out_dir / "eval_final.json").write_text(json.dumps(res, indent=1))
+    if run:
+        run.summary.update({f"final/val_bits_q{k}": v["bits"] for k, v in res["val"].items()})
+        run.finish()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,4 @@
+base: configs/lattice/_lattice_base.yaml
+exp_id: EXP-0138
+description: "Learned range coding on the acquisition graph (decodable inputs, ANA-0010): raster order (laser by laser, firing order), 4 previous firings + 6 nearest of the laser above + 4 of the one above that, positions projected on the target's modelled ray."
+tags: [HB-87, lattice, acquisition-graph, raster]

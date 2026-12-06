@@ -1,0 +1,20 @@
+base: configs/experiments/EXP-0123_dev_W1_parity_k5.yaml
+exp_id: EXP-0140
+group: M5-graph-principle
+description: "Overlap probe (ADR-0012 step 3, ANA-0010): does the laser-cone prior of the acquisition graph (sensor model as side information, ~0.02 bpp) lower the bits of the strong model? Fine-tune EXP-0123 with a zero-initialised cone_prior module after the window GFA at s0 and s1 (b >= 11). Pair: EXP-0141 (same fine-tuning without the module)."
+tags: [probe, HB-87, acquisition-graph, cone-prior, fine-tune]
+init_from: outputs/runs/EXP-0123/model_final.pt
+data:
+  sensor: true
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}, {name: cone_prior}]
+      s1: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}, {name: cone_prior}]
+train:
+  max_steps: 6000
+  lr: 1.0e-4
+  lr_decay_steps: [4500]
+  val_every: 3000
+  ckpt_every: 3000

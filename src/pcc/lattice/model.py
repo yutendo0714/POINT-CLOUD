@@ -1,0 +1,157 @@
+"""Learned range coding on the acquisition graph (HB-87; EXP-0136 onward).
+
+Every point (laser k, firing j) is coded as one integer: the index of its range bin along its ray,
+e = round(r / dr) with dr = posQ / |d|_1 (the mean spacing at which the ray crosses voxel faces; ANA-0009). The ray
+direction is taken as known ("exact rays"): ANA-0010 shows the decoder can rebuild it to ~0.02-0.04 mrad from a
+sensor model plus per-firing step classes; those bits and the lateral corrections are counted separately.
+
+Decoding order "raster": laser by laser (top first), each laser in firing order. The context of a point is a fixed
+set of slots on the acquisition graph, all decoded before it:
+  - the P previous firings of the same laser,
+  - for each row above (k - 1, k - 2, ...), the firings of that laser nearest in azimuth on both sides
+    (the whole row above is decoded).
+Neighbours contribute only *decoded* information: the centre of their voxel (range, azimuth, elevation).
+
+The model maps the slot features to a mixture of logistics over log r; the bits of a point are
+-log2 P(bin e) with the bin taken in log r. `rows_above=()` keeps only the same-laser chain (control without the
+cross-laser edges of the graph).
+"""
+from __future__ import annotations
+
+import math
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+OFF_MM = 131072.0
+TWO_PI = 2.0 * math.pi
+
+
+def wrap_pi(a: torch.Tensor) -> torch.Tensor:
+    return torch.remainder(a + math.pi, TWO_PI) - math.pi
+
+
+def voxel_centres(xyz: torch.Tensor, posq: float) -> torch.Tensor:
+    """Centres (m) of the voxels of the benchmark quantisation round((p * 1000 + 2^17) / posQ)."""
+    q = torch.round((xyz * 1000.0 + OFF_MM) / posq)
+    return (q * posq - OFF_MM) / 1000.0
+
+
+def build_context(xyz: torch.Tensor, laser: torch.Tensor, fid: torch.Tensor, posq: float, prev: int = 4,
+                  rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1)))) -> dict:
+    """Slots, features and targets of a batch of scans (concatenated; sorted by fid, laser, azimuth).
+
+    xyz float64 (N, 3) exact points (m); laser, fid int64 (N,).
+    """
+    N = xyz.shape[0]
+    dev = xyz.device
+    th = torch.remainder(torch.atan2(xyz[:, 1], xyz[:, 0]), TWO_PI)
+    r = xyz.norm(dim=1)
+    el = torch.asin((xyz[:, 2] / r).clamp(-1, 1))
+    c = voxel_centres(xyz, posq)
+    rd = c.norm(dim=1).clamp_min(1e-3)
+    thd = torch.remainder(torch.atan2(c[:, 1], c[:, 0]), TWO_PI)
+    eld = torch.asin((c[:, 2] / rd).clamp(-1, 1))
+    dr = (posq / 1000.0) * r / xyz.abs().sum(dim=1)            # posQ / |d|_1
+    e = torch.round(r / dr)
+    key = fid.double() * 1000.0 + laser.double() * 8.0 + th
+    ar = torch.arange(N, device=dev)
+
+    idx, val, kind = [], [], []
+    for m in range(1, prev + 1):
+        j = ar - m
+        jc = j.clamp_min(0)
+        idx.append(jc)
+        val.append((j >= 0) & (fid[jc] == fid) & (laser[jc] == laser))
+        kind.append(0)
+    for o, offs in rows_above:
+        j0 = torch.searchsorted(key, key - 8.0 * o)
+        for a in offs:
+            j = j0 + a
+            jc = j.clamp(0, N - 1)
+            idx.append(jc)
+            val.append((j >= 0) & (j < N) & (fid[jc] == fid) & (laser[jc] == laser - o))
+            kind.append(o)
+    nb = torch.stack(idx, 1)
+    ok = torch.stack(val, 1)
+    kind = torch.tensor(kind, device=dev)
+
+    dphi = wrap_pi(thd[nb] - th[:, None])
+    dphi = torch.where(ok, dphi, torch.zeros_like(dphi))
+
+    # base prediction: LOCO-I median of L (previous firing), U (nearest of the row above), UL (row above at L)
+    rL = rd[nb[:, 0]]
+    L_ok = ok[:, 0]
+    row1 = (kind == 1).nonzero().flatten()
+    if len(row1):
+        d1 = dphi[:, row1].abs().masked_fill(~ok[:, row1], float("inf"))
+        best = d1.argmin(1)
+        U_idx = nb[:, row1].gather(1, best[:, None])[:, 0]
+        U_ok = ok[:, row1].any(1)
+        rU = rd[U_idx]
+        jl = torch.searchsorted(key, key[nb[:, 0]] - 8.0)
+        cand = torch.stack([(jl - 1).clamp(0, N - 1), jl.clamp(0, N - 1)], 1)
+        cok = (fid[cand] == fid[:, None]) & (laser[cand] == (laser - 1)[:, None])
+        cd = wrap_pi(th[cand] - th[nb[:, 0]][:, None]).abs().masked_fill(~cok, float("inf"))
+        UL_idx = cand.gather(1, cd.argmin(1)[:, None])[:, 0]
+        UL_ok = cok.any(1) & L_ok
+        rUL = rd[UL_idx]
+        med = torch.stack([rL, rU, (rL + rU - rUL).clamp(0.5, 150.0)], 1).median(1).values
+        rhat = torch.where(L_ok & U_ok & UL_ok, med, torch.where(L_ok, rL, torch.where(U_ok, rU, torch.full_like(rL, 10.0))))
+    else:
+        rhat = torch.where(L_ok, rL, torch.full_like(rL, 10.0))
+    lrhat = torch.log(rhat)
+
+    lr_nb = torch.log(rd[nb])
+    f_slot = torch.stack([
+        ok.double(),
+        dphi / 3e-3,
+        ((eld[nb] - el[:, None]) / 3e-3).clamp(-20, 20),
+        (lr_nb - lrhat[:, None]).clamp(-3, 3),
+        lr_nb / 4.0,
+    ], 2) * ok[..., None].double()
+    f_glob = torch.stack([lrhat / 4.0, torch.full_like(lrhat, math.log2(posq) / 6.0), torch.sin(th), torch.cos(th), el * 10.0], 1)
+    lo = torch.log(((e - 0.5) * dr).clamp_min(1e-4))
+    hi = torch.log((e + 0.5) * dr)
+    return dict(f_slot=f_slot.float(), f_glob=f_glob.float(), laser=laser, lrhat=lrhat, lo=lo, hi=hi, n=N)
+
+
+def log_bin_prob(lo: torch.Tensor, hi: torch.Tensor, mu: torch.Tensor, log_s: torch.Tensor) -> torch.Tensor:
+    """log(sigmoid((hi - mu) / s) - sigmoid((lo - mu) / s)), stable (float64)."""
+    s = torch.exp(log_s)
+    a = (lo[:, None] - mu) / s
+    b = (hi[:, None] - mu) / s
+    return b - F.softplus(a) - F.softplus(b) + torch.log(-torch.expm1((a - b).clamp(max=-1e-12)))
+
+
+class LatticeRangeModel(nn.Module):
+    def __init__(self, n_slots: int, n_lasers: int = 64, width: int = 256, depth: int = 3, K: int = 5,
+                 laser_emb: int = 16):
+        super().__init__()
+        self.K = K
+        self.emb = nn.Embedding(n_lasers + 1, laser_emb)
+        d_in = n_slots * 5 + 5 + laser_emb
+        layers, d = [], d_in
+        for _ in range(depth):
+            layers += [nn.Linear(d, width), nn.GELU()]
+            d = width
+        self.mlp = nn.Sequential(*layers)
+        self.head = nn.Linear(width, 3 * K)
+        nn.init.zeros_(self.head.weight)
+        with torch.no_grad():
+            self.head.bias.zero_()
+            self.head.bias[K:2 * K] = torch.linspace(-0.5, 0.5, K) * 0.1   # spread the means a little
+            self.head.bias[2 * K:] = torch.linspace(-7.0, -2.0, K)          # scales from 0.1% to 13% of r
+
+    def forward(self, ctx: dict) -> torch.Tensor:
+        """Bits per point (float64, (N,))."""
+        x = torch.cat([ctx["f_slot"].flatten(1), ctx["f_glob"], self.emb(ctx["laser"].clamp(0, self.emb.num_embeddings - 1))], 1)
+        h = self.head(self.mlp(x)).double()
+        K = self.K
+        logit, dmu, log_s = h[:, :K], h[:, K:2 * K], h[:, 2 * K:]
+        mu = ctx["lrhat"][:, None] + dmu
+        log_s = log_s.clamp(-14.0, 3.0)
+        lp = log_bin_prob(ctx["lo"], ctx["hi"], mu, log_s)
+        lp = torch.logsumexp(F.log_softmax(logit, 1) + lp, 1)
+        return -lp.clamp_min(-30.0 * math.log(2)) / math.log(2)
