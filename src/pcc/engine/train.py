@@ -107,8 +107,10 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
             sd = torch.load(REPO_ROOT / init_from if not Path(init_from).is_absolute() else init_from,
                             map_location=device)
             missing, unexpected = model.load_state_dict(sd, strict=False)
-            if unexpected or [k for k in missing if ".ctx_s" not in k]:
+            if unexpected or [k for k in missing if ".ctx_s" not in k and ".split_q" not in k]:
                 raise RuntimeError(f"init_from mismatch: missing={missing} unexpected={unexpected}")
+            if any(".split_q" in k for k in missing):   # new split heads start as copies of the stage heads
+                model.sync_split_heads()
         model.to(device)
         np.save(centers_path, model.centers.cpu().numpy())
         print(f"[train] initialised from {init_from}", flush=True)

@@ -5,6 +5,8 @@ Differences from upstream `model.py` (behaviour with no context modules is ident
     enabled for bit-depth levels >= ``ctx_min_bitdepth``; they receive a ``LevelInfo`` with everything
     the decoder also knows at that point (coordinates, bit depth, sensor origin, parent coding cost);
   * per-node bits are returned (``return_details=True``) for diagnostics;
+  * optional node-group split of the coding stages (``node_split``, EXP-0130-, ADR-0011): at fine levels every
+    stage is coded in two sub-stages, Q1(A) -> Q1(B) -> Q2(A) -> Q2(B), and group B also sees group A's symbols;
   * parameter names are unchanged, so official checkpoints load with ``load_official_checkpoint``.
 """
 from __future__ import annotations
@@ -16,6 +18,7 @@ from typing import Callable
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torchsparse.nn as spnn
 from torchsparse import SparseTensor
 
 from . import morton as mt
@@ -58,6 +61,83 @@ def node_bits(logits: torch.Tensor, symbols: torch.Tensor) -> torch.Tensor:
     return torch.clamp(-1.0 * torch.log2(p + 1e-10), 0, 50)
 
 
+def _like(x: SparseTensor, feats: torch.Tensor) -> SparseTensor:
+    """New tensor on x's coordinates (sharing its kernel-map caches) with other features."""
+    y = SparseTensor(coords=x.coords, feats=feats, stride=x.stride, spatial_range=x.spatial_range)
+    y._caches = x._caches
+    return y
+
+
+# EXP-0130- (G07 / G08 of the 2026-12-06 proposal, ADR-0011): node-group split of the coding stages. At bit depths
+# >= node_split.min_bitdepth the nodes of a level are split into groups A and B by a rule on decoded information,
+# and each stage is coded in two sub-stages: Q1(A) -> Q1(B) -> Q2(A) -> Q2(B). Group B's prediction of a stage also
+# sees group A's symbols of that stage (decoded just before). Every sub-stage still sees everything the unsplit
+# stage saw (Q2(A) sees all of Q1), so the split only adds context; the price is two more sequential steps.
+#   morton : alternate along ELiC's Morton order of the level (a 2-colouring of the serialised node path: the
+#            nodes just before / after a B node in the sequence, usually its nearest neighbours, are in A)
+#   checker: 3D checkerboard of the level's voxel grid (x + y + z odd = B; the fixed grid split of EHEM-style
+#            grouped context models)
+#   random : pseudo-random split from a hash of the coordinates (decoder-reproducible control)
+SPLIT_RULES = ("morton", "checker", "random")
+
+
+def split_groups(coords: torch.Tensor, rule: str) -> torch.Tensor:
+    """(N,) bool, True = group B (coded second). coords: (N, 3) int coordinates of one level, Morton order."""
+    if rule == "morton":
+        return torch.arange(coords.shape[0], device=coords.device) % 2 == 1
+    if rule == "checker":
+        return coords.long().sum(dim=1) % 2 == 1
+    if rule == "random":
+        c = coords.long()
+        h = ((c[:, 0] * 73856093) ^ (c[:, 1] * 19349663) ^ (c[:, 2] * 83492791)) & 0xFFFFFFFF
+        h = (h * 0x45D9F3B) & 0xFFFFFFFF
+        return (h >> 15) & 1 == 1
+    raise ValueError(f"node_split rule {rule!r}; choose from {SPLIT_RULES}")
+
+
+class SplitCarrier(nn.Module):
+    """x + conv1(relu(conv0(x))), conv1 zero-initialised: the identity at init (no final ReLU, unlike ResNetV1)."""
+
+    def __init__(self, channels: int, kernel_size: int):
+        super().__init__()
+        self.conv0 = spnn.Conv3d(channels, channels, kernel_size)
+        self.conv1 = spnn.Conv3d(channels, channels, kernel_size)
+        self.relu = spnn.ReLU(True)
+        nn.init.zeros_(self.conv1.kernel)
+
+    def forward(self, x: SparseTensor) -> SparseTensor:
+        h = self.conv1(self.relu(self.conv0(x)))
+        return _like(x, x.feats + h.feats)
+
+
+class NodeSplitHead(nn.Module):
+    """Sub-stage B of one stage: (features of the stage, group A's decoded symbols) -> logits for group B.
+
+    Group A's symbols enter as a 17-way embedding (16 symbols + "not decoded yet" for group B), a residual sparse
+    conv block and optional context modules (e.g. a Morton window GFA) carry them to the B nodes, and a head of the
+    stage's shape (initialised as a copy of the stage's own head) predicts. Embedding and conv block start at zero,
+    so an untrained split model codes exactly like the unsplit one. inject=False (capacity control): the same path
+    without A's symbols.
+    """
+
+    def __init__(self, channels: int, kernel_size: int, ctx: nn.Module | None = None):
+        super().__init__()
+        self.emb = nn.Embedding(17, channels)
+        nn.init.zeros_(self.emb.weight)
+        self.carrier = SplitCarrier(channels, kernel_size)
+        self.ctx = ctx
+        self.pred = OccGroupPredNet(channels)
+
+    def forward(self, x: SparseTensor, sym: torch.Tensor, mask: torch.Tensor, inject: bool, level) -> torch.Tensor:
+        sym = sym.long()
+        inj = torch.where(mask, torch.full_like(sym, 16), sym) if inject else torch.full_like(sym, 16)
+        y = self.carrier(_like(x, x.feats + self.emb(inj)))
+        f = y.feats
+        if self.ctx is not None and level is not None:
+            f = self.ctx(f, level)
+        return self.pred(f)
+
+
 class ELiCCore(nn.Module):
     """One coding network of the Bag-of-Encoders (upstream ``ELiCv1_Core``) with context hooks."""
 
@@ -83,6 +163,10 @@ class ELiCCore(nn.Module):
         self.ctx_s0 = ctx_s0
         self.ctx_s1 = ctx_s1
         self.ctx_s2 = ctx_s2
+        # node-group split (attached by ELiC when configured; None keeps the state dict of plain ELiC)
+        self.split_q1: NodeSplitHead | None = None
+        self.split_q2: NodeSplitHead | None = None
+        self.split_inject = True
 
     # The three stages are exposed separately so that the real codec (pcc.coding.codec) can interleave
     # them with arithmetic coding exactly like upstream compress.py / decompress.py.
@@ -121,9 +205,24 @@ class ELiCCore(nn.Module):
             return self.ctx_s2(x.feats, level)
         return x.feats
 
-    def forward(self, x_C, x_O_s0, x_O_s1, feats_prop=None, level: LevelInfo | None = None):
+    def split_logits(self, stage: int, x, sym, mask, level, base):
+        """Sub-stage B of `stage` (0 = Q1, 1 = Q2): logits of every node, group B's replaced by the split head.
+
+        x: the stage's SparseTensor as returned by stage1 / stage2 (call before the next stage changes it);
+        sym: the stage's symbols, only group A's are read (group B's may hold anything, e.g. zeros while decoding).
+        """
+        head = self.split_q1 if stage == 0 else self.split_q2
+        lg = head(x, sym, mask, self.split_inject, level)
+        return torch.where(mask[:, None], lg.to(base.dtype), base)
+
+    def forward(self, x_C, x_O_s0, x_O_s1, feats_prop=None, level: LevelInfo | None = None, split=None):
+        """split: None, or (mask, level) - group B mask (N,) and the LevelInfo for the split heads' context modules."""
         x, logits_s0 = self.stage1(x_C, feats_prop, level)
+        if split is not None:
+            logits_s0 = self.split_logits(0, x, x_O_s0, split[0], split[1], logits_s0)
         x, logits_s1 = self.stage2(x, x_O_s0, level)
+        if split is not None:
+            logits_s1 = self.split_logits(1, x, x_O_s1, split[0], split[1], logits_s1)
         feats = self.stage3(x, x_O_s1, level)
         return node_bits(logits_s0, x_O_s0), node_bits(logits_s1, x_O_s1), feats
 
@@ -169,7 +268,8 @@ class ELiC(nn.Module):
 
     def __init__(self, channels: int = 32, kernel_size: int = 3, K: int = 5,
                  ctx_builder: CtxBuilder | None = None, ctx_min_bitdepth: int = 99,
-                 octant_grouping: str = "nibble"):
+                 octant_grouping: str = "nibble", node_split: dict | None = None,
+                 split_ctx_builder: CtxBuilder | None = None):
         super().__init__()
         self.channels, self.kernel_size, self.K = channels, kernel_size, K
         self.ctx_min_bitdepth = ctx_min_bitdepth
@@ -189,6 +289,40 @@ class ELiC(nn.Module):
                 # the base core (index K) only codes bit depths <= 6: no context modules unless used there
                 if i < K or ctx_min_bitdepth <= 6:
                     core.ctx_s0, core.ctx_s1, core.ctx_s2 = ctx_builder(channels)
+        # node-group split heads come last, so every other weight is initialised exactly as without them
+        self.node_split = None
+        if node_split:
+            rule = str(node_split.get("rule", "morton"))
+            if rule not in SPLIT_RULES:
+                raise ValueError(f"node_split rule {rule!r}; choose from {SPLIT_RULES}")
+            self.node_split = dict(rule=rule, min_bitdepth=int(node_split.get("min_bitdepth", 11)),
+                                   inject=bool(node_split.get("inject", True)))
+            for i, core in enumerate(self.BoE):
+                if i < K or self.node_split["min_bitdepth"] <= 6:
+                    c1, c2 = split_ctx_builder(channels) if split_ctx_builder is not None else (None, None)
+                    core.split_q1 = NodeSplitHead(channels, kernel_size, c1)
+                    core.split_q2 = NodeSplitHead(channels, kernel_size, c2)
+                    core.split_inject = self.node_split["inject"]
+            self.sync_split_heads()
+
+    def sync_split_heads(self) -> None:
+        """Split heads <- copies of their stage's own heads (call after loading pretrained ELiC weights)."""
+        with torch.no_grad():
+            for core in self.BoE:
+                if core.split_q1 is not None:
+                    core.split_q1.pred.load_state_dict(core.pred_net0.state_dict())
+                    core.split_q2.pred.load_state_dict(core.pred_net1.state_dict())
+
+    def split_for_level(self, core: ELiCCore, x_C: torch.Tensor, b: int, total_bitdepth: int, posq,
+                        parent_bits, level: LevelInfo | None):
+        """(group B mask, LevelInfo for the split heads) at a split level, else None. Shared by forward and codec."""
+        if self.node_split is None or b < self.node_split["min_bitdepth"] or core.split_q1 is None:
+            return None
+        mask = split_groups(x_C[:, 1:], self.node_split["rule"])
+        if level is None:
+            level = LevelInfo(coords=x_C[:, 1:], bitdepth=b, total_bitdepth=total_bitdepth, posq=posq,
+                              parent_bits=parent_bits)
+        return mask, level
 
     # ---------------------------------------------------------------- upstream helpers
     def copy_params_from_first(self, noise_std: float = 0.0) -> None:
@@ -252,12 +386,14 @@ class ELiC(nn.Module):
             if b >= self.ctx_min_bitdepth:
                 level = LevelInfo(coords=x_C[:, 1:], bitdepth=b, total_bitdepth=total_bitdepth,
                                   posq=posq, parent_bits=parent_bits)
-            bits_s0, bits_s1, feats = self.BoE[enc_idx](x_C, x_O_s0, x_O_s1, feats_prop, level)
+            split = self.split_for_level(self.BoE[enc_idx], x_C, b, total_bitdepth, posq, parent_bits, level)
+            bits_s0, bits_s1, feats = self.BoE[enc_idx](x_C, x_O_s0, x_O_s1, feats_prop, level, split)
             total_bits = total_bits + bits_s0.sum() + bits_s1.sum()
             nb = (bits_s0 + bits_s1).detach()
             if return_details:
                 details.append(dict(bitdepth=b, enc_idx=enc_idx, coords=x_C[:, 1:], occ=x_O,
-                                    bits_s0=bits_s0.detach(), bits_s1=bits_s1.detach(), parent_bits=parent_bits))
+                                    bits_s0=bits_s0.detach(), bits_s1=bits_s1.detach(), parent_bits=parent_bits,
+                                    group_b=None if split is None else split[0]))
             feats_prop = mt.upscale_feature(x_O, feats)
             parent_bits = mt.upscale_feature(x_O, nb[:, None]).squeeze(1)
         out = dict(bits=total_bits, n_points=n_in, bpp=total_bits / n_in, total_bitdepth=total_bitdepth)
@@ -271,6 +407,7 @@ def load_official_checkpoint(model: ELiC, path: str, map_location="cpu") -> None
     sd = torch.load(path, map_location=map_location)
     sd = {k: v for k, v in sd.items() if not k.startswith(("fog.", "fcg."))}
     missing, unexpected = model.load_state_dict(sd, strict=False)
-    missing = [k for k in missing if ".ctx_s" not in k]  # context modules are new
+    missing = [k for k in missing if ".ctx_s" not in k and ".split_q" not in k]  # context / split modules are new
     if missing or unexpected:
         raise RuntimeError(f"checkpoint mismatch: missing={missing} unexpected={unexpected}")
+    model.sync_split_heads()

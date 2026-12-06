@@ -1,0 +1,7 @@
+base: configs/experiments/EXP-0130_dev_W1_parity_k5_split_morton.yaml
+exp_id: EXP-0131
+description: "EXP-B0: as EXP-0130 but group B = odd cells of the level's 3D checkerboard (x + y + z odd; the fixed grid split of grouped-context models such as EHEM) instead of the odd positions of the Morton order. Does a split along the serialised node path (0130) beat the grid split on sparse LiDAR, where most fine-level nodes have no occupied 3^3 neighbour?"
+tags: [scratch, G07, G08, ADR-0011, node-split, EXP-B, checkerboard]
+model:
+  node_split:
+    rule: checker

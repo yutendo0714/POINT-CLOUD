@@ -1,0 +1,5 @@
+base: configs/experiments/EXP-0130_dev_W1_parity_k5_split_morton.yaml
+exp_id: EXP-0134
+seed: 1
+description: "Seed check of EXP-0130 (node-group split, Morton-alternating groups, on W1 + parity + 5^3). Pair: 0126 (the unsplit model, seed 1)"
+tags: [scratch, G07, G08, ADR-0011, node-split, EXP-B, seed-replicate]

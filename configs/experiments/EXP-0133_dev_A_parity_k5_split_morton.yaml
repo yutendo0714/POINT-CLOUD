@@ -1,0 +1,9 @@
+base: configs/experiments/EXP-0106_dev_A_parity_k5.yaml
+exp_id: EXP-0133
+group: M5-graph-principle
+description: "EXP-B0 without any GFA: the strong base alone (0106: parity + 5^3) + the node-group split of EXP-0130 (Morton-alternating groups, b >= 11), group A's symbols carried to group B by a 5^3 residual conv block only. Does the split need a long-range carrier on sparse fine levels? Pairs: 0106 / 0111 (no split), 0130 (with the window GFA carrier)"
+tags: [scratch, G07, G08, ADR-0011, node-split, EXP-B, no-gfa]
+model:
+  node_split:
+    rule: morton
+    min_bitdepth: 11

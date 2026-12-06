@@ -4,6 +4,8 @@ Bitstream layout (as upstream compress.py, plus explicit level count):
   posQ (int16) | n_base (int8) | base coords (n_base x 3, int8, bit depth 2) | n_levels (uint8)
   | encoder index per level (uint8 x n_levels) | arithmetic-coded payload
 Per level: Q1 = O & 0xF then Q2 = O >> 4 are coded with 16-symbol CDFs (upstream 16-bit AC, csrc/).
+With a node-group split (model.node_split, ADR-0011) a split level codes Q1(A), Q1(B), Q2(A), Q2(B) as four chunks;
+group B's CDFs are computed after group A's symbols of the stage are decoded.
 
 The decoder rebuilds every level's coordinates (Morton-order-preserving upscaling), features, sensor
 origin (posQ, number of levels) and parent coding costs exactly as the encoder did, so context modules
@@ -54,6 +56,36 @@ def _level_info(model: ELiC, coords, b, B, posq, parent_bits):
     return LevelInfo(coords=coords, bitdepth=b, total_bitdepth=B, posq=float(posq), parent_bits=parent_bits)
 
 
+def _encode_stage(enc, core, stage: int, x, lg, sym, split):
+    """Code one stage's symbols (one chunk, or group A then group B). Returns the logits used for every node."""
+    if split is None:
+        enc.encode_chunk(cdf16(lg), sym.to(torch.int16).cpu())
+        return lg
+    mask, lvl = split
+    a = ~mask
+    if a.any():
+        enc.encode_chunk(cdf16(lg[a]), sym[a].to(torch.int16).cpu())
+    lg = core.split_logits(stage, x, sym, mask, lvl, lg)   # reads group A's symbols only
+    if mask.any():
+        enc.encode_chunk(cdf16(lg[mask]), sym[mask].to(torch.int16).cpu())
+    return lg
+
+
+def _decode_stage(dec, core, stage: int, x, lg, split, device):
+    """Inverse of _encode_stage -> (symbols (N,) long, logits)."""
+    if split is None:
+        return dec.decode_chunk(cdf16(lg)).to(device).long(), lg
+    mask, lvl = split
+    a = ~mask
+    sym = torch.zeros(lg.shape[0], dtype=torch.long, device=device)
+    if a.any():
+        sym[a] = dec.decode_chunk(cdf16(lg[a])).to(device).long()
+    lg = core.split_logits(stage, x, sym, mask, lvl, lg)   # group B's entries of sym are still placeholders
+    if mask.any():
+        sym[mask] = dec.decode_chunk(cdf16(lg[mask])).to(device).long()
+    return sym, lg
+
+
 @torch.no_grad()
 def encode(model: ELiC, bxyz: torch.Tensor, posq: int) -> bytes:
     levels = model.build_hierarchy(bxyz)
@@ -69,10 +101,12 @@ def encode(model: ELiC, bxyz: torch.Tensor, posq: int) -> bytes:
         k = model.K if b <= 6 else model.select_encoder_index(s0, s1)
         core = model.BoE[k]
         level = _level_info(model, x_C[:, 1:], b, B, posq, parent_bits)
+        split = model.split_for_level(core, x_C, b, B, float(posq), parent_bits, level) \
+            if hasattr(model, "split_for_level") else None
         x, lg0 = core.stage1(x_C, feats_prop, level)
-        enc.encode_chunk(cdf16(lg0), s0.to(torch.int16).cpu())
+        lg0 = _encode_stage(enc, core, 0, x, lg0, s0, split)
         x, lg1 = core.stage2(x, s0, level)
-        enc.encode_chunk(cdf16(lg1), s1.to(torch.int16).cpu())
+        lg1 = _encode_stage(enc, core, 1, x, lg1, s1, split)
         enc_idx.append(k)
         if i < len(levels) - 1:
             feats_prop = mt.upscale_feature(x_O, core.stage3(x, s1, level))
@@ -106,10 +140,12 @@ def decode(model: ELiC, data: bytes, device: str = "cuda") -> tuple[torch.Tensor
         b = 2 + i
         core = model.BoE[k]
         level = _level_info(model, x_C[:, 1:], b, B, posq, parent_bits)
+        split = model.split_for_level(core, x_C, b, B, float(posq), parent_bits, level) \
+            if hasattr(model, "split_for_level") else None
         x, lg0 = core.stage1(x_C, feats_prop, level)
-        s0 = dec.decode_chunk(cdf16(lg0)).to(device).long()
+        s0, lg0 = _decode_stage(dec, core, 0, x, lg0, split, device)
         x, lg1 = core.stage2(x, s0, level)
-        s1 = dec.decode_chunk(cdf16(lg1)).to(device).long()
+        s1, lg1 = _decode_stage(dec, core, 1, x, lg1, split, device)
         x_O = (s1 * 16 + s0).int()
         if getattr(model, "octant_grouping", "nibble") != "nibble":
             x_O = merge_occupancy(s0, s1, model.octant_grouping, model.occ_inv)

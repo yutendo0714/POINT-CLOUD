@@ -1,0 +1,6 @@
+base: configs/experiments/EXP-0123_dev_W1_parity_k5.yaml
+exp_id: EXP-0135
+group: M5-graph-principle
+seed: 2
+description: "Third seed of the reference model of phase 2 (EXP-0123: W1 + parity + 5^3, -10.70%; seed 1 = EXP-0126): the spread of the baseline that the graph-principle variants (EXP-0130-) must beat"
+tags: [scratch, HB-69, ADR-0011, window-gfa, rope, combination, seed-replicate, baseline]

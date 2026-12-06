@@ -1,0 +1,10 @@
+base: configs/experiments/EXP-0123_dev_W1_parity_k5.yaml
+exp_id: EXP-0130
+group: M5-graph-principle
+description: "EXP-B0 (G07 / G08 of the 12/6 proposal, ADR-0011): node-group split of the coding stages on the best model (0123: W1 + parity + 5^3). At b >= 11 every stage is coded in two sub-stages, Q1(A) -> Q1(B) -> Q2(A) -> Q2(B); group B = odd positions of the level's Morton order and also sees group A's symbols of the stage, carried by a 5^3 residual conv block + one Morton window GFA. Pairs: 0123 / 0126 (no split), 0131 (checkerboard split), 0132 (same path without A's symbols: capacity control)"
+tags: [scratch, G07, G08, ADR-0011, node-split, EXP-B]
+model:
+  node_split:
+    rule: morton
+    min_bitdepth: 11
+    ctx: [{name: gfa_window, order: morton, geometry: rope}]

@@ -1,0 +1,7 @@
+base: configs/experiments/EXP-0130_dev_W1_parity_k5_split_morton.yaml
+exp_id: EXP-0132
+description: "EXP-B0 capacity control: the same split path and parameters as EXP-0130 (group B through an extra 5^3 conv block + Morton window GFA + own head) but without group A's symbols (inject: false). 0130 - 0132 = the value of the decoded symbols; 0132 - 0123 = the value of the extra layers"
+tags: [scratch, G07, G08, ADR-0011, node-split, EXP-B, control]
+model:
+  node_split:
+    inject: false

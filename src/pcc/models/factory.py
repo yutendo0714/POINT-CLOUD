@@ -26,9 +26,20 @@ def build_model(mcfg: dict):
                     ctx_builder=builder, ctx_min_bitdepth=min_b)
     if name != "elic":
         raise ValueError(f"unknown model {name!r}")
+    # node_split (EXP-0130-, ADR-0011): {rule: morton | checker | random, min_bitdepth: 11, inject: true,
+    #   ctx: <context module(s) on the path that carries group A's symbols to group B, same form as a ctx site>}
+    ns = mcfg.get("node_split")
+    split_builder = None
+    if ns and ns.get("ctx"):
+        from pcc.models.context import _build_site
+
+        spec = ns["ctx"]
+        split_builder = lambda c: (_build_site(spec, c), _build_site(spec, c))  # noqa: E731  (Q1(B), Q2(B))
     return ELiC(channels=int(mcfg.get("channels", 32)), kernel_size=int(mcfg.get("kernel_size", 3)),
                 K=int(mcfg.get("K", 5)), ctx_builder=builder, ctx_min_bitdepth=min_b,
-                octant_grouping=str(mcfg.get("octant_grouping", "nibble")))
+                octant_grouping=str(mcfg.get("octant_grouping", "nibble")),
+                node_split={k: v for k, v in ns.items() if k != "ctx"} if ns else None,
+                split_ctx_builder=split_builder)
 
 
 def _build_offset(mcfg: dict):
