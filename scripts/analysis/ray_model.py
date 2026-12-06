@@ -47,6 +47,35 @@ def ent(sym, ctx=None):
     return float((-(cj * np.log2(cj)).sum() + (cc * np.log2(cc)).sum()) / len(sym))
 
 
+def adaptive_bits(sym, ctx=None, alpha=0.5):
+    """Code length (bits per symbol) of an adaptive context model: per context, counts updated after every symbol
+    (KT / Laplace estimator with pseudo-count alpha over the observed alphabet), symbols in the given order -
+    what a real adaptive arithmetic coder pays, learning cost included."""
+    sym = np.asarray(sym).reshape(len(sym), -1)
+    _, s_id = np.unique(sym, axis=0, return_inverse=True)
+    A = int(s_id.max()) + 1
+    if ctx is None:
+        c_id = np.zeros(len(sym), dtype=np.int64)
+    else:
+        _, c_id = np.unique(np.asarray(ctx).reshape(len(sym), -1), axis=0, return_inverse=True)
+    key = c_id.astype(np.int64) * A + s_id
+    # count of (ctx, sym) and of ctx seen before each position
+    order = np.argsort(key, kind="stable")
+    seen_cs = np.empty(len(key), dtype=np.int64)
+    ks = key[order]
+    start = np.r_[0, np.where(np.diff(ks) != 0)[0] + 1]
+    rank = np.arange(len(ks)) - np.repeat(start, np.diff(np.r_[start, len(ks)]))
+    seen_cs[order] = rank
+    order_c = np.argsort(c_id, kind="stable")
+    cs_ = c_id[order_c]
+    start_c = np.r_[0, np.where(np.diff(cs_) != 0)[0] + 1]
+    rank_c = np.arange(len(cs_)) - np.repeat(start_c, np.diff(np.r_[start_c, len(cs_)]))
+    seen_c = np.empty(len(c_id), dtype=np.int64)
+    seen_c[order_c] = rank_c
+    p = (seen_cs + alpha) / (seen_c + alpha * A)
+    return float(-np.log2(p).mean())
+
+
 def slab(o, d, vmin, vmax):
     with np.errstate(divide="ignore", invalid="ignore"):
         t1 = (vmin - o) / d
@@ -85,7 +114,8 @@ def frame_analysis(path, posqs, M, order="raster"):
     cls, prev, since = np.array(cls), np.array(prev), np.array(since)
     n_first = len(starts)
     out["step_class_bits"] = dict(h0=ent(cls) * len(cls) / len(p), h_prev=ent(cls, prev) * len(cls) / len(p),
-                                  h_prev_since=ent(cls, np.c_[prev, since]) * len(cls) / len(p))
+                                  h_prev_since=ent(cls, np.c_[prev, since]) * len(cls) / len(p),
+                                  adaptive_prev_since=adaptive_bits(cls, np.c_[prev, since]) * len(cls) / len(p))
     out["side_info_bits_per_point"] = float((5 * 16 + n_first * (16 + 2 * 16)) / len(p))   # motion, th0, cones
     out["posq"] = {}
     for posq in posqs:
@@ -93,6 +123,7 @@ def frame_analysis(path, posqs, M, order="raster"):
         cen = (vox * posq - OFF_MM) / 1000
         qd = undo_motion(m, cen, tproxy(np.arctan2(cen[:, 1], cen[:, 0])))
         pred = np.zeros(len(p))
+        spr = np.ones(len(p))
         for s, e in zip(starts, ends):
             tk = th_true[s:e]
             nom = tk[0] + UNIT * u[s:e]
@@ -109,10 +140,12 @@ def frame_analysis(path, posqs, M, order="raster"):
                 par_n = j % 2
                 dec = (par_n < par_t) | ((par_n == par_t) & (j < np.arange(n_)[:, None]))
                 win[~dec] = np.nan
-            pr = np.nanmedian(win, axis=1) + UNIT * u[s:e]
+            med = np.nanmedian(win, axis=1)
+            pr = med + UNIT * u[s:e]
             pr[0] = tk[0]
             pr = np.where(np.isfinite(pr), pr, tk[0] + UNIT * u[s:e])
             pred[s:e] = pr
+            spr[s:e] = np.nan_to_num(np.nanmedian(np.abs(win - med[:, None]), axis=1), nan=1.0)
         err_az = np.angle(np.exp(1j * (pred - th_true)))
         dsen = np.c_[np.cos(pred), np.sin(pred), a[laser]]
         dsen /= np.linalg.norm(dsen, axis=1, keepdims=True)
@@ -131,10 +164,18 @@ def frame_analysis(path, posqs, M, order="raster"):
         fbin = np.clip(np.floor((frac + 0.5) * 6), 0, 5).astype(int)
         rbin = np.clip(np.floor(np.log2(np.maximum(s_true, 1.0))), 0, 5).astype(int)
         h = ent(delta, np.c_[fbin, rbin])
+        # realistic: adaptive coder, delta factorised per axis (clipped to +-1; +-2 is < 0.1% and would need an escape),
+        # contexts: the axis's crossing bin, range bin, the spread of the decoded azimuth offsets in voxel units
+        d1 = np.clip(vox - vp, -1, 1).astype(int)
+        ubin = np.clip(np.floor(np.log2(np.maximum(spr / ((posq / 1000) / np.maximum(s_true, 0.5)), 1e-3) * 8)), 0, 4).astype(int)
+        h_fact = (adaptive_bits(d1[:, 0], np.c_[fbin[:, 0], rbin, ubin]) +
+                  adaptive_bits(d1[:, 1], np.c_[fbin[:, 1], rbin, ubin, d1[:, 0] != 0]) +
+                  adaptive_bits(d1[:, 2], np.c_[fbin[:, 2], rbin, ubin, (d1[:, 0] != 0) | (d1[:, 1] != 0)]))
         out["posq"][f"{posq:g}"] = dict(
             az_err_mrad=dict(zip(["p50", "p90"], np.percentile(np.abs(err_az) * 1e3, [50, 90]).tolist())),
             delta_nonzero=float((delta != 0).any(1).mean()), lateral_bits=h,
-            lateral_bits_no_ctx=ent(delta))
+            lateral_bits_no_ctx=ent(delta), lateral_bits_adaptive=adaptive_bits(delta, np.c_[fbin, rbin]),
+            lateral_bits_fact=h_fact)
     return out
 
 
@@ -161,10 +202,11 @@ def main():
     R = list(res.values())
     summ = dict(elev_p50=float(np.mean([r["elev_resid_mrad"]["p50"] for r in R])),
                 step_class_bits=float(np.mean([r["step_class_bits"]["h_prev_since"] for r in R])),
+                step_class_bits_adaptive=float(np.mean([r["step_class_bits"]["adaptive_prev_since"] for r in R])),
                 step_class_bits_h0=float(np.mean([r["step_class_bits"]["h0"] for r in R])),
                 side_info_bits=float(np.mean([r["side_info_bits_per_point"] for r in R])))
     for k in R[0]["posq"]:
-        summ[f"q{k}"] = {mm: float(np.mean([r["posq"][k][mm] for r in R])) for mm in ["delta_nonzero", "lateral_bits", "lateral_bits_no_ctx"]}
+        summ[f"q{k}"] = {mm: float(np.mean([r["posq"][k][mm] for r in R])) for mm in ["delta_nonzero", "lateral_bits", "lateral_bits_no_ctx", "lateral_bits_adaptive", "lateral_bits_fact"]}
         summ[f"q{k}"]["az_err_p50"] = float(np.mean([r["posq"][k]["az_err_mrad"]["p50"] for r in R]))
     print("summary", json.dumps(summ), flush=True)
     if args.out:
