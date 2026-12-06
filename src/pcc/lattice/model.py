@@ -132,13 +132,13 @@ class LatticeRangeModel(nn.Module):
     graph at depth edges). Invalid slots get no weight."""
 
     def __init__(self, n_slots: int, n_lasers: int = 64, width: int = 256, depth: int = 3, K: int = 5,
-                 laser_emb: int = 16, anchors: bool = False):
+                 laser_emb: int = 16, anchors: bool = False, n_glob: int = 5):
         super().__init__()
         self.K = K
         self.n_slots = n_slots
         self.anchors = anchors
         self.emb = nn.Embedding(n_lasers + 1, laser_emb)
-        d_in = n_slots * 5 + 5 + laser_emb
+        d_in = n_slots * 5 + n_glob + laser_emb
         layers, d = [], d_in
         for _ in range(depth):
             layers += [nn.Linear(d, width), nn.GELU()]

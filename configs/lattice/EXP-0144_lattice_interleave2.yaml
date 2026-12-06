@@ -1,0 +1,7 @@
+base: configs/lattice/_lattice_base.yaml
+exp_id: EXP-0144
+description: "Decoding order defined by the acquisition graph: the even lasers first (raster), then the odd lasers, which see the decoded rings above and below (interpolation). Same model and budget as EXP-0138 (raster), slots for the rows +-1 and +-2 (valid only if decoded before the target)."
+tags: [HB-87, lattice, acquisition-graph, order, interleave, G07]
+model:
+  rows_above: [[1, [-3, -2, -1, 0, 1, 2]], [2, [-2, -1, 0, 1]], [-1, [-3, -2, -1, 0, 1, 2]], [-2, [-2, -1, 0, 1]]]
+  order: interleave2
