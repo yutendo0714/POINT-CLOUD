@@ -50,6 +50,10 @@ scripts/tmux/launch.sh pcc-exp-0141 outputs/logs/exp/EXP-0141_$TS.log bash -c \
   "source env/activate.sh && python scripts/train.py configs/experiments/EXP-0141_ft0123_control.yaml"
 ```
 
+## 次に置く対照（0147 が効いたら）
+- EXP-0150（予定）: 0147 と同じモジュールで、光線を「センサの原点からノードの中心へ向かう直線」に替える（発射の格子の情報なし）。グラフなしの対照: 0147 − 0150 が取得のグラフ（レーザー × 発射）の情報の効き、0150 − 0141 が特徴と容量の効き。
+- 段の種類の費用（0.4〜0.6 bpp）を差し引いて判断する。ゼロからの学習（ADR-0005、seed 2 本）に進むのは、差し引いても posQ 4 で 2% 以上少ないとき。
+
 ## 結果（途中）
 格子の距離の部分（dev の検証、200 フレーム、bit / 入力の点）:
 
