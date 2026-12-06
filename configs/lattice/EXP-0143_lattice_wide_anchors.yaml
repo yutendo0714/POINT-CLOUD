@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0142_lattice_wide.yaml
+exp_id: EXP-0143
+description: "EXP-0142 + neighbour-anchored mixture components: one component per graph neighbour, centred at its position projected on the target ray - the model picks which edge of the acquisition graph the point's surface continues along (a soft graph cut at depth edges)."
+tags: [HB-87, lattice, acquisition-graph, raster, wide, anchors, graph-cut]
+model:
+  anchors: true

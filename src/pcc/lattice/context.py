@@ -142,4 +142,4 @@ def build_context(b: dict, posq: float, prev: int = 4,
     lo = torch.log(((e - 0.5) * dr).clamp_min(1e-4))
     hi = torch.log((e + 0.5) * dr)
     return dict(f_slot=f_slot.float(), f_glob=f_glob.float(), laser=laser, lrhat=lshat, lo=lo, hi=hi, n=N,
-                th_err=wrap_pi(th_pred - torch.atan2(qt[:, 1], qt[:, 0])))
+                ls_nb=ls_nb, ok=ok, th_err=wrap_pi(th_pred - torch.atan2(qt[:, 1], qt[:, 0])))

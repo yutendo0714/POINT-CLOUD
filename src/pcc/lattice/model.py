@@ -126,10 +126,17 @@ def log_bin_prob(lo: torch.Tensor, hi: torch.Tensor, mu: torch.Tensor, log_s: to
 
 
 class LatticeRangeModel(nn.Module):
+    """anchors=True (EXP-0143): besides the K free components (around the base prediction), one component per
+    neighbour slot, centred at that neighbour's position projected on the target ray (plus a small learned offset):
+    the model chooses which edge of the acquisition graph the point's surface continues along (a soft cut of the
+    graph at depth edges). Invalid slots get no weight."""
+
     def __init__(self, n_slots: int, n_lasers: int = 64, width: int = 256, depth: int = 3, K: int = 5,
-                 laser_emb: int = 16):
+                 laser_emb: int = 16, anchors: bool = False):
         super().__init__()
         self.K = K
+        self.n_slots = n_slots
+        self.anchors = anchors
         self.emb = nn.Embedding(n_lasers + 1, laser_emb)
         d_in = n_slots * 5 + 5 + laser_emb
         layers, d = [], d_in
@@ -143,14 +150,30 @@ class LatticeRangeModel(nn.Module):
             self.head.bias.zero_()
             self.head.bias[K:2 * K] = torch.linspace(-0.5, 0.5, K) * 0.1   # spread the means a little
             self.head.bias[2 * K:] = torch.linspace(-7.0, -2.0, K)          # scales from 0.1% to 13% of r
+        if anchors:
+            self.anchor_head = nn.Linear(width, 3 * n_slots)                # weight logit, offset, log scale per slot
+            nn.init.zeros_(self.anchor_head.weight)
+            with torch.no_grad():
+                self.anchor_head.bias.zero_()
+                self.anchor_head.bias[:n_slots] = -2.0
+                self.anchor_head.bias[2 * n_slots:] = -5.0
 
     def forward(self, ctx: dict) -> torch.Tensor:
         """Bits per point (float64, (N,))."""
         x = torch.cat([ctx["f_slot"].flatten(1), ctx["f_glob"], self.emb(ctx["laser"].clamp(0, self.emb.num_embeddings - 1))], 1)
-        h = self.head(self.mlp(x)).double()
+        z = self.mlp(x)
+        h = self.head(z).double()
         K = self.K
         logit, dmu, log_s = h[:, :K], h[:, K:2 * K], h[:, 2 * K:]
         mu = ctx["lrhat"][:, None] + dmu
+        if self.anchors:
+            S = self.n_slots
+            ha = self.anchor_head(z).double()
+            a_logit = ha[:, :S].masked_fill(~ctx["ok"], float("-inf"))
+            a_mu = ctx["ls_nb"] + 0.01 * torch.tanh(ha[:, S:2 * S])          # within 1% of the neighbour's range
+            logit = torch.cat([logit, a_logit], 1)
+            mu = torch.cat([mu, a_mu], 1)
+            log_s = torch.cat([log_s, ha[:, 2 * S:]], 1)
         log_s = log_s.clamp(-14.0, 3.0)
         lp = log_bin_prob(ctx["lo"], ctx["hi"], mu, log_s)
         lp = torch.logsumexp(F.log_softmax(logit, 1) + lp, 1)

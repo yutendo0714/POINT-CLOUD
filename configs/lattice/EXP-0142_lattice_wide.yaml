@@ -1,0 +1,10 @@
+base: configs/lattice/_lattice_base.yaml
+exp_id: EXP-0142
+description: "Wider context on the acquisition graph (capacity control of EXP-0143): 8 previous firings + 12 / 8 / 4 nearest of the three lasers above (32 slots), MLP 512 x 4, 8 free mixture components, no anchors."
+tags: [HB-87, lattice, acquisition-graph, raster, wide]
+model:
+  prev: 8
+  rows_above: [[1, [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5]], [2, [-4, -3, -2, -1, 0, 1, 2, 3]], [3, [-2, -1, 0, 1]]]
+  width: 512
+  depth: 4
+  K: 8
