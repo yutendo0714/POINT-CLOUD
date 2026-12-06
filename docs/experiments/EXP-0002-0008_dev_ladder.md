@@ -63,7 +63,8 @@
 | C1g + 大域格子 64 から似た 4 つ（HB-37b） | 0070（0） | 11.193（−7.06%） | 6.957（−2.64%） | 2.919（−0.28%） | −3.37% | [c6wi8mu5](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/c6wi8mu5) |
 | C1g の距離で z を 4 倍（異方的な距離、HB-39） | 0071（0） | 10.945（−9.12%） | 6.878（−3.74%） | 2.910（−0.58%） | −4.54% | [fdbmze7m](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/fdbmze7m) |
 | **A + 市松模様 + 5³（GFA なし、筋「GLIC 以外の改良」 の重ね合わせ）** | 0106（0） | 11.290（−6.25%） | 6.773（−5.20%） | 2.814（−3.88%） | **−5.12%** | [i0lg3g2u](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/i0lg3g2u) |
-| **C1g を 2 層 + 市松模様 + 5³（最良、HB-36 × HB-19 × HB-48）** | 0107（0） | **10.295（−14.52%）** | **6.491（−9.16%）** | 2.773（−5.25%） | **−9.72%** | [hr665jei](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/hr665jei) |
+| **窓 GFA W1 + 市松模様 + 5³（最良、2026-12-06）** | 0123（0） | **10.202（−15.29%）** | **6.404（−10.37%）** | **2.746（−6.19%）** | **−10.70%** | [ry7l3tsh](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ry7l3tsh) |
+| **C1g を 2 層 + 市松模様 + 5³（HB-36 × HB-19 × HB-48）** | 0107（0） | 10.295（−14.52%） | 6.491（−9.16%） | 2.773（−5.25%） | **−9.72%** | [hr665jei](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/hr665jei) |
 | **最良の形 + 5³ の seed 1** | 0113（1） | 10.300（−14.47%） | 6.514（−8.83%） | 2.782（−4.96%） | −9.51% | [4auywl9m](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/4auywl9m) |
 | A + 市松模様 + 5³（GFA なし）の seed 1 | 0111（1） | 11.267（−6.44%） | 6.749（−5.55%） | 2.803（−4.23%） | −5.41% | [ybgapekm](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ybgapekm) |
 | C1g の距離で z を 0.25 倍（HB-39） | 0072（0） | 11.081（−7.99%） | 6.915（−3.22%） | 2.914（−0.47%） | −3.94% | [k2eefb03](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/k2eefb03) |
@@ -72,6 +73,14 @@
 | 窓 GFA W3: W2 + 特徴の差で窓の予算を配る（何点） | 0118（0） | 10.853（−9.88%） | 6.755（−5.46%） | 2.881（−1.59%） | −5.71% | [5es1ez8x](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/5es1ez8x) |
 | 窓 GFA W1 + 2 次のモーメント（HB-70） | 0119（0） | 10.795（−10.37%） | 6.712（−6.06%） | 2.869（−1.99%） | −6.20% | [rafkkgpp](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/rafkkgpp) |
 | 窓 GFA W1 を、選ぶ数をランダムにして学習（Oracle 用、評価は全部の鍵） | 0120（0） | 11.026（−8.45%） | 6.807（−4.73%） | 2.885（−1.43%） | −4.92% | [dae977zo](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/dae977zo) |
+| **窓 GFA: Morton の窓 × 2（W1 の対照）** | 0121（0） | 10.712（−11.06%） | 6.721（−5.94%） | 2.866（−2.11%） | **−6.44%** | [ya43r3xd](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ya43r3xd) |
+| 窓 GFA: 走査の窓 × 2（W1 の対照） | 0122（0） | 11.510（−4.43%） | 6.908（−3.32%） | 2.888（−1.36%） | −3.04% | [vfuhmgch](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/vfuhmgch) |
+| 窓 GFA W0: Morton の窓 1 層 | 0115（0） | 10.970（−8.91%） | 6.789（−4.99%） | 2.878（−1.67%） | −5.24% | [fwllysts](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/fwllysts) |
+| 窓 GFA W1 + 特徴と相対位置の積（HB-77） | 0124（0） | 10.879（−9.67%） | 6.728（−5.83%） | 2.866（−2.08%） | −5.91% | [l8a2v4s8](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/l8a2v4s8) |
+| C1g + 球面の多周波 RoPE（HB-47） | 0077（0） | 10.782（−10.48%） | 6.822（−4.52%） | 2.900（−0.92%） | −5.39% | [eexcdcwz](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/eexcdcwz) |
+| C1g の文脈モジュールだけ学習率 3 倍（HB-30） | 0059（0） | 10.798（−10.34%） | 6.842（−4.24%） | 2.908（−0.65%） | −5.16% | [wdt3295e](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/wdt3295e) |
+| C1g を球面座標の距離で選ぶ（HB-40） | 0073（0） | 10.988（−8.76%） | 6.894（−3.51%） | 2.910（−0.59%） | −4.35% | [um4utss0](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/um4utss0) |
+| GLIC に忠実な形 + 位置メッセージ（HB-35） | 0066（0） | 11.423（−5.15%） | 6.968（−2.47%） | 2.911（−0.57%） | −2.75% | [r987rlgn](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/r987rlgn) |
 | ELiC-Large（D=64、HB-21） | 0049（0） | 11.308（−6.11%） | 6.753（−5.48%） | 2.831（−3.28%） | −4.97% | [9c7pqvde](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/9c7pqvde) |
 | ELiC を 5³ の畳み込みで（HB-36） | 0067（0） | 11.358（−5.69%） | 6.884（−3.66%） | 2.887（−1.39%） | −3.60% | [69xbhb8p](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/69xbhb8p) |
 | A を複数レートで学習（HB-46） | 0078（0） | 12.261（+1.81%） | 7.204（+0.82%） | 2.916（−0.37%） | +0.75% | [ku7bw99k](https://forge.coreweave.com/wandb/mayuyuto0714-waseda-university/POINT-CLOUD/runs/ku7bw99k) |
@@ -134,6 +143,13 @@ python scripts/analysis/compare_runs.py --ref EXP-0031 --runs EXP-0052 --csv val
 - b04〜b08 は 1 点あたりのビットがもともと小さい（合計で約 0.25 bit）ので、割合が大きくても全体への効きは小さい。
 
 ## 考察
+- **2026-12-06 の結果（12/4 夕方〜12/6 朝に終わったもの）。**
+  - **窓 GFA W1 を強い土台（市松模様 ＋ 5³）に載せた EXP-0123: −10.70%。最良を更新**（C1g × 2 版の 0107 / 0113 は −9.73% / −9.51%、1 seed 対 2 seed）。b11〜b14 で C1g × 2 版より良く（b12 −11.9% 対 −9.9%）、最も細かい b15 は並ぶ（−24.7% 対 −24.9%）。dev の土台で見えた「最も細かいレベルの負け」は、5³ の畳み込みの上では消えた。畳み込みが近い幾何を、窓 GFA が広い文脈を受け持つ、と読む。seed の確認（EXP-0126）を予約。
+  - **Morton の窓 × 2（EXP-0121）: −6.44%。W1（Morton → 走査、−6.01%）と C1g × 2（−6.01%）を上回る。** 細かいレベルが良くなった（b15 −21.0% 対 W1 −18.3%）。**走査の窓 × 2（EXP-0122）は −3.04% と大きく悪い**（b15 −6.2%）。走査順の窓は、2 層目としても単独でも、Morton の窓に及ばない（この形で）。Morton × 2 の強い土台版（EXP-0125）と、ずらした Morton（EXP-0127）を予約。
+  - 窓 GFA W0（Morton の窓 1 層、EXP-0115）: −5.24%。1 層どうしでは C1g（−4.27% / −3.83%）を約 1.2 ポイント上回る。
+  - W1 ＋ 特徴と相対位置の積（EXP-0124、HB-77）: −5.91%。良くならず、b15 はかえって悪い（−16.8% 対 −18.3%）。
+  - 延期していた C1g の変種: RoPE（EXP-0077）−5.39%、文脈モジュールだけ学習率 3 倍（EXP-0059）−5.16% は、C1g より約 1.1〜1.3 ポイント良い（1 seed）。球面座標の距離（EXP-0073）−4.35% は差なし、GLIC に忠実な形 ＋ 位置メッセージ（EXP-0066）−2.75% は下回った。学習率 3 倍は窓 GFA でも確かめる（EXP-0128）。公平な比較のため、C1g × 2 ＋ RoPE の強い土台版（EXP-0129）も予約。
+  - GPU: 12/5 7:05 と 13:05 に 2 つのキューが空になり、12/6 13:17 まで 2 枠が空いていた（キューの補充が遅れた）。
 - **2026-12-04 の結果。**
   - 窓 GFA W3（EXP-0118、W2 ＋ 特徴の差で窓の予算を配る）: −5.71%。W2（−5.74%）と同じ。レベル別も W2 とほぼ同じ。
     - 学習済みのモデルで配り方を測ると、ほぼ一様だった。どの層・レベルでも、9 割の点が 19〜50 個（平均 32、変動係数 0.24〜0.30）、64 個以上は 1% 未満、1 個以下は 0%（[EXP-0115〜0118](EXP-0115-0118_dev_window_gfa.md)）。この形の「何点」は、ほとんど上位 32 と同じ働きしかしていない。
@@ -231,7 +247,7 @@ python scripts/analysis/compare_runs.py --ref EXP-0031 --runs EXP-0052 --csv val
    - 機構の仮説: 占有の予測で効くのは、幾何的に近い点がどこにあるかという情報。特徴が似た点は冗長で、新しい情報が少ない。
    - 内容適応を生かすなら、幾何と特徴を合わせて学習で選ぶ方向が次の候補になる（未着手）。
 
-## 実行中・予約中（2026-12-03 19:50 更新。筋を組み替えた: [ADR-0010](../decisions/ADR-0010_lanes_how_where_what.md)）
+## 実行中・予約中（2026-12-06 13:30 更新。筋を組み替えた: [ADR-0010](../decisions/ADR-0010_lanes_how_where_what.md)）
 - 最良の形 + 5³（EXP-0107）が途中の検証で最良を上回っているので、結果の前に seed の確認（EXP-0113）を筋「GLIC 以外の改良」 の先頭に入れた（0111 は延期の印、qC4 が拾う）。
 - 筋「モデルの改良」: α 128 の学習で選ぶ形（EXP-0114、学習済みの T-A から）を、HB-67 の 3 本の後に入れた（0095 / 0096 は延期の印、qB6 が拾う）。
 - 3 本が同時に走ると、1 本あたりの速さは約 0.7 it/s（1 本だけなら 1.5 it/s。合計の処理量は 3 本のほうが多い）。40k step に約 15 時間かかる。終了時刻はこの速さで見積もった。
@@ -240,11 +256,14 @@ python scripts/analysis/compare_runs.py --ref EXP-0031 --runs EXP-0052 --csv val
 | キュー（待つ相手） | 順番 |
 |---|---|
 | qA2（完了） | 0071（−4.54%）→ 0072（−3.94%）。0073 以降は延期の印を置き、qA3 に回した |
-| qA3（実行中） | 0116（W1、−6.01%）→ 0117（W2、−5.74%）→ 0118（W3、−5.71%）→ **0115**（W0、12/4 5:33 から、夕方ごろ完了）。延期分は q1c に回した |
-| q1a（筋 1、実行中） | 0119（W1 ＋ 2 次のモーメント、−6.20%）→ **0123**（W1 ＋ 市松模様 ＋ 5³、12/4 8:50 から、12/5 朝ごろ完了）（[EXP-0119〜0123](EXP-0119-0123_dev_window_gfa_followups.md)） |
-| q3a（筋 3、完了） | 0120（Oracle 用の W1: 選ぶ数をランダムに学習、−4.92%）。Oracle は [ANA-0007](../analysis/ANA-0007_oracle_degree_formal.md) |
-| q1b（筋 1、実行中） | **0121**（Morton × 2、12/4 9:32 から、深夜ごろ完了）→ 0122（走査 × 2） |
-| q1c（筋 1、qA3 の後） | **0124**（W1 ＋ 特徴と相対位置の積、HB-77。12/4 14:49 に先頭に入れた）→ 延期分: 0077 → 0073 → 0066 → 0059 → 0047 → 0074 → 0034 → 0079 |
+| qA3（完了） | 0116（W1、−6.01%）→ 0117（W2、−5.74%）→ 0118（W3、−5.71%）→ 0115（W0、−5.24%） |
+| q1a（完了） | 0119（W1 ＋ 2 次のモーメント、−6.20%）→ 0123（W1 ＋ 市松模様 ＋ 5³、**−10.70%**）（[EXP-0119〜0123](EXP-0119-0123_dev_window_gfa_followups.md)） |
+| q3a（完了） | 0120（Oracle 用の W1: 選ぶ数をランダムに学習、−4.92%）。Oracle は [ANA-0007](../analysis/ANA-0007_oracle_degree_formal.md) |
+| q1b（完了） | 0121（Morton × 2、−6.44%）→ 0122（走査 × 2、−3.04%） |
+| q1c（実行中） | 0124（−5.91%）→ 延期分: 0077（−5.39%）→ 0073（−4.35%）→ 0066（−2.75%）→ 0059（−5.16%）→ **0047**（12/6 8:56 から）→ 0074 → 0034 → 0079 |
+| q1d（筋 1、実行中、12/6 13:17 から） | **0125**（Morton × 2 ＋ 市松模様 ＋ 5³）→ 0127（Morton → ずらした Morton）（[EXP-0124〜0129](EXP-0124-0129_dev_window_gfa_next.md)） |
+| q1e（筋 1、実行中、12/6 13:17 から） | **0126**（0123 の seed 1）→ 0128（Morton × 2 ＋ 文脈の学習率 3 倍） |
+| q1f（筋 1、q1c の後） | 0129（C1g × 2 ＋ RoPE ＋ 市松模様 ＋ 5³: 窓 GFA の公平な比較相手） |
 | qB5（完了） | 0108、0104、0105、0112、0109、0110 |
 | qB6（完了） | 0114 → 0095 → 0096 |
 | qC2（完了） | 0107（C1g 2 層 + 市松模様 + 5³）: −9.72%（2026-12-02） |

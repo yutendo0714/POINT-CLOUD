@@ -1,0 +1,5 @@
+base: configs/experiments/EXP-0123_dev_W1_parity_k5.yaml
+exp_id: EXP-0126
+seed: 1
+description: "Seed check of EXP-0123 (W1 on the strong base, -10.70%, the best so far; C1g x2 on the same base: -9.73% / -9.51% with seeds 0 / 1)"
+tags: [scratch, HB-69, ADR-0009, window-gfa, rope, combination, seed-replicate]

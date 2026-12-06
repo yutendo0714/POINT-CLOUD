@@ -31,7 +31,7 @@ def _finest_level():
     return LevelInfo(coords=x_C[:, 1:].contiguous(), bitdepth=1 + len(levels), total_bitdepth=2 + len(levels), posq=4)
 
 
-@pytest.mark.parametrize("order", ["morton", "scan"])
+@pytest.mark.parametrize("order", ["morton", "scan", "morton_shift"])
 def test_layout_windows(order):
     from pcc.models.context.gfa_window import build_layout
 
@@ -123,7 +123,8 @@ def _reference(g, x, lv):
 @pytest.mark.parametrize("geometry,moments,cross", [("cpb", 1, False), ("rope", 1, False), ("rope", 2, False),
                                                    ("rope", 1, True), ("rope", 2, True)])
 @pytest.mark.parametrize("order,k_mean,degree", [("morton", None, "uniform"), ("scan", None, "uniform"),
-                                                 ("morton", 5, "uniform"), ("scan", 6, "feature1d")])
+                                                 ("morton", 5, "uniform"), ("scan", 6, "feature1d"),
+                                                 ("morton_shift", None, "uniform")])
 def test_matches_reference(order, k_mean, degree, geometry, moments, cross):
     from pcc.graph.neighbors import morton_order
     from pcc.models.context.gfa_window import GFAWindow

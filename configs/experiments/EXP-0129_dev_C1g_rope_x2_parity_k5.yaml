@@ -1,0 +1,10 @@
+base: configs/experiments/EXP-0107_dev_C1g_stacked_parity_k5.yaml
+exp_id: EXP-0129
+description: "The strongest C1g counterpart for the window GFA on the strong base: two stacked C1g layers with spherical RoPE (HB-47; C1g + RoPE EXP-0077 -5.39% vs C1g -4.27% / -3.83%) + parity + 5x5x5. Pair: EXP-0107 / 0113 (same without RoPE), EXP-0123 / 0126 (W1 strong), EXP-0125 (Morton x2 strong)"
+tags: [scratch, combination, HB-47, HB-19, HB-36, HB-48, rope, fair-comparison]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa3d, select: dist_all, degree: uniform, k_mean: 12, rope: sph}, {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12, rope: sph}]
+      s1: [{name: gfa3d, select: dist_all, degree: uniform, k_mean: 12, rope: sph}, {name: gfa3d, select: dist_all, degree: uniform, k_mean: 12, rope: sph}]

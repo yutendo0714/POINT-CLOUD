@@ -1,0 +1,10 @@
+base: configs/experiments/_dev_base.yaml
+exp_id: EXP-0127
+description: "Morton windows then shifted-Morton windows (Morton code of the coordinates + 1: other block boundaries, as Swin's shifted windows / PTv3's alternating serialisations; C1g also takes shifted-Morton candidates). Pair: Morton x2 (EXP-0121, -6.44%), W1 (EXP-0116, -6.01%)"
+tags: [scratch, HB-69, HB-55, ADR-0009, ADR-0010, window-gfa, rope, morton-shift]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: morton_shift, geometry: rope}]
+      s1: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: morton_shift, geometry: rope}]

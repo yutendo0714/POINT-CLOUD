@@ -1,0 +1,6 @@
+base: configs/experiments/EXP-0121_dev_W_morton_x2.yaml
+exp_id: EXP-0128
+description: "Morton windows x2 with a 3x learning rate for the context modules only (HB-30: for C1g, EXP-0059 -5.16% vs C1g -4.27% / -3.83%). Pair: EXP-0121 (-6.44%)"
+tags: [scratch, HB-69, HB-30, ADR-0009, window-gfa, rope, ctx-lr]
+train:
+  ctx_lr_mult: 3.0

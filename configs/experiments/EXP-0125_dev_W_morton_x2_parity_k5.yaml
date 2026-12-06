@@ -1,0 +1,10 @@
+base: configs/experiments/EXP-0107_dev_C1g_stacked_parity_k5.yaml
+exp_id: EXP-0125
+description: "Morton windows x2 on the strong base (parity + 5x5x5). On the dev base Morton x2 (EXP-0121, -6.44%) beat Morton -> scan (W1, -6.01%); on the strong base W1 (EXP-0123) reached -10.70%, the best so far. Pair: EXP-0123 (W1 strong), EXP-0107 / 0113 (C1g x2 strong)"
+tags: [scratch, HB-69, ADR-0009, ADR-0010, window-gfa, rope, combination, HB-48, HB-36]
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: morton, geometry: rope}]
+      s1: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: morton, geometry: rope}]
