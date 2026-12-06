@@ -8,3 +8,7 @@ model:
   width: 512
   depth: 4
   K: 8
+train:                       # half batch, twice the steps (same frames seen as 0138): GPU memory
+  batch_frames: 2
+  max_steps: 40000
+  val_every: 10000
