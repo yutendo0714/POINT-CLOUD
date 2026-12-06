@@ -1,0 +1,7 @@
+base: configs/lattice/_lattice_base.yaml
+exp_id: EXP-0148
+description: "Decoding order defined by the acquisition graph, along the chain where the range information is (0138 = 0139): the even returns of every laser first (raster over lasers), then the odd returns, which see the previous and next firings (interpolation along the chain) and all rows above. Slots: 4 previous + 4 next firings + rows above (6 + 4). Raster twin: EXP-0149."
+tags: [HB-87, lattice, acquisition-graph, order, interleave, chain, G07]
+model:
+  next: 4
+  order: interleave_fire2

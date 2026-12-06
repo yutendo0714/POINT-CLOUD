@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0148_lattice_interleave_fire.yaml
+exp_id: EXP-0149
+description: "Raster twin of EXP-0148 (same slots and code; the next-firing slots are never decoded before the target in raster order): the order is the only difference."
+tags: [HB-87, lattice, acquisition-graph, order, raster, control]
+model:
+  order: raster

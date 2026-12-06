@@ -49,7 +49,7 @@ def undo_motion(m: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
 
 def build_context(b: dict, posq: float, prev: int = 4,
                   rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8,
-                  order: str = "raster", planes: bool = False) -> dict:
+                  order: str = "raster", planes: bool = False, nxt: int = 0) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -59,6 +59,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
     decoded before the target. With "interleave2" a pass indicator is appended to the global features (6 instead of 5).
     planes (EXP-0146): append, for the planes through the decoded graph neighbours (L1, U, UL) and (L1, L2, U), the
     log range at which the target's ray crosses the plane relative to the base prediction, and a valid flag (+4).
+    order "interleave_fire2" (EXP-0148): along every laser, the even returns first (all lasers, raster), then the odd
+    returns, which see the previous *and next* firings (interpolation along the chain, where the range information
+    is). nxt: number of "next firing" slots of the same laser (valid only if decoded before the target).
+    Decoded-before rule: pass, then laser, then firing index (pass = 0 for raster).
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -74,13 +78,34 @@ def build_context(b: dict, posq: float, prev: int = 4,
     thd = nom + wrap_pi(torch.atan2(qd[:, 1], qd[:, 0]) - nom)  # decoded azimuth on the laser's branch
     off = thd - UNIT * u
 
-    # predicted azimuth of each firing from the previous M decoded points of the laser
+    # decoding order: pass, then laser, then firing index
+    newseg = torch.ones(N, dtype=torch.bool, device=dev)
+    newseg[1:] = (laser[1:] != laser[:-1]) | (fid[1:] != fid[:-1])
+    seg_start = torch.cummax(torch.where(newseg, ar, torch.zeros_like(ar)), 0).values
+    idx_in = ar - seg_start
+    if order == "raster":
+        pas = torch.zeros_like(laser)
+    elif order == "interleave2":
+        pas = laser % 2
+    elif order == "interleave_fire2":
+        pas = idx_in % 2
+    else:
+        raise ValueError(f"order {order!r}")
+
+    def before(jc):
+        return (pas[jc] < pas) | ((pas[jc] == pas) & ((laser[jc] < laser) | ((laser[jc] == laser) & (jc < ar))))
+
+    # predicted azimuth of each firing from the M decoded points of the laser nearest in firing order
     vals, oks = [], []
-    for k in range(1, M + 1):
+    shifts = list(range(1, M + 1)) if order == "raster" else [s_ for k in range(1, M + 1) for s_ in (k, -k)]
+    for k in shifts:
         j = ar - k
-        ok = same(j)
-        vals.append(torch.where(ok, off[j.clamp_min(0)], torch.full_like(off, float("nan"))))
+        jc = j.clamp(0, N - 1)
+        ok = same(j) & before(jc)
+        vals.append(torch.where(ok, off[jc], torch.full_like(off, float("nan"))))
         oks.append(ok)
+        if order != "raster" and len(oks) >= 2 * M:
+            break
     med = torch.nanmedian(torch.stack(vals, 1), dim=1).values
     th_pred = torch.where(torch.stack(oks, 1).any(1), med + UNIT * u, b["th0"])
 
@@ -95,19 +120,20 @@ def build_context(b: dict, posq: float, prev: int = 4,
     dr = (posq / 1000.0) / d.abs().sum(1)
     e = torch.round(s_true / dr)
 
-    # slots; a row neighbour counts only if decoded before the target
-    if order == "raster":
-        pas = torch.zeros_like(laser)
-    elif order == "interleave2":
-        pas = laser % 2
-    else:
-        raise ValueError(f"order {order!r}")
+    # slots; a neighbour counts only if decoded before the target
     idx, val, kind = [], [], []
     for k in range(1, prev + 1):
         j = ar - k
-        idx.append(j.clamp_min(0))
-        val.append(same(j))
+        jc = j.clamp_min(0)
+        idx.append(jc)
+        val.append(same(j) & before(jc))
         kind.append(0)
+    for k in range(1, nxt + 1):
+        j = ar + k
+        jc = j.clamp(0, N - 1)
+        idx.append(jc)
+        val.append(same(j) & before(jc))
+        kind.append(100)                                          # same laser, next firing
     key = fid.double() * 1000.0 + laser.double() * 10.0 + nom
     for o_, offs in rows_above:
         j0 = torch.searchsorted(key, fid.double() * 1000.0 + (laser - o_).double() * 10.0 + th_pred)
@@ -115,8 +141,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
             j = j0 + a_
             jc = j.clamp(0, N - 1)
             idx.append(jc)
-            before = (pas[jc] < pas) | ((pas[jc] == pas) & (laser[jc] < laser))
-            val.append((j >= 0) & (j < N) & (fid[jc] == fid) & (laser[jc] == laser - o_) & before)
+            val.append((j >= 0) & (j < N) & (fid[jc] == fid) & (laser[jc] == laser - o_) & before(jc))
             kind.append(o_)
     nb = torch.stack(idx, 1)
     ok = torch.stack(val, 1)
@@ -132,7 +157,13 @@ def build_context(b: dict, posq: float, prev: int = 4,
 
     # base prediction: LOCO-I median of L (previous firing), U (nearest of the nearest decoded row: |o| = 1, else 2),
     # UL (that row's point nearest to L)
-    sL, L_ok = s_nb[:, 0], ok[:, 0]
+    prev_cols = (kind == 0).nonzero().flatten()
+    firstL = torch.where(ok[:, prev_cols], torch.arange(len(prev_cols), device=dev)[None].expand(N, -1),
+                         torch.full((N, len(prev_cols)), 10**6, device=dev)).min(1).values
+    L_ok = firstL < 10**6
+    Lcol = prev_cols[firstL.clamp(max=len(prev_cols) - 1)]
+    sL = s_nb.gather(1, Lcol[:, None])[:, 0]
+    iL = Lcol                                                       # column of L (for UL)
     near_rows = (kind.abs() == 1).nonzero().flatten()
     far_rows = (kind.abs() == 2).nonzero().flatten()
     row1 = near_rows if len(near_rows) else far_rows
@@ -147,7 +178,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
         iU = dd.argmin(1, keepdim=True)
         sU = s_nb[:, row1].gather(1, iU)[:, 0]
         U_ok = okr.any(1)
-        dl = wrap_pi(thd[nb[:, row1]] - thd[nb[:, 0]][:, None]).abs().masked_fill(~okr, float("inf"))
+        nbL = nb.gather(1, iL[:, None])[:, 0]
+        dl = wrap_pi(thd[nb[:, row1]] - thd[nbL][:, None]).abs().masked_fill(~okr, float("inf"))
         iUL = dl.argmin(1, keepdim=True)
         sUL = s_nb[:, row1].gather(1, iUL)[:, 0]
         PU = qd[nb[:, row1].gather(1, iU)[:, 0]]
@@ -156,6 +188,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
         shat = torch.where(L_ok & U_ok, med3, torch.where(L_ok, sL, torch.where(U_ok, sU, torch.full_like(sL, 10.0))))
     else:
         shat = torch.where(L_ok, sL, torch.full_like(sL, 10.0))
+    if nxt > 0:                                                    # interpolation along the chain
+        ncol = (kind == 100).nonzero().flatten()[0]
+        both = ok[:, 0] & ok[:, ncol]
+        shat = torch.where(both, 0.5 * (s_nb[:, 0] + s_nb[:, ncol]), shat)
     lshat = torch.log(shat)
     ls_nb = torch.log(s_nb)
     f_slot = torch.stack([

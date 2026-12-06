@@ -54,13 +54,14 @@ def load_config(path: str) -> dict:
 def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
     rows = tuple((int(o), tuple(int(a) for a in offs)) for o, offs in mcfg.get("rows_above", []))
     prev = int(mcfg.get("prev", 4))
-    n_slots = prev + sum(len(offs) for _, offs in rows)
+    nxt = int(mcfg.get("next", 0))
+    n_slots = prev + nxt + sum(len(offs) for _, offs in rows)
     order = str(mcfg.get("order", "raster"))
     planes = bool(mcfg.get("planes", False))
     model = LatticeRangeModel(n_slots, width=int(mcfg.get("width", 256)), depth=int(mcfg.get("depth", 3)),
                               K=int(mcfg.get("K", 5)), anchors=bool(mcfg.get("anchors", False)),
                               n_glob=5 + (order != "raster") + 4 * planes)
-    return model, dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)), order=order, planes=planes)
+    return model, dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)), order=order, planes=planes, nxt=nxt)
 
 
 @torch.no_grad()
