@@ -1,7 +1,7 @@
 # ANA-0010: KITTI の光線を復号側で作り直す — センサのモデル、その費用、八分木へのレーザーの円錐
 
 - 日付: 2026-12-07
-- 関連: [ANA-0009](ANA-0009_acquisition_graph_estimate.md)、[ANA-0008](ANA-0008_ring_scanline_predictor.md)、[ADR-0012](../decisions/ADR-0012_all_resources_to_new_graph_ideas.md)、仮説バンクの HB-81 と HB-87、[EXP-0136〜0141](../experiments/EXP-0136-0141_acquisition_graph.md)
+- 関連: [ANA-0009](ANA-0009_acquisition_graph_estimate.md)、[ANA-0008](ANA-0008_ring_scanline_predictor.md)、[ADR-0012](../decisions/ADR-0012_all_resources_to_new_graph_ideas.md)、仮説バンクの HB-81 と HB-87、[EXP-0136〜0147](../experiments/EXP-0136-0147_acquisition_graph.md)
 - コード: [src/pcc/lattice/sensor.py](../../src/pcc/lattice/sensor.py)（センサのモデル）、[scripts/lattice/fit_sensor_cache.py](../../scripts/lattice/fit_sensor_cache.py)（全フレームの当てはめ）、[scripts/analysis/ray_model.py](../../scripts/analysis/ray_model.py)（光線の費用）、[scripts/analysis/cone_prior.py](../../scripts/analysis/cone_prior.py)（八分木への円錐）（コミット 1c34b41）
 - 出力（git 管理外）: `outputs/cache/kitti_sensor/<seq>.npz`（00〜10 の全 23,201 フレームのパラメータ）、`outputs/runs/ANA-0010/`
 - 入力: SemanticKITTI 08 の 10 フレーム（400 フレームおき、ANA-0009 と同じ）。当てはめは 00〜10 の全フレーム
