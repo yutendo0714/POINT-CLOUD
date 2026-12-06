@@ -1,0 +1,20 @@
+base: configs/experiments/EXP-0123_dev_W1_parity_k5.yaml
+exp_id: EXP-0147
+group: M5-graph-principle
+description: "Overlap probe of the ray-locked octree (ANA-0010): each node's ray rebuilt from the level's own decoded nodes (laser from the cone, firing from the nominal firing azimuths = step classes as side information, ~0.45 bpp not included in the loss), its per-child crossing pattern + the cone features -> zero-initialised ray_prior module after the window GFA at s0 and s1 (b >= 11). Pairs: EXP-0141 (same fine-tuning, no prior), EXP-0140 (cone only)."
+tags: [probe, HB-87, HB-81, acquisition-graph, ray-prior, fine-tune]
+init_from: outputs/runs/EXP-0123/model_final.pt
+data:
+  sensor: fire
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}, {name: ray_prior}]
+      s1: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}, {name: ray_prior}]
+train:
+  max_steps: 6000
+  lr: 1.0e-4
+  lr_decay_steps: [4500]
+  val_every: 3000
+  ckpt_every: 3000
