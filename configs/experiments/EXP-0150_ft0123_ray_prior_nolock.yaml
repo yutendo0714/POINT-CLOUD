@@ -1,0 +1,20 @@
+base: configs/experiments/EXP-0123_dev_W1_parity_k5.yaml
+exp_id: EXP-0150
+group: M5-graph-principle
+description: "Graph-free control of EXP-0147: the same ray_prior module, but the ray goes through the node centre's own azimuth (no firing lattice, no neighbours); the cone part is identical. 0147 - 0150 = the information of the acquisition graph (laser x firing); 0150 - 0141 = features and capacity."
+tags: [probe, control, ray-prior, fine-tune]
+init_from: outputs/runs/EXP-0123/model_final.pt
+data:
+  sensor: fire
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}, {name: ray_prior, lock: false}]
+      s1: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}, {name: ray_prior, lock: false}]
+train:
+  max_steps: 6000
+  lr: 1.0e-4
+  lr_decay_steps: [4500]
+  val_every: 3000
+  ckpt_every: 3000

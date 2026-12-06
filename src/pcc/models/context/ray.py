@@ -32,7 +32,9 @@ def _wrap(a: torch.Tensor) -> torch.Tensor:
     return torch.remainder(a + math.pi, TWO_PI) - math.pi
 
 
-def ray_features(coords: torch.Tensor, scale: int, posq: float, sensor: dict, W: int = 8) -> torch.Tensor:
+def ray_features(coords: torch.Tensor, scale: int, posq: float, sensor: dict, W: int = 8, lock: bool = True) -> torch.Tensor:
+    """lock=False (EXP-0150, graph-free control): the ray goes through the node centre's own azimuth (no firing
+    lattice, no neighbours), everything else identical."""
     dev = coords.device
     N = coords.shape[0]
     m = torch.as_tensor(sensor["m"], dtype=torch.float64, device=dev)
@@ -92,6 +94,12 @@ def ray_features(coords: torch.Tensor, scale: int, posq: float, sensor: dict, W:
     nom2, okf2 = nearest_fire(thb - loc)
     thp = nom2 + loc                                                          # predicted sensor azimuth
     valid = okf2 & have & ok_cone[k]
+    if not lock:
+        thp = thb
+        valid = ok_cone[k]
+        spread = torch.zeros_like(spread)
+        nv = torch.full_like(nv, 2 * W)
+        have = torch.ones_like(have)
     # the ray in the model frame
     ds = torch.stack([torch.cos(thp), torch.sin(thp), a[k]], 1)
     ds = ds / ds.norm(dim=1, keepdim=True)
@@ -125,10 +133,11 @@ def ray_features(coords: torch.Tensor, scale: int, posq: float, sensor: dict, W:
 
 
 class RayPrior(nn.Module):
-    def __init__(self, channels: int, hidden: int = 64, W: int = 8, with_cone: bool = True):
+    def __init__(self, channels: int, hidden: int = 64, W: int = 8, with_cone: bool = True, lock: bool = True):
         super().__init__()
         self.W = W
         self.with_cone = with_cone
+        self.lock = lock
         d_in = 19 + (18 if with_cone else 0)
         self.mlp = nn.Sequential(nn.Linear(d_in, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(),
                                  nn.Linear(hidden, channels))
@@ -139,11 +148,11 @@ class RayPrior(nn.Module):
         sensor = level.cache.get("sensor")
         if sensor is None or not sensor.get("valid", True) or "fire" not in sensor or level.posq is None:
             return x
-        key = f"ray_feats_{self.W}_{self.with_cone}"
+        key = f"ray_feats_{self.W}_{self.with_cone}_{self.lock}"
         f = level.cache.get(key)
         if f is None:
             with torch.no_grad():
-                f = ray_features(level.coords, level.scale, float(level.posq), sensor, self.W)
+                f = ray_features(level.coords, level.scale, float(level.posq), sensor, self.W, self.lock)
                 if self.with_cone:
                     f = torch.cat([f, cone_features(level.coords, level.scale, float(level.posq), sensor)], 1)
             level.cache[key] = f
