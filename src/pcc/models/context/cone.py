@@ -71,8 +71,12 @@ class ConePrior(nn.Module):
         super().__init__()
         self.n_cones = n_cones
         d_in = 9 * n_cones
-        self.mlp = nn.Sequential(nn.Linear(d_in, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(),
-                                 nn.Linear(hidden, channels))
+        # own RNG stream: building this module must not change the initialisation of the other modules (ADR-0005:
+        # a from-scratch run with the prior starts every shared weight exactly as the run without it)
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(0x5EED + d_in)
+            self.mlp = nn.Sequential(nn.Linear(d_in, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(),
+                                     nn.Linear(hidden, channels))
         nn.init.zeros_(self.mlp[-1].weight)
         nn.init.zeros_(self.mlp[-1].bias)
 
