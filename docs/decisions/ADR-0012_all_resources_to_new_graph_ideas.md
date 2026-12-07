@@ -1,7 +1,7 @@
 # ADR-0012: GPU と CPU を、グラフならではの強みを使う新しいアイデアの研究にすべて使う（EXP-B0 を止める）
 
 - 日付: 2026-12-06
-- 状態: 採用（ユーザーの指示、2026-12-06 22:3x）。[ADR-0011](ADR-0011_graph_as_compression_principle.md) の 5 節（GPU の筋）と 6 節（キューの整理）を更新する
+- 状態: 採用（ユーザーの指示、2026-12-06 22:3x）。4 節の「最初の筋」は [ADR-0013](ADR-0013_first_pass_for_every_graph_idea.md) で、筋の一つに改めた（全案に最初の一回を当てる）。[ADR-0011](ADR-0011_graph_as_compression_principle.md) の 5 節（GPU の筋）と 6 節（キューの整理）を更新する
 - 関連: [提案書（2026-12-06）](../research/proposal_graph_compression_principle_2026-12-06.txt)、[EXP-0130〜0135](../experiments/EXP-0130-0135_node_group_split.md)、[ANA-0009](../analysis/ANA-0009_acquisition_graph_estimate.md)、[仮説バンクの 9 節](../research/07_hypothesis_bank.md)
 
 ## 背景
