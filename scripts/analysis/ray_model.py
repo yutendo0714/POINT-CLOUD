@@ -51,6 +51,11 @@ def adaptive_bits(sym, ctx=None, alpha=0.5):
     """Code length (bits per symbol) of an adaptive context model: per context, counts updated after every symbol
     (KT / Laplace estimator with pseudo-count alpha over the observed alphabet), symbols in the given order -
     what a real adaptive arithmetic coder pays, learning cost included."""
+    return float(adaptive_codelen(sym, ctx, alpha).mean())
+
+
+def adaptive_codelen(sym, ctx=None, alpha=0.5):
+    """Per-symbol code lengths (bits) of adaptive_bits, in the given order."""
     sym = np.asarray(sym).reshape(len(sym), -1)
     _, s_id = np.unique(sym, axis=0, return_inverse=True)
     A = int(s_id.max()) + 1
@@ -73,7 +78,7 @@ def adaptive_bits(sym, ctx=None, alpha=0.5):
     seen_c = np.empty(len(c_id), dtype=np.int64)
     seen_c[order_c] = rank_c
     p = (seen_cs + alpha) / (seen_c + alpha * A)
-    return float(-np.log2(p).mean())
+    return -np.log2(p)
 
 
 def slab(o, d, vmin, vmax):
@@ -85,7 +90,10 @@ def slab(o, d, vmin, vmax):
     return lo, hi
 
 
-def frame_analysis(path, posqs, M, order="raster"):
+def frame_analysis(path, posqs, M, order="raster", per_point=False):
+    """per_point: also return per-point code lengths (bits) of the realistic ray tax in out["per_point"]: the step
+    class (0 for the first return of a laser, whose azimuth is side information) and, per posQ, the per-axis lateral
+    correction; plus the side information per point (a scalar)."""
     p, laser = read_lattice(path)
     K = int(laser.max()) + 1
     m, a, c = fit_sensor(p, laser, sub=24)
@@ -117,6 +125,12 @@ def frame_analysis(path, posqs, M, order="raster"):
                                   h_prev_since=ent(cls, np.c_[prev, since]) * len(cls) / len(p),
                                   adaptive_prev_since=adaptive_bits(cls, np.c_[prev, since]) * len(cls) / len(p))
     out["side_info_bits_per_point"] = float((5 * 16 + n_first * (16 + 2 * 16)) / len(p))   # motion, th0, cones
+    if per_point:
+        first = np.zeros(len(p), dtype=bool)
+        first[starts] = True
+        step_pp = np.zeros(len(p))
+        step_pp[~first] = adaptive_codelen(cls, np.c_[prev, since])
+        out["per_point"] = dict(step=step_pp, side=out["side_info_bits_per_point"], lateral={})
     out["posq"] = {}
     for posq in posqs:
         vox = np.round((p * 1000 + OFF_MM) / posq)
@@ -168,9 +182,12 @@ def frame_analysis(path, posqs, M, order="raster"):
         # contexts: the axis's crossing bin, range bin, the spread of the decoded azimuth offsets in voxel units
         d1 = np.clip(vox - vp, -1, 1).astype(int)
         ubin = np.clip(np.floor(np.log2(np.maximum(spr / ((posq / 1000) / np.maximum(s_true, 0.5)), 1e-3) * 8)), 0, 4).astype(int)
-        h_fact = (adaptive_bits(d1[:, 0], np.c_[fbin[:, 0], rbin, ubin]) +
-                  adaptive_bits(d1[:, 1], np.c_[fbin[:, 1], rbin, ubin, d1[:, 0] != 0]) +
-                  adaptive_bits(d1[:, 2], np.c_[fbin[:, 2], rbin, ubin, (d1[:, 0] != 0) | (d1[:, 1] != 0)]))
+        lat_pp = (adaptive_codelen(d1[:, 0], np.c_[fbin[:, 0], rbin, ubin]) +
+                  adaptive_codelen(d1[:, 1], np.c_[fbin[:, 1], rbin, ubin, d1[:, 0] != 0]) +
+                  adaptive_codelen(d1[:, 2], np.c_[fbin[:, 2], rbin, ubin, (d1[:, 0] != 0) | (d1[:, 1] != 0)]))
+        h_fact = float(lat_pp.mean())
+        if per_point:
+            out["per_point"]["lateral"][f"{posq:g}"] = lat_pp
         out["posq"][f"{posq:g}"] = dict(
             az_err_mrad=dict(zip(["p50", "p90"], np.percentile(np.abs(err_az) * 1e3, [50, 90]).tolist())),
             delta_nonzero=float((delta != 0).any(1).mean()), lateral_bits=h,
