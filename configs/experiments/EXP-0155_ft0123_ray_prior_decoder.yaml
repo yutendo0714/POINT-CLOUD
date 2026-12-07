@@ -1,0 +1,20 @@
+base: configs/experiments/EXP-0123_dev_W1_parity_k5.yaml
+exp_id: EXP-0155
+group: M5-graph-principle
+description: "L10 (HB-103, proposal 2026-12-07): the ray prior of EXP-0147 without side information. Each laser's firing lattice is inferred from the level's own decoded nodes (phase = weighted circular mean of the neighbours' centre azimuths modulo the 0.09-deg unit); every lattice azimuth inside the node is a candidate firing; per child, the share of the candidates' rays crossing it (soft). Same fine-tuning as 0147 (step classes as free side information) and 0150 (graph-free control: the ray through the node centre); 0155 - 0150 = what the decoder can infer of the firing lattice by itself."
+tags: [probe, HB-103, L10, acquisition-graph, ray-prior, fine-tune]
+init_from: outputs/runs/EXP-0123/model_final.pt
+data:
+  sensor: true
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}, {name: ray_prior, lattice: decoder}]
+      s1: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}, {name: ray_prior, lattice: decoder}]
+train:
+  max_steps: 6000
+  lr: 1.0e-4
+  lr_decay_steps: [4500]
+  val_every: 3000
+  ckpt_every: 3000
