@@ -58,10 +58,13 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
     n_slots = prev + nxt + sum(len(offs) for _, offs in rows)
     order = str(mcfg.get("order", "raster"))
     planes = bool(mcfg.get("planes", False))
+    selfsim = bool(mcfg.get("selfsim", False))
     model = LatticeRangeModel(n_slots, width=int(mcfg.get("width", 256)), depth=int(mcfg.get("depth", 3)),
                               K=int(mcfg.get("K", 5)), anchors=bool(mcfg.get("anchors", False)),
-                              n_glob=5 + (order != "raster") + 4 * planes)
+                              n_glob=5 + (order != "raster") + 4 * planes + 3 * selfsim)
     ctx_kw = dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)), order=order, planes=planes, nxt=nxt)
+    if selfsim:
+        ctx_kw["selfsim"] = True
     if mcfg.get("target", "bins") != "bins":
         ctx_kw["target"] = str(mcfg["target"])
     return model, ctx_kw

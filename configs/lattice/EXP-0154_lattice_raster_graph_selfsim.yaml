@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0138_lattice_raster_graph.yaml
+exp_id: EXP-0154
+description: "G10 learned first pass (ADR-0013): EXP-0138 + the prediction copied from the most similar earlier pattern of the same laser (best of 64 earlier firings by the 4 previous ranges; learning-free it lost to L1, ANA-0012) as features - does the learned model find repeated structure useful?"
+tags: [HB-87, lattice, G10, self-similarity, first-pass]
+model:
+  selfsim: true

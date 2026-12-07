@@ -49,7 +49,8 @@ def undo_motion(m: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
 
 def build_context(b: dict, posq: float, prev: int = 4,
                   rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8,
-                  order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins") -> dict:
+                  order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins",
+                  selfsim: bool = False) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -59,6 +60,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
     decoded before the target. With "interleave2" a pass indicator is appended to the global features (6 instead of 5).
     planes (EXP-0146): append, for the planes through the decoded graph neighbours (L1, U, UL) and (L1, L2, U), the
     log range at which the target's ray crosses the plane relative to the base prediction, and a valid flag (+4).
+    selfsim (EXP-0154, G10): append the prediction copied from the most similar earlier pattern of the same laser
+    (among the 64 earlier firings, the one whose 4 previous decoded ranges relative to its own L1 best match the
+    target's; prediction = L1 + that firing's increment) relative to the base prediction, a valid flag and the log
+    match distance (+3). Raster order only.
     order "interleave_fire2" (EXP-0148): along every laser, the even returns first (all lasers, raster), then the odd
     returns, which see the previous *and next* firings (interpolation along the chain, where the range information
     is). nxt: number of "next firing" slots of the same laser (valid only if decoded before the target).
@@ -216,6 +221,29 @@ def build_context(b: dict, posq: float, prev: int = 4,
             okp = okp & (nn_ > 1e-9) & (den.abs() > 0.05 * nn_) & (sp > 0.5) & (sp < 150.0)
             gl.append(okp.double())
             gl.append(torch.where(okp, (torch.log(sp.clamp(0.5, 150.0)) - lshat).clamp(-3, 3), torch.zeros_like(lshat)))
+    if selfsim:
+        D = 4
+        rdd = qd.norm(dim=1)                                       # decoded distance from the sensor (decodable)
+        sm = lambda j: (j >= 0) & (j < N) & (fid[j.clamp(0, N - 1)] == fid) & (laser[j.clamp(0, N - 1)] == laser)  # noqa: E731
+        hist = torch.stack([rdd[(ar - 1 - t_).clamp_min(0)] for t_ in range(D)], 1)
+        okh = torch.stack([sm(ar - 1 - t_) for t_ in range(D)], 1).all(1)
+        tmpl = hist - hist[:, :1]
+        best = torch.full_like(rdd, float("inf"))
+        inc = torch.zeros_like(rdd)
+        for s_ in range(2, 66):
+            cj = ar - s_
+            okc = sm(cj) & sm(cj - D) & okh
+            cjc = cj.clamp_min(0)
+            th_ = torch.stack([rdd[(cjc - 1 - t_).clamp_min(0)] for t_ in range(D)], 1)
+            dist = ((th_ - th_[:, :1]) - tmpl).pow(2).sum(1).masked_fill(~okc, float("inf"))
+            better = dist < best
+            best = torch.where(better, dist, best)
+            inc = torch.where(better, rdd[cjc] - rdd[(cjc - 1).clamp_min(0)], inc)
+        oks = torch.isfinite(best) & L_ok
+        pred_s = (sL + inc).clamp(0.5, 150.0)
+        gl.append(oks.double())
+        gl.append(torch.where(oks, (torch.log(pred_s) - lshat).clamp(-3, 3), torch.zeros_like(lshat)))
+        gl.append(torch.where(oks, torch.log10(best.clamp_min(1e-8)) / 4.0, torch.zeros_like(lshat)))
     f_glob = torch.stack(gl, 1)
     if target == "bins":                     # uniform bins of width dr (training loss of EXP-0138 - 0149)
         lo = torch.log(((e - 0.5) * dr).clamp_min(1e-4))

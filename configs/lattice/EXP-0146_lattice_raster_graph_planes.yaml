@@ -1,6 +1,6 @@
 base: configs/lattice/EXP-0138_lattice_raster_graph.yaml
 exp_id: EXP-0146
 description: "EXP-0138 + explicit graph-surface features: the range at which the target's modelled ray crosses the planes through the decoded graph neighbours (L1, U, UL) and (L1, L2, U). Do the cross-laser edges carry information that the MLP did not extract from the raw slots (0138 vs chain-only 0139)?"
-tags: [HB-87, lattice, acquisition-graph, raster, planes]
+tags: [HB-87, lattice, acquisition-graph, raster, planes, G04, G05, first-pass]
 model:
   planes: true

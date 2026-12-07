@@ -38,7 +38,8 @@ def decode_rank(b, order):
 def test_features_do_not_see_the_future(order):
     torch.manual_seed(0)
     b = collate([LatticeFrames([str(FRAME)])[0]])
-    kw = dict(prev=4, nxt=4 if order == "interleave_fire2" else 0, rows_above=ROWS, order=order, planes=order == "raster")
+    kw = dict(prev=4, nxt=4 if order == "interleave_fire2" else 0, rows_above=ROWS, order=order, planes=order == "raster",
+              selfsim=order == "raster")
     ref = build_context(b, 16.0, **kw)
     rank = decode_rank(b, order)
     N = len(rank)

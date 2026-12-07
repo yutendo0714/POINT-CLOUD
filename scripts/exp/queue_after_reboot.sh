@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Queue after the GPU fault of 2026-12-07 07:08 (GPU fell off the bus; machine rebooted ~09:04): at most 2 jobs at
-# once; stop if nvidia-smi cannot see the GPU. Lattice runs first, then EXP-0153 (0123 + cone from scratch).
+# once; stop if nvidia-smi cannot see the GPU. Lattice runs first (incl. the learned first passes of G04/G05
+# and G10, ADR-0013), then EXP-0153 (0123 + cone from scratch). EXP-0149 / 0143 were started by the first version.
 cd /workspace/POINT-CLOUD
 MAXJ=2
 gpu_ok() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits >/dev/null 2>&1; }
 running() { tmux ls 2>/dev/null | grep -c '^pcc-exp-'; }
 JOBS=(
-  "EXP-0149 lattice configs/lattice/EXP-0149_lattice_raster_next.yaml"
-  "EXP-0143 lattice configs/lattice/EXP-0143_lattice_wide_anchors.yaml"
   "EXP-0142 lattice configs/lattice/EXP-0142_lattice_wide.yaml"
   "EXP-0151 lattice configs/lattice/EXP-0151_lattice_raster_graph_voxseg.yaml"
+  "EXP-0146 lattice configs/lattice/EXP-0146_lattice_raster_graph_planes.yaml"
+  "EXP-0154 lattice configs/lattice/EXP-0154_lattice_raster_graph_selfsim.yaml"
   "EXP-0152 lattice configs/lattice/EXP-0152_lattice_wide_anchors_voxseg.yaml"
   "EXP-0153 octree configs/experiments/EXP-0153_dev_W1_parity_k5_cone.yaml"
 )
