@@ -50,7 +50,7 @@ def undo_motion(m: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
 def build_context(b: dict, posq: float, prev: int = 4,
                   rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8,
                   order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins",
-                  selfsim: bool = False, hyp: bool = False) -> dict:
+                  selfsim: bool = False, hyp: bool = False, temporal: int = 0) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -73,6 +73,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
     with three neighbours), the plane through (L1, L2, U), the line through the two previous firings (L2 -> L1), and
     the self-similar copy (as selfsim). Returned as ls_hyp / ok_hyp (one extra mixture component each when the model
     has anchors) and appended to the global features (valid flag, log position relative to the base: +8).
+    temporal (EXP-0159, L18 / G14, HB-119): that many extra slots (kind 200) from the previous scan, decoded at the same
+    posQ and moved by the relative pose b["T"] into this scan's frame (side information: 6 numbers per scan): its
+    points are placed on this scan's lasers (nearest cone) and the ones nearest in azimuth to the target's predicted
+    ray become slots (and anchored components) like the graph neighbours. Needs LatticeFrames(temporal=True).
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -153,17 +157,50 @@ def build_context(b: dict, posq: float, prev: int = 4,
             idx.append(jc)
             val.append((j >= 0) & (j < N) & (fid[jc] == fid) & (laser[jc] == laser - o_) & before(jc))
             kind.append(o_)
+    qd_all, thd_all = qd, thd
+    if temporal:
+        pp, fpp = b["pp"], b["fid_pp"]
+        Np = pp.shape[0]
+        if Np:
+            vpp = torch.round((pp * 1000.0 + OFF_MM) / posq)
+            cpp = (vpp * posq - OFF_MM) / 1000.0                         # decoded previous scan, its own frame
+            Tm = b["T"][fpp]
+            xpp = torch.einsum("nij,nj->ni", Tm[:, :3, :3], cpp) + Tm[:, :3, 3]
+            qpp = undo_motion(b["mF"][fpp], xpp)                         # this scan's sensor frame
+            rpp = torch.hypot(qpp[:, 0], qpp[:, 1])
+            gpp = (qpp[:, 2:3] - (b["ca"][fpp] * rpp[:, None] + b["cc"][fpp])).abs()
+            lpp = gpp.argmin(1)                                          # this scan's laser of each previous point
+            th0pp = b["th0F"][fpp, lpp]
+            azpp = th0pp + torch.remainder(torch.atan2(qpp[:, 1], qpp[:, 0]) - th0pp, 2 * math.pi)
+            kpp = fpp.double() * 1000.0 + lpp.double() * 10.0 + azpp
+            srt = torch.argsort(kpp)
+            ks = kpp[srt]
+            j0 = torch.searchsorted(ks, fid.double() * 1000.0 + laser.double() * 10.0 + th_pred)
+            for a_ in range(-(temporal // 2), temporal - temporal // 2):
+                j = (j0 + a_).clamp(0, Np - 1)
+                jj = srt[j]
+                okt = (fpp[jj] == fid) & (lpp[jj] == laser) & ((azpp[jj] - th_pred).abs() < 4 * UNIT)
+                idx.append(N + jj)
+                val.append(okt)
+                kind.append(200)
+            qd_all = torch.cat([qd, qpp])
+            thd_all = torch.cat([thd, azpp])
+        else:
+            for _ in range(temporal):
+                idx.append(torch.zeros_like(ar))
+                val.append(torch.zeros_like(laser, dtype=torch.bool))
+                kind.append(200)
     nb = torch.stack(idx, 1)
     ok = torch.stack(val, 1)
     kind = torch.tensor(kind, device=dev)
 
-    rel = qd[nb] - o[:, None, :]                                  # neighbours relative to the target ray's apex
+    rel = qd_all[nb] - o[:, None, :]                              # neighbours relative to the target ray's apex
     s_nb = (rel * d[:, None, :]).sum(2).clamp_min(0.05)          # position projected on the target ray
     perp = rel - s_nb[..., None] * d[:, None, :]
     ez = torch.stack([-d[:, 0] * d[:, 2], -d[:, 1] * d[:, 2], d[:, 0] ** 2 + d[:, 1] ** 2], 1)   # "up" across the ray
     ez = ez / ez.norm(dim=1, keepdim=True).clamp_min(1e-9)
     dele = (perp * ez[:, None, :]).sum(2) / s_nb                   # elevation offset (rad)
-    dphi = wrap_pi(thd[nb] - th_pred[:, None])
+    dphi = wrap_pi(thd_all[nb] - th_pred[:, None])
 
     # base prediction: LOCO-I median of L (previous firing), U (nearest of the nearest decoded row: |o| = 1, else 2),
     # UL (that row's point nearest to L)

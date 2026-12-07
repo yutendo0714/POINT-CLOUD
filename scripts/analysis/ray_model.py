@@ -188,11 +188,24 @@ def frame_analysis(path, posqs, M, order="raster", per_point=False):
         h_fact = float(lat_pp.mean())
         if per_point:
             out["per_point"]["lateral"][f"{posq:g}"] = lat_pp
+        # L04 in the lattice coder (2026-12-08): the previous firing's correction of the same laser as extra context
+        first_l = np.zeros(len(p), dtype=bool)
+        first_l[starts] = True
+        pd = np.where(first_l[:, None], 2, np.r_[np.zeros((1, 3), dtype=int), d1[:-1]])        # 2 = no previous
+        h_prev = (adaptive_bits(d1[:, 0], np.c_[fbin[:, 0], rbin, ubin, pd[:, 0]]) +
+                  adaptive_bits(d1[:, 1], np.c_[fbin[:, 1], rbin, ubin, d1[:, 0] != 0, pd[:, 1]]) +
+                  adaptive_bits(d1[:, 2], np.c_[fbin[:, 2], rbin, ubin, (d1[:, 0] != 0) | (d1[:, 1] != 0), pd[:, 2]]))
+        anyprev = (pd != 0).any(1).astype(int)
+        h_prev_any = (adaptive_bits(d1[:, 0], np.c_[fbin[:, 0], rbin, ubin, anyprev]) +
+                      adaptive_bits(d1[:, 1], np.c_[fbin[:, 1], rbin, ubin, d1[:, 0] != 0, anyprev]) +
+                      adaptive_bits(d1[:, 2], np.c_[fbin[:, 2], rbin, ubin, (d1[:, 0] != 0) | (d1[:, 1] != 0), anyprev]))
+        same_sign = float(np.mean((d1[1:] != 0).any(1) & (d1[:-1] != 0).any(1) & ~first_l[1:]))
         out["posq"][f"{posq:g}"] = dict(
             az_err_mrad=dict(zip(["p50", "p90"], np.percentile(np.abs(err_az) * 1e3, [50, 90]).tolist())),
             delta_nonzero=float((delta != 0).any(1).mean()), lateral_bits=h,
             lateral_bits_no_ctx=ent(delta), lateral_bits_adaptive=adaptive_bits(delta, np.c_[fbin, rbin]),
-            lateral_bits_fact=h_fact)
+            lateral_bits_fact=h_fact, lateral_bits_fact_prev=h_prev, lateral_bits_fact_prevany=h_prev_any,
+            lateral_nonzero_consecutive=same_sign)
     return out
 
 
@@ -223,7 +236,7 @@ def main():
                 step_class_bits_h0=float(np.mean([r["step_class_bits"]["h0"] for r in R])),
                 side_info_bits=float(np.mean([r["side_info_bits_per_point"] for r in R])))
     for k in R[0]["posq"]:
-        summ[f"q{k}"] = {mm: float(np.mean([r["posq"][k][mm] for r in R])) for mm in ["delta_nonzero", "lateral_bits", "lateral_bits_no_ctx", "lateral_bits_adaptive", "lateral_bits_fact"]}
+        summ[f"q{k}"] = {mm: float(np.mean([r["posq"][k][mm] for r in R])) for mm in ["delta_nonzero", "lateral_bits", "lateral_bits_no_ctx", "lateral_bits_adaptive", "lateral_bits_fact", "lateral_bits_fact_prev", "lateral_bits_fact_prevany", "lateral_nonzero_consecutive"]}
         summ[f"q{k}"]["az_err_p50"] = float(np.mean([r["posq"][k]["az_err_mrad"]["p50"] for r in R]))
     print("summary", json.dumps(summ), flush=True)
     if args.out:

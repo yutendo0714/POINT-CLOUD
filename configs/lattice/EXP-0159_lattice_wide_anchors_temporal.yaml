@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0143_lattice_wide_anchors.yaml
+exp_id: EXP-0159
+description: "EXP-0143 + 4 temporal slots (L18 / G14 learned, HB-119): the previous scan, decoded at the same posQ and moved by the relative pose (KITTI odometry ground truth as a stand-in for the encoder's 6-number side information) into this scan's sensor frame, placed on this scan's lasers (nearest cone); the 4 points nearest in azimuth to the target's predicted ray become slots and anchored mixture components like the graph neighbours. Inter-frame coding (the previous scan is decoded first). Only difference to 0143."
+tags: [HB-87, HB-119, lattice, acquisition-graph, anchors, temporal, L18, G14]
+model:
+  temporal: 4

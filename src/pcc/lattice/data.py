@@ -10,6 +10,32 @@ from pcc.lattice.context import UNIT
 from pcc.lattice.sensor import read_lattice, tproxy, undo_motion
 
 CACHE = Path(__file__).resolve().parents[3] / "outputs" / "cache" / "kitti_sensor"
+REPO = Path(__file__).resolve().parents[3]
+FRAME_KEYS = ("T", "mF", "ca", "cc", "th0F")       # per-frame entries (stacked by collate, not concatenated)
+
+
+def rel_pose(path: str) -> np.ndarray | None:
+    """4 x 4 transform from the previous scan's velodyne frame into this scan's (KITTI odometry ground-truth poses,
+    a stand-in for the encoder's 6-number side information, EXP-0159); None for the first scan or without poses."""
+    seq, i = Path(path).parts[-3], int(Path(path).stem)
+    pf = REPO / "data" / "kitti_poses" / f"{seq}.txt"
+    if i == 0 or not pf.exists():
+        return None
+    if seq not in _POSE_CACHE:
+        P = np.loadtxt(pf).reshape(-1, 3, 4)
+        P = np.concatenate([P, np.tile([[[0.0, 0.0, 0.0, 1.0]]], (len(P), 1, 1))], 1)
+        Tr = None
+        for line in (Path(path).parents[1] / "calib.txt").read_text().splitlines():
+            if line.startswith("Tr:"):
+                Tr = np.vstack([np.array([float(v) for v in line.split()[1:]]).reshape(3, 4), [0, 0, 0, 1]])
+        _POSE_CACHE[seq] = (P, Tr)
+    P, Tr = _POSE_CACHE[seq]
+    if i >= len(P):
+        return None
+    return np.linalg.inv(Tr) @ np.linalg.inv(P[i]) @ P[i - 1] @ Tr
+
+
+_POSE_CACHE: dict[str, tuple] = {}
 
 
 def frame_inputs(path: str, m: np.ndarray, a: np.ndarray, c: np.ndarray) -> dict:
@@ -49,8 +75,13 @@ def full_lattice_only(files: list[str], n_lasers: int = 64) -> list[str]:
 
 
 class LatticeFrames(torch.utils.data.Dataset):
-    def __init__(self, files: list[str]):
+    """temporal (EXP-0159, HB-119): also the previous scan's raw points ("pp", in its own frame; the decoder has it
+    decoded at the same posQ) and the per-frame relative pose "T", this scan's motion "mF", cones "ca" / "cc" and the
+    laser start azimuths "th0F" (to place the previous points on this scan's lasers)."""
+
+    def __init__(self, files: list[str], temporal: bool = False):
         self.files = files
+        self.temporal = temporal
         self._cache: dict[str, dict] = {}
 
     def sensor(self, path: str):
@@ -67,12 +98,35 @@ class LatticeFrames(torch.utils.data.Dataset):
 
     def __getitem__(self, i):
         f = self.files[i]
-        return {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in frame_inputs(f, *self.sensor(f)).items()}
+        m, a, c = self.sensor(f)
+        d = frame_inputs(f, m, a, c)
+        if self.temporal:
+            T = rel_pose(f)
+            prev = Path(f).with_name(f"{int(Path(f).stem) - 1:06d}.bin")
+            if T is not None and prev.exists():
+                d["pp"] = read_lattice(str(prev))[0]
+            else:
+                d["pp"], T = np.zeros((0, 3)), np.eye(4)
+            K = 64
+            th0F = np.zeros(K)
+            lz = d["laser"]
+            for k in range(K):
+                sel = np.where(lz == k)[0]
+                if len(sel):
+                    th0F[k] = d["th0"][sel[0]]
+            d.update(T=T, mF=np.asarray(m, dtype=np.float64), ca=np.nan_to_num(np.asarray(a[:K], dtype=np.float64)),
+                     cc=np.nan_to_num(np.asarray(c[:K], dtype=np.float64)), th0F=th0F)
+        return {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in d.items()}
 
 
 def collate(batch: list[dict]) -> dict:
-    out = {k: torch.cat([b[k] for b in batch]) for k in batch[0]}
+    out = {k: torch.cat([b[k] for b in batch]) for k in batch[0] if k not in FRAME_KEYS and k != "pp"}
     out["fid"] = torch.cat([torch.full((len(b["p"]),), i, dtype=torch.int64) for i, b in enumerate(batch)])
+    if "pp" in batch[0]:
+        out["pp"] = torch.cat([b["pp"] for b in batch])
+        out["fid_pp"] = torch.cat([torch.full((len(b["pp"]),), i, dtype=torch.int64) for i, b in enumerate(batch)])
+        for k in FRAME_KEYS:
+            out[k] = torch.stack([b[k] for b in batch])
     return out
 
 

@@ -55,7 +55,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
     rows = tuple((int(o), tuple(int(a) for a in offs)) for o, offs in mcfg.get("rows_above", []))
     prev = int(mcfg.get("prev", 4))
     nxt = int(mcfg.get("next", 0))
-    n_slots = prev + nxt + sum(len(offs) for _, offs in rows)
+    temporal = int(mcfg.get("temporal", 0))
+    n_slots = prev + nxt + sum(len(offs) for _, offs in rows) + temporal
     order = str(mcfg.get("order", "raster"))
     planes = bool(mcfg.get("planes", False))
     selfsim = bool(mcfg.get("selfsim", False))
@@ -70,6 +71,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["selfsim"] = True
     if hyp:
         ctx_kw["hyp"] = True
+    if temporal:
+        ctx_kw["temporal"] = temporal
     if mcfg.get("target", "bins") != "bins":
         ctx_kw["target"] = str(mcfg["target"])
     return model, ctx_kw
@@ -103,7 +106,7 @@ def with_feedback(ctx: dict, fb) -> dict:
 @torch.no_grad()
 def evaluate(model, ctx_kw, files, posqs, device, fb=None) -> dict:
     model.eval()
-    ds = LatticeFrames(files)
+    ds = LatticeFrames(files, temporal=ctx_kw.get("temporal", 0) > 0)
     batches = [collate([ds[i]]) for i in range(len(ds))]          # kept on the CPU
     out = {}
     for q in posqs:
@@ -169,7 +172,8 @@ def main():
                      notes=cfg.get("description"), config=dict(cfg, n_params=n_params), enabled=not args.no_wandb)
     g = torch.Generator()
     g.manual_seed(seed)
-    loader = torch.utils.data.DataLoader(LatticeFrames(train_files), batch_size=int(tcfg.get("batch_frames", 4)),
+    loader = torch.utils.data.DataLoader(LatticeFrames(train_files, temporal=ctx_kw.get("temporal", 0) > 0),
+                                         batch_size=int(tcfg.get("batch_frames", 4)),
                                          shuffle=True, generator=g, num_workers=int(dcfg.get("num_workers", 4)),
                                          collate_fn=collate, drop_last=True, persistent_workers=True)
     opt = torch.optim.AdamW(model.parameters(), lr=float(tcfg.get("lr", 1e-3)), weight_decay=float(tcfg.get("wd", 1e-4)))
