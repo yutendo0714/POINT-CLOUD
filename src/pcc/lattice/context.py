@@ -50,7 +50,8 @@ def undo_motion(m: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
 def build_context(b: dict, posq: float, prev: int = 4,
                   rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8,
                   order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins",
-                  selfsim: bool = False, hyp: bool = False, temporal: int = 0, lateral: bool = False) -> dict:
+                  selfsim: bool = False, hyp: bool = False, temporal: int = 0, lateral: bool = False,
+                  azpred: str = "median") -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -83,6 +84,12 @@ def build_context(b: dict, posq: float, prev: int = 4,
     "lat_f" (12): where the ray's segment sits in
     that voxel per axis, |direction| per axis, log depth, the previous firing's correction (decoded) and its flag, the
     spread of the decoded azimuth offsets used for the predicted azimuth.
+    azpred (EXP-0161, ANA-0015): "median" = the median of the M previous decoded offsets (EXP-0138 - 0160); "kalman" =
+    the lattice's local phase as a random walk (0.05 mrad per return) observed through the previous decoded returns
+    with noise = firing jitter (0.02 mrad) + the voxel quantisation at each one's decoded range: the steady-state gain
+    of each observation, weights over the 32 previous returns of the laser (raster order only). Far away it follows the
+    drift that the median lags (azimuth error 0.056 -> 0.024 mrad beyond 40 m, lateral correction 2.21 -> 1.93 bit at
+    posQ 4).
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -128,6 +135,28 @@ def build_context(b: dict, posq: float, prev: int = 4,
             break
     vstack = torch.stack(vals, 1)
     med = torch.nanmedian(vstack, dim=1).values
+    if azpred == "kalman":
+        if order != "raster":
+            raise ValueError("azpred kalman: raster order only")
+        Qk = (0.05e-3) ** 2
+        Rk = (0.02e-3) ** 2 + (posq / 1000.0 / math.sqrt(12.0) / qd.norm(dim=1).clamp_min(0.5)) ** 2
+        Pm = 0.5 * (Qk + torch.sqrt(Qk * Qk + 4.0 * Qk * Rk))                  # steady-state prior variance
+        Kg = Pm / (Pm + Rk)                                                    # gain of each decoded return
+        Cl = torch.cumsum(torch.log1p(-Kg.clamp(max=1 - 1e-9)), 0)
+        Wk = 32
+        num = torch.zeros_like(off)
+        den = torch.zeros_like(off)
+        for t_ in range(1, Wk + 1):
+            j = ar - t_
+            jc = j.clamp(0, N - 1)
+            okj = same(j) & before(jc)
+            # weight of return j for the prediction at ar: K_j * prod_{k = j+1}^{ar-1} (1 - K_k)
+            w = Kg[jc] * torch.exp(torch.where(ar >= 1, Cl[(ar - 1).clamp_min(0)], torch.zeros_like(Cl)) - Cl[jc])
+            w = torch.where(okj, w, torch.zeros_like(w))
+            num = num + w * torch.where(okj, off[jc], torch.zeros_like(off))
+            den = den + w
+        kal = num / den.clamp_min(1e-30)
+        med = torch.where(den > 0, kal, med)
     th_pred = torch.where(torch.stack(oks, 1).any(1), med + UNIT * u, b["th0"])
 
     # target ray (sensor frame) and the symbol
@@ -332,7 +361,16 @@ def build_context(b: dict, posq: float, prev: int = 4,
         lo = torch.log(((e - 0.5) * dr).clamp_min(1e-4))
         hi = torch.log((e + 0.5) * dr)
     elif target == "voxseg":                 # the predicted ray's segment inside the voxel at the true depth (real codec)
-        t_ = tproxy(torch.atan2(p[:, 1], p[:, 0]))[:, None]
+        if lateral:
+            # decodable motion time (EXP-0160 on): from the base prediction's point on the ray, not the true point (the
+            # two differ by the lateral offset only; EXP-0151 / 0152 used the true point's azimuth - no effect on the
+            # model's inputs, a negligible one on the segment boundaries)
+            xs = o + shat[:, None] * d
+            t0 = tproxy(torch.atan2(xs[:, 1], xs[:, 0]))[:, None]
+            xf0 = rot_apply(t0 * b["m"][:, 3:6], xs) + t0 * b["m"][:, 0:3]
+            t_ = tproxy(torch.atan2(xf0[:, 1], xf0[:, 0]))[:, None]
+        else:
+            t_ = tproxy(torch.atan2(p[:, 1], p[:, 0]))[:, None]
         rv_ = t_ * b["m"][:, 3:6]
         o_f = rot_apply(rv_, o) + t_ * b["m"][:, 0:3]
         d_f = rot_apply(rv_, d)
@@ -358,7 +396,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
             dprev = torch.where(okp[:, None], dvox[j1].clamp(-1, 1), torch.zeros_like(dvox))
             spread = torch.nanmedian((vstack - med[:, None]).abs(), dim=1).values
             spread = torch.nan_to_num(spread / UNIT, nan=1.0).clamp(0, 4)
-            lat_f = torch.cat([frac, d_f.abs(), torch.log(s_f.clamp_min(0.5))[:, None] / 4.0, dprev,
+            smid = (0.5 * (tin_v + tout_v)).clamp_min(0.5)                # the decoded voxel's segment (not s_f)
+            lat_f = torch.cat([frac, d_f.abs(), torch.log(smid)[:, None] / 4.0, dprev,
                                okp.double()[:, None], spread[:, None]], 1)
     else:
         raise ValueError(f"target {target!r}")

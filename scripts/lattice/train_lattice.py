@@ -75,6 +75,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["temporal"] = temporal
     if mcfg.get("lateral", False):
         ctx_kw["lateral"] = True
+    if mcfg.get("azpred", "median") != "median":
+        ctx_kw["azpred"] = str(mcfg["azpred"])
     if mcfg.get("target", "bins") != "bins":
         ctx_kw["target"] = str(mcfg["target"])
     return model, ctx_kw

@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0160_lattice_wide_anchors_voxseg_lateral.yaml
+exp_id: EXP-0161
+description: "EXP-0160 + the predicted azimuth from a Kalman filter along each laser (the lattice phase as a random walk, observed through the previous decoded returns with the voxel quantisation at their decoded range; ANA-0015: azimuth error 0.056 -> 0.024 mrad beyond 40 m, adaptive lateral cost 2.21 -> 1.93 bit at posQ 4) instead of the median of 8. Better rays for both the range symbol and the lateral correction. Only difference to 0160."
+tags: [HB-87, HB-91, lattice, acquisition-graph, anchors, voxseg, lateral, kalman]
+model:
+  azpred: kalman

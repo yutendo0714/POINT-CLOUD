@@ -90,7 +90,30 @@ def slab(o, d, vmin, vmax):
     return lo, hi
 
 
-def frame_analysis(path, posqs, M, order="raster", per_point=False):
+def kalman_offsets(off, rng, posq, q_mrad=0.05, j_mrad=0.02):
+    """2026-12-08: the lattice's local phase as a random walk (drift q per return) observed through each decoded
+    return (noise: firing jitter j + the voxel quantisation at the decoded range); the prediction for return j uses
+    returns < j (decodable). Better than the median of 8 far away (azimuth_predictors.py)."""
+    n = len(off)
+    Q = (q_mrad * 1e-3) ** 2
+    x, P = np.nan, 1.0
+    out = np.full(n, np.nan)
+    for j in range(n):
+        out[j] = x
+        R = (j_mrad * 1e-3) ** 2 + (posq / 1000.0 / np.sqrt(12) / max(rng[j], 0.5)) ** 2
+        if not np.isfinite(off[j]):
+            continue
+        if not np.isfinite(x):
+            x, P = off[j], R
+            continue
+        Pm = P + Q
+        K = Pm / (Pm + R)
+        x = x + K * (off[j] - x)
+        P = (1 - K) * Pm
+    return out
+
+
+def frame_analysis(path, posqs, M, order="raster", per_point=False, azpred="median"):
     """per_point: also return per-point code lengths (bits) of the realistic ray tax in out["per_point"]: the step
     class (0 for the first return of a laser, whose azimuth is side information) and, per posQ, the per-axis lateral
     correction; plus the side information per point (a scalar)."""
@@ -155,6 +178,8 @@ def frame_analysis(path, posqs, M, order="raster", per_point=False):
                 dec = (par_n < par_t) | ((par_n == par_t) & (j < np.arange(n_)[:, None]))
                 win[~dec] = np.nan
             med = np.nanmedian(win, axis=1)
+            if azpred == "kalman" and order == "raster":
+                med = kalman_offsets(off, np.linalg.norm(cen[s:e], axis=1), posq)
             pr = med + UNIT * u[s:e]
             pr[0] = tk[0]
             pr = np.where(np.isfinite(pr), pr, tk[0] + UNIT * u[s:e])
@@ -230,12 +255,13 @@ def main():
     ap.add_argument("--posq", type=float, nargs="+", default=[4.0, 16.0, 64.0])
     ap.add_argument("--M", type=int, default=8)
     ap.add_argument("--order", default="raster", choices=["raster", "interleave_fire2"])
+    ap.add_argument("--azpred", default="median", choices=["median", "kalman"])
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     files = sorted((ROOT / "data/semantickitti/sequences" / args.seq / "velodyne").glob("*.bin"))[::args.stride][: args.frames]
     res = {}
     for f in files:
-        r = frame_analysis(str(f), args.posq, args.M, args.order)
+        r = frame_analysis(str(f), args.posq, args.M, args.order, azpred=args.azpred)
         res[f.stem] = r
         print(f.stem, json.dumps(dict(elev50=round(r["elev_resid_mrad"]["p50"], 4), cls=round(r["step_class_bits"]["h_prev_since"], 3),
                                       side=round(r["side_info_bits_per_point"], 4),
