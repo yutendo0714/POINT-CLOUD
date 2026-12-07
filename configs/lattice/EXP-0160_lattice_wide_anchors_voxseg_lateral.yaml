@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0152_lattice_wide_anchors_voxseg.yaml
+exp_id: EXP-0160
+description: "EXP-0152 + the voxel's lateral correction coded by the network (HB-91 / L04, ANA-0015): per axis 15 classes (-7..7, axes in turn) from the hidden state + 12 decodable features (where the predicted ray's segment sits in its voxel, |direction|, log depth, the previous firing's correction, the spread of the decoded azimuth offsets). Total bits = range (voxel along the ray) + lateral correction; the adaptive coder pays 2.21 / 1.12 / 0.74 bit for the full correction (ANA-0015; the earlier 1.77 / 1.01 / 0.71 clipped it to +-1). Only difference to 0152."
+tags: [HB-87, HB-91, lattice, acquisition-graph, anchors, voxseg, lateral, L04]
+model:
+  lateral: true

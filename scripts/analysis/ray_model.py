@@ -178,7 +178,8 @@ def frame_analysis(path, posqs, M, order="raster", per_point=False):
         fbin = np.clip(np.floor((frac + 0.5) * 6), 0, 5).astype(int)
         rbin = np.clip(np.floor(np.log2(np.maximum(s_true, 1.0))), 0, 5).astype(int)
         h = ent(delta, np.c_[fbin, rbin])
-        # realistic: adaptive coder, delta factorised per axis (clipped to +-1; +-2 is < 0.1% and would need an escape),
+        # realistic: adaptive coder, delta factorised per axis (clipped to +-1 - see the 2026-12-08 correction below:
+        # 5% of the points at posQ 4 need more; lateral_bits_full is the cost without clipping),
         # contexts: the axis's crossing bin, range bin, the spread of the decoded azimuth offsets in voxel units
         d1 = np.clip(vox - vp, -1, 1).astype(int)
         ubin = np.clip(np.floor(np.log2(np.maximum(spr / ((posq / 1000) / np.maximum(s_true, 0.5)), 1e-3) * 8)), 0, 4).astype(int)
@@ -186,8 +187,19 @@ def frame_analysis(path, posqs, M, order="raster", per_point=False):
                   adaptive_codelen(d1[:, 1], np.c_[fbin[:, 1], rbin, ubin, d1[:, 0] != 0]) +
                   adaptive_codelen(d1[:, 2], np.c_[fbin[:, 2], rbin, ubin, (d1[:, 0] != 0) | (d1[:, 1] != 0)]))
         h_fact = float(lat_pp.mean())
+        # 2026-12-08 correction: d1 clips the correction to +-1, but 5% of the points at posQ 4 (16% beyond 20 m) have
+        # a larger one on some axis (the earlier note "+-2 is < 0.1%" was wrong); those points cannot be rebuilt from
+        # d1. The full cost codes each axis in +-15 with the same contexts (beyond: 16-bit escape, negligible).
+        dfull = np.clip(vox - vp, -15, 15).astype(int)
+        nz0, nz01 = dfull[:, 0] != 0, (dfull[:, 0] != 0) | (dfull[:, 1] != 0)
+        lat_full_pp = (adaptive_codelen(dfull[:, 0], np.c_[fbin[:, 0], rbin, ubin]) +
+                       adaptive_codelen(dfull[:, 1], np.c_[fbin[:, 1], rbin, ubin, nz0]) +
+                       adaptive_codelen(dfull[:, 2], np.c_[fbin[:, 2], rbin, ubin, nz01]) +
+                       16.0 * (np.abs(vox - vp) > 15).sum(1))
+        h_full = float(lat_full_pp.mean())
+        esc1 = float((np.abs(vox - vp) > 1).any(1).mean())
         if per_point:
-            out["per_point"]["lateral"][f"{posq:g}"] = lat_pp
+            out["per_point"]["lateral"][f"{posq:g}"] = lat_full_pp
         # L04 in the lattice coder (2026-12-08): the previous firing's correction of the same laser as extra context
         first_l = np.zeros(len(p), dtype=bool)
         first_l[starts] = True
@@ -205,7 +217,7 @@ def frame_analysis(path, posqs, M, order="raster", per_point=False):
             delta_nonzero=float((delta != 0).any(1).mean()), lateral_bits=h,
             lateral_bits_no_ctx=ent(delta), lateral_bits_adaptive=adaptive_bits(delta, np.c_[fbin, rbin]),
             lateral_bits_fact=h_fact, lateral_bits_fact_prev=h_prev, lateral_bits_fact_prevany=h_prev_any,
-            lateral_nonzero_consecutive=same_sign)
+            lateral_nonzero_consecutive=same_sign, lateral_bits_full=h_full, lateral_beyond1=esc1)
     return out
 
 
@@ -236,7 +248,7 @@ def main():
                 step_class_bits_h0=float(np.mean([r["step_class_bits"]["h0"] for r in R])),
                 side_info_bits=float(np.mean([r["side_info_bits_per_point"] for r in R])))
     for k in R[0]["posq"]:
-        summ[f"q{k}"] = {mm: float(np.mean([r["posq"][k][mm] for r in R])) for mm in ["delta_nonzero", "lateral_bits", "lateral_bits_no_ctx", "lateral_bits_adaptive", "lateral_bits_fact", "lateral_bits_fact_prev", "lateral_bits_fact_prevany", "lateral_nonzero_consecutive"]}
+        summ[f"q{k}"] = {mm: float(np.mean([r["posq"][k][mm] for r in R])) for mm in ["delta_nonzero", "lateral_bits", "lateral_bits_no_ctx", "lateral_bits_adaptive", "lateral_bits_fact", "lateral_bits_fact_prev", "lateral_bits_fact_prevany", "lateral_nonzero_consecutive", "lateral_bits_full", "lateral_beyond1"]}
         summ[f"q{k}"]["az_err_p50"] = float(np.mean([r["posq"][k]["az_err_mrad"]["p50"] for r in R]))
     print("summary", json.dumps(summ), flush=True)
     if args.out:

@@ -132,14 +132,19 @@ class LatticeRangeModel(nn.Module):
     graph at depth edges). Invalid slots get no weight."""
 
     def __init__(self, n_slots: int, n_lasers: int = 64, width: int = 256, depth: int = 3, K: int = 5,
-                 laser_emb: int = 16, anchors: bool = False, n_glob: int = 5, n_hyp: int = 0, slot_feats: int = 5):
+                 laser_emb: int = 16, anchors: bool = False, n_glob: int = 5, n_hyp: int = 0, slot_feats: int = 5,
+                 lateral: bool = False):
         """n_hyp (EXP-0156): physical hypotheses from build_context(hyp=True), one anchored component each.
-        slot_feats: 5 (build_context), 6 with the feedback feature of EXP-0157 (appended by the caller)."""
+        slot_feats: 5 (build_context), 6 with the feedback feature of EXP-0157 (appended by the caller).
+        lateral (EXP-0160): also code the voxel's lateral correction (per axis 15 classes, -7..7, axes in turn) from the
+        hidden state and lat_f; the bits are added (escapes beyond +-7: +16 bits); last_parts keeps (range, lateral)."""
         super().__init__()
         self.K = K
         self.n_slots = n_slots
         self.n_hyp = n_hyp
         self.anchors = anchors
+        self.lateral = lateral
+        self.last_parts = None
         self.emb = nn.Embedding(n_lasers + 1, laser_emb)
         d_in = n_slots * slot_feats + n_glob + laser_emb
         layers, d = [], d_in
@@ -153,6 +158,10 @@ class LatticeRangeModel(nn.Module):
             self.head.bias.zero_()
             self.head.bias[K:2 * K] = torch.linspace(-0.5, 0.5, K) * 0.1   # spread the means a little
             self.head.bias[2 * K:] = torch.linspace(-7.0, -2.0, K)          # scales from 0.1% to 13% of r
+        if lateral:
+            # per axis 15 classes (-7..7); y sees x's correction and z sees x's and y's (one-hot, decoded first)
+            self.lat_trunk = nn.Sequential(nn.Linear(width + 12, 128), nn.GELU())
+            self.lat_heads = nn.ModuleList([nn.Linear(128 + 15 * a_, 15) for a_ in range(3)])
         if anchors:
             A = n_slots + n_hyp
             self.anchor_head = nn.Linear(width, 3 * A)                      # weight logit, offset, log scale per anchor
@@ -183,4 +192,17 @@ class LatticeRangeModel(nn.Module):
         log_s = log_s.clamp(-14.0, 3.0)
         lp = log_bin_prob(ctx["lo"], ctx["hi"], mu, log_s)
         lp = torch.logsumexp(F.log_softmax(logit, 1) + lp, 1)
-        return -lp.clamp_min(-30.0 * math.log(2)) / math.log(2)
+        bits = -lp.clamp_min(-30.0 * math.log(2)) / math.log(2)
+        if self.lateral:
+            hz = self.lat_trunk(torch.cat([z, ctx["lat_f"]], 1))
+            cls = ctx["lat_cls"]
+            onehot = F.one_hot(cls, 15).to(hz.dtype)
+            lb = torch.zeros_like(bits)
+            for a_ in range(3):
+                inp = torch.cat([hz] + [onehot[:, b_] for b_ in range(a_)], 1)
+                ll = F.log_softmax(self.lat_heads[a_](inp).double(), 1)
+                lb = lb - ll.gather(1, cls[:, a_:a_ + 1])[:, 0] / math.log(2)
+            lb = torch.where(ctx["lat_esc"], lb + 16.0, lb)                   # escape: raw value
+            self.last_parts = (bits.detach(), lb.detach())
+            return bits + lb
+        return bits

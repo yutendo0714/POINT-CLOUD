@@ -50,7 +50,7 @@ def undo_motion(m: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
 def build_context(b: dict, posq: float, prev: int = 4,
                   rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8,
                   order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins",
-                  selfsim: bool = False, hyp: bool = False, temporal: int = 0) -> dict:
+                  selfsim: bool = False, hyp: bool = False, temporal: int = 0, lateral: bool = False) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -77,6 +77,12 @@ def build_context(b: dict, posq: float, prev: int = 4,
     posQ and moved by the relative pose b["T"] into this scan's frame (side information: 6 numbers per scan): its
     points are placed on this scan's lasers (nearest cone) and the ones nearest in azimuth to the target's predicted
     ray become slots (and anchored components) like the graph neighbours. Needs LatticeFrames(temporal=True).
+    lateral (EXP-0160, HB-91 / L04): also the lateral correction of the voxel (true voxel - the voxel of the predicted
+    ray at the point's depth, the voxseg symbol's voxel; target "voxseg" only) per axis as a class 0..14 (-7..7;
+    "lat_esc" marks the rare larger ones; 4% of the points at posQ 4 exceed +-1, ANA-0015) and its decodable features
+    "lat_f" (12): where the ray's segment sits in
+    that voxel per axis, |direction| per axis, log depth, the previous firing's correction (decoded) and its flag, the
+    spread of the decoded azimuth offsets used for the predicted azimuth.
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -120,7 +126,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
         oks.append(ok)
         if order != "raster" and len(oks) >= 2 * M:
             break
-    med = torch.nanmedian(torch.stack(vals, 1), dim=1).values
+    vstack = torch.stack(vals, 1)
+    med = torch.nanmedian(vstack, dim=1).values
     th_pred = torch.where(torch.stack(oks, 1).any(1), med + UNIT * u, b["th0"])
 
     # target ray (sensor frame) and the symbol
@@ -334,13 +341,33 @@ def build_context(b: dict, posq: float, prev: int = 4,
         vlo = (vp * posq - posq / 2 - OFF_MM) / 1000.0
         dd = torch.where(d_f.abs() < 1e-12, torch.full_like(d_f, 1e-12), d_f)
         t1, t2 = (vlo - o_f) / dd, (vlo + posq / 1000.0 - o_f) / dd
-        lo = torch.log(torch.minimum(t1, t2).max(1).values.clamp_min(1e-4))
-        hi = torch.log(torch.maximum(t1, t2).min(1).values.clamp_min(2e-4))
+        tin_v = torch.minimum(t1, t2).max(1).values
+        tout_v = torch.maximum(t1, t2).min(1).values
+        lo = torch.log(tin_v.clamp_min(1e-4))
+        hi = torch.log(tout_v.clamp_min(2e-4))
         hi = torch.maximum(hi, lo + 1e-9)
+        if lateral:
+            vt = torch.round((p * 1000.0 + OFF_MM) / posq)
+            dvox = vt - vp
+            lat_esc = (dvox.abs() > 7).any(1)                            # rare (|correction| > 7 voxels on an axis)
+            lat_cls = (dvox.clamp(-7, 7) + 7).long()                      # (N, 3), 15 classes per axis
+            mid = o_f + (0.5 * (tin_v + tout_v))[:, None] * d_f
+            frac = ((mid * 1000.0 + OFF_MM) / posq - vp).clamp(-1, 1)
+            j1 = (ar - 1).clamp_min(0)
+            okp = same(ar - 1) & before(j1)
+            dprev = torch.where(okp[:, None], dvox[j1].clamp(-1, 1), torch.zeros_like(dvox))
+            spread = torch.nanmedian((vstack - med[:, None]).abs(), dim=1).values
+            spread = torch.nan_to_num(spread / UNIT, nan=1.0).clamp(0, 4)
+            lat_f = torch.cat([frac, d_f.abs(), torch.log(s_f.clamp_min(0.5))[:, None] / 4.0, dprev,
+                               okp.double()[:, None], spread[:, None]], 1)
     else:
         raise ValueError(f"target {target!r}")
+    if lateral and target != "voxseg":
+        raise ValueError("lateral needs target voxseg")
     out = dict(f_slot=f_slot.float(), f_glob=f_glob.float(), laser=laser, lrhat=lshat, lo=lo, hi=hi, n=N,
                ls_nb=ls_nb, ok=ok, nb=nb, th_err=wrap_pi(th_pred - torch.atan2(qt[:, 1], qt[:, 0])))
     if hyp:
         out["ls_hyp"], out["ok_hyp"] = ls_hyp, ok_hyp
+    if lateral:
+        out["lat_cls"], out["lat_esc"], out["lat_f"] = lat_cls, lat_esc, lat_f.float()
     return out

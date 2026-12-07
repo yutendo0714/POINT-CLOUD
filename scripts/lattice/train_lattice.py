@@ -65,7 +65,7 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
     model = LatticeRangeModel(n_slots, width=int(mcfg.get("width", 256)), depth=int(mcfg.get("depth", 3)),
                               K=int(mcfg.get("K", 5)), anchors=bool(mcfg.get("anchors", False)),
                               n_glob=5 + (order != "raster") + 4 * planes + 3 * selfsim + 2 * n_hyp, n_hyp=n_hyp,
-                              slot_feats=6 if mcfg.get("fb_base") else 5)
+                              slot_feats=6 if mcfg.get("fb_base") else 5, lateral=bool(mcfg.get("lateral", False)))
     ctx_kw = dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)), order=order, planes=planes, nxt=nxt)
     if selfsim:
         ctx_kw["selfsim"] = True
@@ -73,6 +73,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["hyp"] = True
     if temporal:
         ctx_kw["temporal"] = temporal
+    if mcfg.get("lateral", False):
+        ctx_kw["lateral"] = True
     if mcfg.get("target", "bins") != "bins":
         ctx_kw["target"] = str(mcfg["target"])
     return model, ctx_kw
@@ -110,9 +112,15 @@ def evaluate(model, ctx_kw, files, posqs, device, fb=None) -> dict:
     batches = [collate([ds[i]]) for i in range(len(ds))]          # kept on the CPU
     out = {}
     for q in posqs:
-        per = [float(model(with_feedback(build_context({k: v.to(device) for k, v in b.items()}, q, **ctx_kw), fb)).mean())
-               for b in batches]
+        per, parts = [], []
+        for b in batches:
+            per.append(float(model(with_feedback(build_context({k: v.to(device) for k, v in b.items()}, q, **ctx_kw),
+                                                 fb)).mean()))
+            if getattr(model, "last_parts", None) is not None:
+                parts.append([float(x.mean()) for x in model.last_parts])
         out[f"{q:g}"] = dict(bits=float(np.mean(per)), per_frame=per)
+        if parts:
+            out[f"{q:g}"]["range_bits"], out[f"{q:g}"]["lateral_bits"] = [float(v) for v in np.mean(parts, 0)]
     model.train()
     return out
 
