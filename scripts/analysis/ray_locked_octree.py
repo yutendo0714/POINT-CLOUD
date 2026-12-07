@@ -137,7 +137,7 @@ def frame(path, posq, levels, B, W, mode="classes"):
                     rel = np.clip(((x - lo) / size >= 0.5).astype(int), 0, 1)
                     umask |= np.where(hc, 1 << (rel[:, 0] * 4 + rel[:, 1] * 2 + rel[:, 2]), 0)
                 ncand += hc
-                truth_in |= hc & (np.abs(np.angle(np.exp(1j * (az_c - th_true)))) < 0.5 * UNIT)
+                truth_in |= hc & (np.abs(np.angle(np.exp(1j * (az_c - th_true)))) < 0.25 * UNIT)
             soft = dict(umask=umask, ncand=np.minimum(ncand, 4), truth_in=truth_in)
         # cone bin as in cone_prior.py (height of the laser's cone at the node centre column)
         fcone = np.clip(((a[kc] * rc + c[kc]) - (qc[:, 2] - size / 2)) / size, -0.01, 1.01)

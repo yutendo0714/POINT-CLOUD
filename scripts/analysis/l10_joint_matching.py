@@ -5,15 +5,16 @@ of one level to the firing lattice jointly along each laser, and what does corre
 Setting (parallel octree, as EXP-0147): every node at level B-k is decoded (cells of s = 2^k voxels); the decoder
 knows the sensor model (motion, cones; side information) and the node cells only. Per laser (the nearest cone to the
 node centre), nodes ordered by sensor azimuth:
-  phase     the firing lattice's phase per node: weighted circular mean of the node centres' azimuth modulo the
-            0.09-deg unit over +-W nodes (all decoded at this level, both sides); weight 1 - 2 w (w = the node's
-            angular half-width in units; 0 if w >= 1/2)
+  phase     the firing lattice's phase per node: circular mean of the node centres' azimuth modulo the 0.09-deg
+            unit over +-W nodes (all decoded at this level, both sides; unweighted)
   candidates  lattice azimuths inside the node's angular extent (+- tol)
   indep     each node alone: the candidate nearest to its centre
   joint     Viterbi along the laser: consecutive nodes' firings strictly increase (one return per firing), the gap in
             units with the empirical prior of the frame (a small table, side information)
   cost      the correction (true firing - inferred, clipped to +-3) with an adaptive coder, context = candidate count
             (bits per node), over the 1-to-1 nodes; multi-voxel nodes take part in the matching as one return
+  accuracy  "acc": the lattice point nearest to the true azimuth was chosen (lenient: any phase has one within half a
+            unit); "within025": the chosen firing is within 0.25 units of the true azimuth (the ray is right)
 Reference: the same information sent up front (step classes, absolute rounding as fire_keys): 0.62 bit / point
 (ANA-0010); sequential decoding with the previous point exact (l04_phase.py P5L): 0.21 / 0.50 bit / cell (k = 1 / 2).
 
@@ -133,7 +134,7 @@ def frame_stats(path, fi, posq, k, sens, W, tol):
         idx = order[st:en]
         phu[idx] = np.unwrap(az[idx])
     # phase: weighted circular mean over +-W nodes of the same laser
-    wgt = np.clip(1 - 2 * hw, 0, 1)
+    wgt = np.ones(n)                 # unweighted (down-weighting wide nodes leaves near nodes without a phase)
     z = wgt * np.exp(1j * 2 * np.pi * phu / UNIT)
     theta = np.zeros(n)
     for st, en in zip(starts, ends):
@@ -186,17 +187,26 @@ def frame_stats(path, fi, posq, k, sens, W, tol):
                true_in_cand=float(valid[np.arange(n), np.clip(d_true + DMAX, 0, 2 * DMAX)][one].mean()),
                gap_hist=(hist / hist.sum()).round(4).tolist())
     ctxc = np.minimum(ncand, 4)
+    # the phase itself: is the true azimuth within 0.2 units of the estimated lattice?
+    ph_err = np.abs(np.angle(np.exp(1j * 2 * np.pi * (pht_u - base) / UNIT))) / (2 * np.pi)
+    out["phase_ok"] = float((ph_err < 0.2)[one].mean())
+    out["phase_err_p50_units"] = float(np.median(ph_err[one]))
     for name, dh_ in (("indep", d_ind), ("joint", d_joint)):
         e = np.clip(d_true - dh_, -3, 3)
         sel = one[order]
-        out[f"{name}_acc"] = float((e == 0)[one].mean())
+        az_err = np.abs(pht_u - (base + dh_ * UNIT)) / UNIT                # chosen firing vs the true azimuth (units)
+        out[f"{name}_acc"] = float((e == 0)[one].mean())                  # nearest lattice point chosen (lenient)
+        out[f"{name}_within025"] = float((az_err < 0.25)[one].mean())     # strict: the chosen ray is right
+        out[f"{name}_azerr_p50_mrad"] = float(np.median(az_err[one]) * UNIT * 1e3)
         out[f"{name}_bits"] = adaptive_bits(e[order][sel], ctxc[order][sel])
     # by range
     rb = np.searchsorted(RBINS, np.linalg.norm(cen, axis=1))
+    az_ok = lambda dh_: np.abs(pht_u - (base + dh_ * UNIT)) / UNIT < 0.25     # noqa: E731
     out["by_range"] = {str(g): dict(share=float(((rb == g) & one).sum() / one.sum()),
                                     cand=float(ncand[(rb == g) & one].mean()),
-                                    indep_acc=float((d_true == d_ind)[(rb == g) & one].mean()),
-                                    joint_acc=float((d_true == d_joint)[(rb == g) & one].mean()))
+                                    phase_ok=float((ph_err < 0.2)[(rb == g) & one].mean()),
+                                    indep_within025=float(az_ok(d_ind)[(rb == g) & one].mean()),
+                                    joint_within025=float(az_ok(d_joint)[(rb == g) & one].mean()))
                        for g in range(len(RBINS) + 1) if ((rb == g) & one).sum() > 100}
     return out
 

@@ -168,7 +168,8 @@ def ray_features_decoder(coords: torch.Tensor, scale: int, posq: float, sensor: 
     c_k = torch.nan_to_num(c[k])
     thc = torch.remainder(torch.atan2(qs[:, 1], qs[:, 0]), TWO_PI)
     hw = (size / 2) * (torch.sin(thc).abs() + torch.cos(thc).abs()) / rho.clamp_min(0.5)     # rad
-    wgt = (1 - 2 * hw / UNIT).clamp(0, 1)
+    wgt = torch.ones_like(hw)          # unweighted: better than down-weighting wide nodes (ANA-0014, 87% vs 81% of b15
+    # nodes within 0.2 units); near nodes keep a (poor) phase, the concentration feature tells the model how reliable
     ang = TWO_PI * thc / UNIT
     zr, zi = wgt * torch.cos(ang), wgt * torch.sin(ang)
     order = torch.argsort(k.double() * FIRE_SPACING + thc)
