@@ -1,0 +1,13 @@
+base: configs/experiments/EXP-0123_dev_W1_parity_k5.yaml
+exp_id: EXP-0158
+group: M5-graph-principle
+description: "From scratch (ADR-0005): the best model 0123 + the ray prior with the firing lattice inferred by the decoder (L10, HB-103, as the fine-tune EXP-0155; the module includes the cone features) after the window GFA at s0 and s1, b >= 11. Side information: only the scan's motion compensation and 64 cones (~0.03 bpp, not in the loss). Every shared weight starts exactly as in 0123 (the prior module has its own RNG stream); same data order, augmentation and budget. Pairs: EXP-0153 (cone only) and EXP-0123."
+tags: [scratch, HB-103, L10, acquisition-graph, ray-prior]
+data:
+  sensor: true
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}, {name: ray_prior, lattice: decoder}]
+      s1: [{name: gfa_window, order: morton, geometry: rope}, {name: gfa_window, order: scan, geometry: rope}, {name: ray_prior, lattice: decoder}]

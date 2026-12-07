@@ -17,6 +17,7 @@ from pcc.lattice.data import LatticeFrames, collate  # noqa: E402
 
 FRAME = ROOT / "data/semantickitti/sequences/08/velodyne/000000.bin"
 ROWS = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1)), (-1, (-3, -2, -1, 0, 1, 2)), (-2, (-2, -1, 0, 1)))
+ROWS_RASTER = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1)))
 
 
 def decode_rank(b, order):
@@ -39,7 +40,7 @@ def test_features_do_not_see_the_future(order):
     torch.manual_seed(0)
     b = collate([LatticeFrames([str(FRAME)])[0]])
     kw = dict(prev=4, nxt=4 if order == "interleave_fire2" else 0, rows_above=ROWS, order=order, planes=order == "raster",
-              selfsim=order == "raster")
+              selfsim=order == "raster", hyp=order == "raster")
     ref = build_context(b, 16.0, **kw)
     rank = decode_rank(b, order)
     N = len(rank)
@@ -51,7 +52,7 @@ def test_features_do_not_see_the_future(order):
             + 0.5 * torch.randn(int(later.sum()), 3, dtype=p.dtype)
         b2["p"] = p
         ctx = build_context(b2, 16.0, **kw)
-        for k in ("f_slot", "f_glob", "lrhat", "ok"):
+        for k in ("f_slot", "f_glob", "lrhat", "ok") + (("ok_hyp", "ls_hyp") if "ok_hyp" in ref else ()):
             assert torch.equal(ref[k][i], ctx[k][i]), f"{order}: feature {k} of point {i} changed when later points moved"
         okk = ref["ok"][i]                                        # anchors read ls_nb only on valid slots
         assert torch.equal(ref["ls_nb"][i][okk], ctx["ls_nb"][i][okk]), f"{order}: ls_nb of point {i} changed"

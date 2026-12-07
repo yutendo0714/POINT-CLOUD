@@ -132,13 +132,16 @@ class LatticeRangeModel(nn.Module):
     graph at depth edges). Invalid slots get no weight."""
 
     def __init__(self, n_slots: int, n_lasers: int = 64, width: int = 256, depth: int = 3, K: int = 5,
-                 laser_emb: int = 16, anchors: bool = False, n_glob: int = 5):
+                 laser_emb: int = 16, anchors: bool = False, n_glob: int = 5, n_hyp: int = 0, slot_feats: int = 5):
+        """n_hyp (EXP-0156): physical hypotheses from build_context(hyp=True), one anchored component each.
+        slot_feats: 5 (build_context), 6 with the feedback feature of EXP-0157 (appended by the caller)."""
         super().__init__()
         self.K = K
         self.n_slots = n_slots
+        self.n_hyp = n_hyp
         self.anchors = anchors
         self.emb = nn.Embedding(n_lasers + 1, laser_emb)
-        d_in = n_slots * 5 + n_glob + laser_emb
+        d_in = n_slots * slot_feats + n_glob + laser_emb
         layers, d = [], d_in
         for _ in range(depth):
             layers += [nn.Linear(d, width), nn.GELU()]
@@ -151,12 +154,13 @@ class LatticeRangeModel(nn.Module):
             self.head.bias[K:2 * K] = torch.linspace(-0.5, 0.5, K) * 0.1   # spread the means a little
             self.head.bias[2 * K:] = torch.linspace(-7.0, -2.0, K)          # scales from 0.1% to 13% of r
         if anchors:
-            self.anchor_head = nn.Linear(width, 3 * n_slots)                # weight logit, offset, log scale per slot
+            A = n_slots + n_hyp
+            self.anchor_head = nn.Linear(width, 3 * A)                      # weight logit, offset, log scale per anchor
             nn.init.zeros_(self.anchor_head.weight)
             with torch.no_grad():
                 self.anchor_head.bias.zero_()
-                self.anchor_head.bias[:n_slots] = -2.0
-                self.anchor_head.bias[2 * n_slots:] = -5.0
+                self.anchor_head.bias[:A] = -2.0
+                self.anchor_head.bias[2 * A:] = -5.0
 
     def forward(self, ctx: dict) -> torch.Tensor:
         """Bits per point (float64, (N,))."""
@@ -167,10 +171,12 @@ class LatticeRangeModel(nn.Module):
         logit, dmu, log_s = h[:, :K], h[:, K:2 * K], h[:, 2 * K:]
         mu = ctx["lrhat"][:, None] + dmu
         if self.anchors:
-            S = self.n_slots
+            S = self.n_slots + self.n_hyp
             ha = self.anchor_head(z).double()
-            a_logit = ha[:, :S].masked_fill(~ctx["ok"], float("-inf"))
-            a_mu = ctx["ls_nb"] + 0.01 * torch.tanh(ha[:, S:2 * S])          # within 1% of the neighbour's range
+            okA = ctx["ok"] if self.n_hyp == 0 else torch.cat([ctx["ok"], ctx["ok_hyp"]], 1)
+            lsA = ctx["ls_nb"] if self.n_hyp == 0 else torch.cat([ctx["ls_nb"], ctx["ls_hyp"]], 1)
+            a_logit = ha[:, :S].masked_fill(~okA, float("-inf"))
+            a_mu = lsA + 0.01 * torch.tanh(ha[:, S:2 * S])                   # within 1% of the anchor's range
             logit = torch.cat([logit, a_logit], 1)
             mu = torch.cat([mu, a_mu], 1)
             log_s = torch.cat([log_s, ha[:, 2 * S:]], 1)

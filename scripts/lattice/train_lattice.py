@@ -59,25 +59,56 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
     order = str(mcfg.get("order", "raster"))
     planes = bool(mcfg.get("planes", False))
     selfsim = bool(mcfg.get("selfsim", False))
+    hyp = bool(mcfg.get("hyp", False))
+    n_hyp = 4 if hyp else 0
     model = LatticeRangeModel(n_slots, width=int(mcfg.get("width", 256)), depth=int(mcfg.get("depth", 3)),
                               K=int(mcfg.get("K", 5)), anchors=bool(mcfg.get("anchors", False)),
-                              n_glob=5 + (order != "raster") + 4 * planes + 3 * selfsim)
+                              n_glob=5 + (order != "raster") + 4 * planes + 3 * selfsim + 2 * n_hyp, n_hyp=n_hyp,
+                              slot_feats=6 if mcfg.get("fb_base") else 5)
     ctx_kw = dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)), order=order, planes=planes, nxt=nxt)
     if selfsim:
         ctx_kw["selfsim"] = True
+    if hyp:
+        ctx_kw["hyp"] = True
     if mcfg.get("target", "bins") != "bins":
         ctx_kw["target"] = str(mcfg["target"])
     return model, ctx_kw
 
 
+def load_fb_base(run: str, device):
+    """EXP-0157 (HB-114): a trained lattice model whose per-point bits (the surprise of each decoded point) become a
+    feature of the neighbour slots. Decodable: a neighbour's bits are known once it is decoded."""
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    base, kw = make_model(cfg["model"])
+    base.load_state_dict(torch.load(ROOT / "outputs/runs" / run / "ckpt_final.pt", map_location=device)["model"])
+    base.to(device).eval()
+    for prm in base.parameters():
+        prm.requires_grad_(False)
+    return base, kw
+
+
+def with_feedback(ctx: dict, fb) -> dict:
+    """Append each slot neighbour's bits under the base model (scaled, 0 for invalid slots) to the slot features."""
+    if fb is None:
+        return ctx
+    base, kw = fb
+    with torch.no_grad():
+        bits = base(ctx).float()                                  # same context as the base model (same ctx_kw)
+    f = torch.where(ctx["ok"], (bits[ctx["nb"]] / 8.0).clamp(0, 4), torch.zeros_like(bits[ctx["nb"]]))
+    ctx = dict(ctx)
+    ctx["f_slot"] = torch.cat([ctx["f_slot"], f[..., None]], 2)
+    return ctx
+
+
 @torch.no_grad()
-def evaluate(model, ctx_kw, files, posqs, device) -> dict:
+def evaluate(model, ctx_kw, files, posqs, device, fb=None) -> dict:
     model.eval()
     ds = LatticeFrames(files)
     batches = [collate([ds[i]]) for i in range(len(ds))]          # kept on the CPU
     out = {}
     for q in posqs:
-        per = [float(model(build_context({k: v.to(device) for k, v in b.items()}, q, **ctx_kw)).mean()) for b in batches]
+        per = [float(model(with_feedback(build_context({k: v.to(device) for k, v in b.items()}, q, **ctx_kw), fb)).mean())
+               for b in batches]
         out[f"{q:g}"] = dict(bits=float(np.mean(per)), per_frame=per)
     model.train()
     return out
@@ -117,6 +148,10 @@ def main():
     ana_files = lidar.semantickitti_files(root, ["08"], 400)[:10]          # the 10 frames of ANA-0009 / ANA-0010
     model, ctx_kw = make_model(cfg["model"])
     model.to(device)
+    fb = None
+    if cfg["model"].get("fb_base"):
+        fb = load_fb_base(str(cfg["model"]["fb_base"]), device)
+        assert fb[1] == ctx_kw, "the feedback base model must use the same context"
     n_params = sum(p.numel() for p in model.parameters())
     print(f"[lattice] {exp}: {n_params / 1e6:.2f}M params, slots {ctx_kw}, {len(train_files)} train / {len(val_files)} val",
           flush=True)
@@ -124,8 +159,8 @@ def main():
     ckpt = out_dir / "ckpt_final.pt"
     if args.eval_only:
         model.load_state_dict(torch.load(ckpt, map_location=device)["model"])
-        res = dict(val=evaluate(model, ctx_kw, val_files, val_posq, device),
-                   ana10=evaluate(model, ctx_kw, ana_files, val_posq, device))
+        res = dict(val=evaluate(model, ctx_kw, val_files, val_posq, device, fb),
+                   ana10=evaluate(model, ctx_kw, ana_files, val_posq, device, fb))
         print(json.dumps({k: {q: v["bits"] for q, v in r.items()} for k, r in res.items()}), flush=True)
         (out_dir / "eval_final.json").write_text(json.dumps(res, indent=1))
         return
@@ -151,7 +186,7 @@ def main():
     while step < max_steps:
         for batch in loader:
             q = prng.choice(posq_train)
-            ctx = build_context({k: v.to(device, non_blocking=True) for k, v in batch.items()}, q, **ctx_kw)
+            ctx = with_feedback(build_context({k: v.to(device, non_blocking=True) for k, v in batch.items()}, q, **ctx_kw), fb)
             bits = model(ctx)
             loss = bits.mean()
             opt.zero_grad(set_to_none=True)
@@ -169,8 +204,8 @@ def main():
                 if run:
                     run.log({f"train/bits_q{k}": v for k, v in ema.items()} | {"lr": sched.get_last_lr()[0]}, step=step)
             if step % val_every == 0 or step == max_steps:
-                res = evaluate(model, ctx_kw, val_files, val_posq, device)
-                ana = evaluate(model, ctx_kw, ana_files, val_posq, device)
+                res = evaluate(model, ctx_kw, val_files, val_posq, device, fb)
+                ana = evaluate(model, ctx_kw, ana_files, val_posq, device, fb)
                 msg = " ".join(f"q{k}: {v['bits']:.4f}" for k, v in res.items())
                 print(f"[lattice] val step {step}: {msg} | ana10 " + " ".join(f"q{k}: {v['bits']:.4f}" for k, v in ana.items()), flush=True)
                 history.append(dict(step=step, val={k: v["bits"] for k, v in res.items()}, ana10={k: v["bits"] for k, v in ana.items()}))
@@ -182,7 +217,8 @@ def main():
             if step >= max_steps:
                 break
     torch.save(dict(model=model.state_dict(), step=step, cfg=cfg), ckpt)
-    res = dict(val=evaluate(model, ctx_kw, val_files, val_posq, device), ana10=evaluate(model, ctx_kw, ana_files, val_posq, device))
+    res = dict(val=evaluate(model, ctx_kw, val_files, val_posq, device, fb),
+               ana10=evaluate(model, ctx_kw, ana_files, val_posq, device, fb))
     (out_dir / "eval_final.json").write_text(json.dumps(res, indent=1))
     if run:
         run.summary.update({f"final/val_bits_q{k}": v["bits"] for k, v in res["val"].items()})

@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0143_lattice_wide_anchors.yaml
+exp_id: EXP-0156
+description: "EXP-0143 + physical hypotheses as anchored mixture components (L20 / L03 / L01, HB-115): the target ray's crossing with the plane through the decoded neighbours (L1, U, UL) (= L03's direction-reproducing weights), with the plane (L1, L2, U), with the line through the two previous firings, and the self-similar copy (G10); one component each + their valid flags / log positions as features. Only difference to 0143."
+tags: [HB-87, HB-115, lattice, acquisition-graph, anchors, hypotheses, L20, L03]
+model:
+  hyp: true

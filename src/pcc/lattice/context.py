@@ -50,7 +50,7 @@ def undo_motion(m: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
 def build_context(b: dict, posq: float, prev: int = 4,
                   rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8,
                   order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins",
-                  selfsim: bool = False) -> dict:
+                  selfsim: bool = False, hyp: bool = False) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -68,6 +68,11 @@ def build_context(b: dict, posq: float, prev: int = 4,
     returns, which see the previous *and next* firings (interpolation along the chain, where the range information
     is). nxt: number of "next firing" slots of the same laser (valid only if decoded before the target).
     Decoded-before rule: pass, then laser, then firing index (pass = 0 for raster).
+    hyp (EXP-0156, L20 / L03 / L01, HB-115): physical hypotheses of where the target's surface is, each the position
+    on the target ray: the plane through the decoded neighbours (L1, U, UL) (= L03's direction-reproducing weights
+    with three neighbours), the plane through (L1, L2, U), the line through the two previous firings (L2 -> L1), and
+    the self-similar copy (as selfsim). Returned as ls_hyp / ok_hyp (one extra mixture component each when the model
+    has anchors) and appended to the global features (valid flag, log position relative to the base: +8).
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -221,7 +226,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
             okp = okp & (nn_ > 1e-9) & (den.abs() > 0.05 * nn_) & (sp > 0.5) & (sp < 150.0)
             gl.append(okp.double())
             gl.append(torch.where(okp, (torch.log(sp.clamp(0.5, 150.0)) - lshat).clamp(-3, 3), torch.zeros_like(lshat)))
-    if selfsim:
+    if selfsim or hyp:
         D = 4
         rdd = qd.norm(dim=1)                                       # decoded distance from the sensor (decodable)
         sm = lambda j: (j >= 0) & (j < N) & (fid[j.clamp(0, N - 1)] == fid) & (laser[j.clamp(0, N - 1)] == laser)  # noqa: E731
@@ -241,9 +246,43 @@ def build_context(b: dict, posq: float, prev: int = 4,
             inc = torch.where(better, rdd[cjc] - rdd[(cjc - 1).clamp_min(0)], inc)
         oks = torch.isfinite(best) & L_ok
         pred_s = (sL + inc).clamp(0.5, 150.0)
-        gl.append(oks.double())
-        gl.append(torch.where(oks, (torch.log(pred_s) - lshat).clamp(-3, 3), torch.zeros_like(lshat)))
-        gl.append(torch.where(oks, torch.log10(best.clamp_min(1e-8)) / 4.0, torch.zeros_like(lshat)))
+        if selfsim:
+            gl.append(oks.double())
+            gl.append(torch.where(oks, (torch.log(pred_s) - lshat).clamp(-3, 3), torch.zeros_like(lshat)))
+            gl.append(torch.where(oks, torch.log10(best.clamp_min(1e-8)) / 4.0, torch.zeros_like(lshat)))
+    ls_hyp = ok_hyp = None
+    if hyp:
+        if not len(row1):
+            raise ValueError("hyp needs rows above")
+        P_1, P_2 = qd[nb[:, 0]], qd[nb[:, 1]]
+        hs, hok = [], []
+        for (P0, Pa, Pb, okp) in [(P_1, PU, PUL, ok[:, 0] & U_ok), (P_1, P_2, PU, ok[:, 0] & ok[:, 1] & U_ok)]:
+            nrm = torch.cross(Pa - P0, Pb - P0, dim=1)
+            nn_ = nrm.norm(dim=1)
+            den = (nrm * d).sum(1)
+            sp = (nrm * (P0 - o)).sum(1) / torch.where(den.abs() > 1e-12, den, torch.full_like(den, 1e-12))
+            hok.append(okp & (nn_ > 1e-9) & (den.abs() > 0.05 * nn_) & (sp > 0.5) & (sp < 150.0))
+            hs.append(sp)
+        # the line through the two previous firings, at its closest approach to the target ray
+        w = P_1 - P_2
+        r0 = P_1 - o
+        aa, bb = (w * w).sum(1), (w * d).sum(1)
+        dd_, ee = (w * r0).sum(1), (d * r0).sum(1)
+        den = aa - bb * bb
+        tt = (bb * ee - dd_) / torch.where(den > 1e-12, den, torch.full_like(den, 1e-12))
+        sl = ee + tt * bb
+        gap = (r0 + tt[:, None] * w - sl[:, None] * d).norm(dim=1)
+        hok.append(ok[:, 0] & ok[:, 1] & (den > 1e-10) & (tt.abs() < 5.0) & (gap < 0.05 + 0.01 * sl.abs())
+                   & (sl > 0.5) & (sl < 150.0))
+        hs.append(sl)
+        hok.append(oks)
+        hs.append(pred_s)
+        ok_hyp = torch.stack(hok, 1)
+        hs_ = torch.nan_to_num(torch.stack(hs, 1), nan=1.0, posinf=150.0, neginf=0.5).clamp(0.5, 150.0)
+        ls_hyp = torch.where(ok_hyp, torch.log(hs_), lshat[:, None].expand_as(hs_))   # finite where invalid
+        for h_ in range(ok_hyp.shape[1]):
+            gl.append(ok_hyp[:, h_].double())
+            gl.append(torch.where(ok_hyp[:, h_], (ls_hyp[:, h_] - lshat).clamp(-3, 3), torch.zeros_like(lshat)))
     f_glob = torch.stack(gl, 1)
     if target == "bins":                     # uniform bins of width dr (training loss of EXP-0138 - 0149)
         lo = torch.log(((e - 0.5) * dr).clamp_min(1e-4))
@@ -263,5 +302,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
         hi = torch.maximum(hi, lo + 1e-9)
     else:
         raise ValueError(f"target {target!r}")
-    return dict(f_slot=f_slot.float(), f_glob=f_glob.float(), laser=laser, lrhat=lshat, lo=lo, hi=hi, n=N,
-                ls_nb=ls_nb, ok=ok, th_err=wrap_pi(th_pred - torch.atan2(qt[:, 1], qt[:, 0])))
+    out = dict(f_slot=f_slot.float(), f_glob=f_glob.float(), laser=laser, lrhat=lshat, lo=lo, hi=hi, n=N,
+               ls_nb=ls_nb, ok=ok, nb=nb, th_err=wrap_pi(th_pred - torch.atan2(qt[:, 1], qt[:, 0])))
+    if hyp:
+        out["ls_hyp"], out["ok_hyp"] = ls_hyp, ok_hyp
+    return out

@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0143_lattice_wide_anchors.yaml
+exp_id: EXP-0157
+description: "EXP-0143 + the neighbours' surprise (HB-114, L20 / L12): every valid neighbour slot also gets the bits that neighbour cost under the trained 0143 (known once the neighbour is decoded) - the realised uncertainty propagated along the acquisition graph (a recurrent receptive field). From scratch, same seed and data order as 0143; only the extra slot feature differs."
+tags: [HB-87, HB-114, lattice, acquisition-graph, anchors, feedback, L20, L12]
+model:
+  fb_base: EXP-0143
