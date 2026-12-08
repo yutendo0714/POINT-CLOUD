@@ -114,6 +114,7 @@
 | センサ座標の予測符号化（古典） | G-PCC TMC13 の予測木（手元にある） | 同上 | 可逆の比較の基準（ADR-0014 の追記） |
 | レンジ画像の 2 次元の文脈 | **RangeCM**（github rrui-song/RangeCM、重みは Hugging Face） | L02 走査線の区間、L11 可視性、L19 | 可逆かどうか要確認 |
 | 八分木の広い文脈・順 | **OctAttention**（github zb12138/OctAttention、LiDAR の枝と重み）、**TopNet**（github xinjiewang1995/TopNet）、**AnyPcc**（v2 で公開と記載。anypcc.github.io） | L06 / L07 依存の森・符号化の順。AnyPcc のインスタンスごとの微調整は HB-129 | PACE はコードなし |
+| 八分木の兄弟の文脈 ＋ 曲面の事前分布 | **PCC-S**（ECCV 2022、github zlichen/PCC-S。12-06 の提案書の R07） | G07 / G08 / L06 / L07（段の分け方、依存）、EXP-B の手順 5〜7 | 監査はこれから |
 | 八分木の再密化（実時間、可逆） | **FastPCC**（github pengpeng-yu/FastPCC、可逆の KITTI の重み） | L10 / L11 / L17 の事前分布を強い土台で | ELiC と同じ占有の系統 |
 | 粗い層 ＋ 精密化（2 層、スケーラブル） | **GRASP-Net**（github InterDigitalInc/GRASP-Net、BSD、重みあり）、**CRCIR**（github hxu160/CRCIR_for_PCGC）、SparsePCGC のオフセット（手元にある） | HB-132 レベルの混成、HB-136 精度の段階、L13 / L14 | どれも非可逆。可逆の精密化に使えるか要確認 |
 | 変換型（潜在 ＋ 事前分布） | PCGCv2（移植済み）、SparsePCGC（環境あり） | HB-118 ハイパープライア、L09 | 非可逆 |

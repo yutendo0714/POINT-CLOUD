@@ -222,6 +222,9 @@ BD-rate はマイナスほど良い。
 
 - 非実時間の最上位（PACE、SPEM）は、ELiC より 3〜4 割少ない。見出しでは、実時間級と非実時間級を分けて、速度も添えて比べる。
 
+### ユーザーの文書の文献の照合（2026-12-08）
+[ANA-0017](../analysis/ANA-0017_review_user_documents.md) の D 節。BitRIC（ECCV 2026）と「Compression Approaches for LiDAR Point Clouds and Beyond」（ACM）は見つからないので引用しない。SCP（AAAI 2024）と GAEM（TCSVT 2025）は一次情報で確認した。Sibling Context（ECCV 2022）には公式のコード（PCC-S）がある。
+
 ## 3. グラフや kNN を使う点群圧縮（新規性の確認先）
 | 手法 | 内容 |
 |---|---|
