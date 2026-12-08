@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Queue of 2026-12-08 (restarted 23:50: + EXP-0166, laser-parity order on 0143, HB-128 / L07; restarted 21:35: TEST-A-REPRO matched EXP-0002 exactly; 0163 died of OOM next to 0162 - two
+# Queue of 2026-12-08 (restarted 22:34: + EXP-0166, laser-parity order on 0143, HB-128 / L07; restarted 21:35: TEST-A-REPRO matched EXP-0002 exactly; 0163 died of OOM next to 0162 - two
 # temporal + lateral lattice runs (8.6 GiB each) do not fit together - so 0163 waits for 0162, then 0164.
 # Restarted 21:00, ADR-0014: the octree runs move onto plain ELiC A - a reproducibility check of A,
 # 0162, 0163, then 0165 / 0164 from scratch on A; 0158 (on 0123) is not run. Restarted 19:50: 0157 running -> 0162, 0163 (+ feedback), 0158; restarted 13:55: 0156 / 0159 / 0160 done, 0161 and 0153 running): EXP-0157, then the combination
