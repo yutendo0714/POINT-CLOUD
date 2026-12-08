@@ -118,20 +118,25 @@ def with_feedback(ctx: dict, fb, batch: dict | None = None, q: float | None = No
 
 @torch.no_grad()
 def evaluate(model, ctx_kw, files, posqs, device, fb=None) -> dict:
+    """Mean bits per point at each posQ. Frames are read one at a time (all rates per frame; 2026-12-09: holding the
+    2,045 test frames at once took 29.6 GB of RAM in EXP-0169); results are identical to the earlier per-rate loop."""
     model.eval()
     ds = LatticeFrames(files, temporal=ctx_kw.get("temporal", 0) > 0)
-    batches = [collate([ds[i]]) for i in range(len(ds))]          # kept on the CPU
+    per = {q: [] for q in posqs}
+    parts = {q: [] for q in posqs}
+    with torch.no_grad():
+        for i in range(len(ds)):
+            b = collate([ds[i]])
+            bd = {k: v.to(device) for k, v in b.items()}
+            for q in posqs:
+                per[q].append(float(model(with_feedback(build_context(bd, q, **ctx_kw), fb, bd, q, ctx_kw)).mean()))
+                if getattr(model, "last_parts", None) is not None:
+                    parts[q].append([float(x.mean()) for x in model.last_parts])
     out = {}
     for q in posqs:
-        per, parts = [], []
-        for b in batches:
-            bd = {k: v.to(device) for k, v in b.items()}
-            per.append(float(model(with_feedback(build_context(bd, q, **ctx_kw), fb, bd, q, ctx_kw)).mean()))
-            if getattr(model, "last_parts", None) is not None:
-                parts.append([float(x.mean()) for x in model.last_parts])
-        out[f"{q:g}"] = dict(bits=float(np.mean(per)), per_frame=per)
-        if parts:
-            out[f"{q:g}"]["range_bits"], out[f"{q:g}"]["lateral_bits"] = [float(v) for v in np.mean(parts, 0)]
+        out[f"{q:g}"] = dict(bits=float(np.mean(per[q])), per_frame=per[q])
+        if parts[q]:
+            out[f"{q:g}"]["range_bits"], out[f"{q:g}"]["lateral_bits"] = [float(v) for v in np.mean(parts[q], 0)]
     model.train()
     return out
 
@@ -205,6 +210,7 @@ def main():
     ema = {}
     step, t0 = 0, time.time()
     history = []
+    last_eval = None
     while step < max_steps:
         for batch in loader:
             q = prng.choice(posq_train)
@@ -227,11 +233,14 @@ def main():
                 if run:
                     run.log({f"train/bits_q{k}": v for k, v in ema.items()} | {"lr": sched.get_last_lr()[0]}, step=step)
             if step % val_every == 0 or step == max_steps:
+                if step == max_steps:                   # keep the trained weights even if the evaluation fails
+                    torch.save(dict(model=model.state_dict(), step=step, cfg=cfg), ckpt)
                 res = evaluate(model, ctx_kw, val_files, val_posq, device, fb)
                 ana = evaluate(model, ctx_kw, ana_files, val_posq, device, fb)
                 msg = " ".join(f"q{k}: {v['bits']:.4f}" for k, v in res.items())
                 print(f"[lattice] val step {step}: {msg} | ana10 " + " ".join(f"q{k}: {v['bits']:.4f}" for k, v in ana.items()), flush=True)
                 history.append(dict(step=step, val={k: v["bits"] for k, v in res.items()}, ana10={k: v["bits"] for k, v in ana.items()}))
+                last_eval = (res, ana)
                 if run:
                     run.log({f"val/bits_q{k}": v["bits"] for k, v in res.items()} |
                             {f"ana10/bits_q{k}": v["bits"] for k, v in ana.items()}, step=step)
@@ -240,8 +249,11 @@ def main():
             if step >= max_steps:
                 break
     torch.save(dict(model=model.state_dict(), step=step, cfg=cfg), ckpt)
-    res = dict(val=evaluate(model, ctx_kw, val_files, val_posq, device, fb),
-               ana10=evaluate(model, ctx_kw, ana_files, val_posq, device, fb))
+    if history and history[-1]["step"] == step:      # evaluated at the last step already: the same weights
+        res = dict(val=last_eval[0], ana10=last_eval[1])
+    else:
+        res = dict(val=evaluate(model, ctx_kw, val_files, val_posq, device, fb),
+                   ana10=evaluate(model, ctx_kw, ana_files, val_posq, device, fb))
     (out_dir / "eval_final.json").write_text(json.dumps(res, indent=1))
     if run:
         run.summary.update({f"final/val_bits_q{k}": v["bits"] for k, v in res["val"].items()})
