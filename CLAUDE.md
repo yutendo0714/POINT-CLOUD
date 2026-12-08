@@ -33,6 +33,7 @@
 - 長時間のジョブは `scripts/tmux/launch.sh pcc-<name> outputs/logs/<area>/<name>_<ts>.log <cmd...>` で起動する。
 - セッション名は必ず `pcc-` で始める。それ以外の tmux セッションには触れない。
 - 状態は `scripts/tmux/status.sh` で確認する。
+- CPU だけの分析や評価は `nice -n 19` と `OMP_NUM_THREADS` などのスレッド数の制限をつけて起動する。GPU の学習のデータの読み込みを遅くしないため（2026-12-08: CPU の作業を並べて負荷平均が 30 になり、EXP-0165 の学習が半分の速さに落ちた）。
 
 ## 実験管理とドキュメント
 - **判断に使う実験は簡易版にしない。** 時間がかかってよいので、ゼロからの適切な学習（全変種で同じ初期値・データ順・予算、主要な比較は複数 seed）で行う。短い学習で判断するなら、長い学習で順位が保たれることを先に確かめる（[ADR-0005](docs/decisions/ADR-0005_proper_training_for_decisions.md)）。
