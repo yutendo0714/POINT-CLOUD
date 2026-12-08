@@ -1,7 +1,7 @@
 # POINT-CLOUD — 作業ルール
 
 疎な LiDAR 点群のジオメトリ圧縮を研究・実験するプロジェクト。
-現在のテーマ（2026-12-06 から、[ADR-0011](docs/decisions/ADR-0011_graph_as_compression_principle.md)）: 点群圧縮の本質的な課題と特性を踏まえ、グラフならではの強みを圧縮の原理（何を送り、何を予測し、どの順で復号するか）に使う新しいアイデアを研究する。対象は当面、疎な LiDAR の可逆圧縮。ベースの手法は固定しない（今の試験台は ELiC ＋ 窓 GFA の強い土台）。いろいろな可能性を検討したうえで、最終的には SOTA を目指す。
+現在のテーマ（2026-12-06 から、[ADR-0011](docs/decisions/ADR-0011_graph_as_compression_principle.md)）: 点群圧縮の本質的な課題と特性を踏まえ、グラフならではの強みを圧縮の原理（何を送り、何を予測し、どの順で復号するか）に使う新しいアイデアを研究する。対象は当面、疎な LiDAR の可逆圧縮。ベースの手法は固定しない。比較の基準は、公式の値・公式の重み（テストのプロトコル）と、開発のプロトコルでは素の ELiC（A）。GLIC の系統の 0123 は基準にしない（2026-12-08、[ADR-0014](docs/decisions/ADR-0014_baselines_official_not_glic.md)）。いろいろな可能性を検討したうえで、最終的には SOTA を目指す。
 全体像は [docs/research/00_overview.md](docs/research/00_overview.md)。
 方針の原典は [提案書（2026-12-06）](docs/research/proposal_graph_compression_principle_2026-12-06.txt)。それより前の GLIC の移植（[2026-11-18 の提案書](docs/research/proposal_GLIC_sparse_lidar_2026-11-18.txt)）の成果は、比較の基準と道具として残す。試したことと空白は [04_design_space_coverage](docs/research/04_design_space_coverage.md) で管理する。
 

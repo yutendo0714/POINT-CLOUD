@@ -1,0 +1,13 @@
+base: configs/experiments/EXP-0002_dev_A_elic.yaml
+exp_id: EXP-0165
+group: M5-graph-principle
+description: "From scratch on plain ELiC (ADR-0014): A + the ray prior with the firing lattice inferred by the decoder (L10, HB-103, as EXP-0155; the module includes the cone features) at s0 and s1, b >= 11; side information only the motion and cones. Every shared weight starts exactly as in A; same data order, augmentation and budget. Pairs: EXP-0002 (A) and EXP-0164 (cone only)."
+tags: [scratch, ADR-0014, HB-103, L10, acquisition-graph, ray-prior, plain-elic]
+data:
+  sensor: true
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: ray_prior, lattice: decoder}]
+      s1: [{name: ray_prior, lattice: decoder}]

@@ -1,0 +1,8 @@
+base: configs/experiments/EXP-0002_dev_A_elic.yaml
+exp_id: TEST-A-REPRO
+description: "Reproducibility check (ADR-0014): plain ELiC A with today's code, 200 steps; the training bpp at steps 100 / 200 must match EXP-0002's log (21.9912 / 15.3789) for 0164 / 0165 to pair with EXP-0002 without retraining A."
+tags: [test, ADR-0014, reproducibility]
+train:
+  max_steps: 200
+  val_every: 1000000
+  ckpt_every: 1000000

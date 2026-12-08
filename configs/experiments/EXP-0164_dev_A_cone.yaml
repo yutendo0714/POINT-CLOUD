@@ -1,0 +1,13 @@
+base: configs/experiments/EXP-0002_dev_A_elic.yaml
+exp_id: EXP-0164
+group: M5-graph-principle
+description: "From scratch on plain ELiC (ADR-0014: the baseline is plain ELiC A, not the GLIC-derived 0123): A + the laser-cone prior of the acquisition graph (cone_prior at s0 and s1, b >= 11; side information: the scan's motion compensation and 64 cones, ~0.03 bpp, not in the loss). Every shared weight starts exactly as in A (the prior module has its own RNG stream); same data order, augmentation and budget. Pair: EXP-0002 (A)."
+tags: [scratch, ADR-0014, HB-81, HB-87, acquisition-graph, cone-prior, plain-elic]
+data:
+  sensor: true
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: cone_prior}]
+      s1: [{name: cone_prior}]
