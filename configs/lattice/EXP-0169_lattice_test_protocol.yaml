@@ -1,0 +1,14 @@
+base: configs/lattice/EXP-0161_lattice_wide_anchors_voxseg_lateral_kalman.yaml
+exp_id: EXP-0169
+description: "Test protocol (ADR-0003 / ADR-0014): EXP-0161 (single frame: anchored mixture, voxel symbol, learned lateral correction, Kalman azimuth) trained on SemanticKITTI 00-10 at the five rates of the official comparison (posQ 4, 8, 16, 32, 64), evaluated once at the end on 11-21 (every 10th scan, as EXP-0009's official ELiC: 10.849 / 8.492 / 6.318 / 4.216 / 2.441 bpp). No decision uses the test frames. Same model and budget as 0161."
+tags: [HB-87, lattice, acquisition-graph, test-protocol, ADR-0014]
+data:
+  train_seqs: train
+  val_seqs: test
+  val_stride: 10
+  val_max_frames: 100000
+train:
+  posq: [4, 8, 16, 32, 64]
+  val_every: 40000
+val:
+  posq: [4, 8, 16, 32, 64]
