@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0161_lattice_wide_anchors_voxseg_lateral_kalman.yaml
+exp_id: EXP-0162
+description: "Combination of what worked on the lattice coder (2026-12-08): wide context + neighbour-anchored components (0143) + real symbol (0152) + learned lateral correction (0160) + Kalman azimuth (0161) + 4 temporal slots from the previous scan (0159, inter-frame). Pairs: 0161 (no temporal) and 0159."
+tags: [HB-87, HB-90, HB-91, HB-119, HB-121, lattice, combination, temporal, lateral, kalman]
+model:
+  temporal: 4
