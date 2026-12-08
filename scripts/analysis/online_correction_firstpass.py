@@ -10,6 +10,9 @@ Variants (bits per input point of the range symbol):
           5 classes): where the neighbours were surprising, widen; where they were easy, sharpen (graph)
   wideS : a wide component (scale x 20) mixed in with a weight per surprise context, adapted online (counts)
   bothS : tempS + wideS
+  seg5  : HB-118 (a hyperprior as side information, learned image coding): per segment of 64 returns of a laser, the
+          encoder picks the best of 5 scale temperatures (-0.3..0.3) and sends the choice (log2 5 bits per segment,
+          counted); an upper bound of per-region side information on top of the trained model
   nlms  : HB-130 (adaptive filters of lossless audio coding): an NLMS predictor per laser of the log depth from the
           decoded graph neighbours projected on the target ray (L1..L4, the 4 nearest slots of the row above, the
           LOCO-I median; missing slots -> the median), learned online while decoding; added as one more logistic
@@ -38,6 +41,7 @@ from pcc.lattice.data import LatticeFrames, collate  # noqa: E402
 from train_lattice import load_config, make_model  # noqa: E402
 
 FLOOR = 2.0 ** -30
+VARIANTS = ["model", "temp1", "tempS", "wideS", "bothS", "nlms"]
 S_TH = np.array([1.0, 2.0, 4.0, 8.0])
 
 
@@ -85,27 +89,24 @@ def nlms_preds(ls, ok, med, laser, lo, hi, mu_step: float = 0.05):
 def run_variant(lw, mu, sc, lo, hi, ctx_id, variant: str, eta: float = 0.02, nl=None):
     N = len(lo)
     t = np.zeros(6)
-    wc = np.ones((6, 2))                                            # counts: [normal, outlier] per context
+    wa = np.full(6, 0.01)                                           # weight of the extra component per context
     out = np.zeros(N)
     for i in range(N):
         c = ctx_id[i] if variant in ("tempS", "wideS", "bothS", "nlms") else 0
         tt = t[c] if variant in ("temp1", "tempS", "bothS") else 0.0
         p, dp = mix_p(lw[i], mu[i], sc[i], lo[i], hi[i], tt)
-        if variant == "nlms":
-            pn, sn = nl[0][i], nl[1][i] / 1.386                     # logistic scale from the mean |error|
-            pw = float(sig((hi[i] - pn) / sn) - sig((lo[i] - pn) / sn))
-            a = wc[c, 1] / wc[c].sum()
+        if variant in ("nlms", "wideS", "bothS"):
+            if variant == "nlms":
+                pn, sn = nl[0][i], nl[1][i] / 1.386                 # logistic scale from the mean |error|
+                pw = float(sig((hi[i] - pn) / sn) - sig((lo[i] - pn) / sn))
+            else:
+                pw, _ = mix_p(lw[i], mu[i], sc[i], lo[i], hi[i], math.log(20.0))
+            a = wa[c]
             q = (1 - a) * p + a * pw
-            wc[c, int(pw > p)] += 1.0
-            if wc[c].sum() > 512:
-                wc[c] *= 0.5
-        elif variant in ("wideS", "bothS"):
-            pw, _ = mix_p(lw[i], mu[i], sc[i], lo[i], hi[i], math.log(20.0))
-            a = wc[c, 1] / wc[c].sum()
-            q = (1 - a) * p + a * pw
-            wc[c, int(pw > p)] += 1.0                               # which component explained the symbol better
-            if wc[c].sum() > 512:
-                wc[c] *= 0.5
+            # online EM (2026-12-09 fix): the weight follows the mean posterior responsibility of the extra component
+            # (forgetting 1/512); the first version counted which component was better and started at 1/2 (biased up)
+            resp = a * pw / max(q, 1e-300)
+            wa[c] = min(0.5, max(1e-4, a + (resp - a) / 512.0))
         else:
             q = p
         out[i] = -math.log2(max(q, FLOOR))
@@ -113,6 +114,30 @@ def run_variant(lw, mu, sc, lo, hi, ctx_id, variant: str, eta: float = 0.02, nl=
             g = -dp / p
             t[c] = min(1.0, max(-1.0, t[c] - eta * g))
     return out
+
+
+def seg5_bits(lw, mu, sc, lo, hi, laser, seg: int = 64, temps=(-0.3, -0.15, 0.0, 0.15, 0.3)) -> float:
+    """Total bits with the encoder's best temperature per (laser, segment of `seg` returns) + the choice."""
+    N = len(lo)
+    zs = []
+    w = np.exp(lw)
+    for t in temps:
+        s_ = sc * math.exp(t)
+        p = (w * (sig((hi[:, None] - mu) / s_) - sig((lo[:, None] - mu) / s_))).sum(1)
+        zs.append(-np.log2(np.maximum(p, FLOOR)))
+    Z = np.stack(zs, 1)                                             # (N, T)
+    # segment id: laser k, running index within the laser // seg
+    order = np.argsort(laser, kind="stable")
+    rank = np.empty(N, dtype=np.int64)
+    rank[order] = np.arange(N)
+    first = np.zeros(int(laser.max()) + 2, dtype=np.int64)
+    np.add.at(first, laser + 1, 1)
+    start = np.cumsum(first)[laser]
+    seg_id = laser.astype(np.int64) * 100000 + (rank - start) // seg
+    uniq, inv = np.unique(seg_id, return_inverse=True)
+    S = np.zeros((len(uniq), Z.shape[1]))
+    np.add.at(S, inv, Z)
+    return float(S.min(1).sum() + len(uniq) * math.log2(len(temps)))
 
 
 def job(arg):
@@ -145,7 +170,10 @@ def job(arg):
         nl = nlms_preds(ctx["ls_nb"].numpy(), ok, ctx["lrhat"].numpy(), ctx["laser"].numpy(), lo, hi)
         row["nlms_alone"] = float(np.mean(np.abs(nl[0] - 0.5 * (lo + hi))))
         row["med_alone"] = float(np.mean(np.abs(ctx["lrhat"].numpy() - 0.5 * (lo + hi))))
-        for v in ("model", "temp1", "tempS", "wideS", "bothS", "nlms"):
+        for v in VARIANTS:
+            if v == "seg5":
+                row[v] = seg5_bits(lw, mu, sc, lo, hi, ctx["laser"].numpy()) / n
+                continue
             row[v] = run_variant(lw, mu, sc, lo, hi, ctx_id, v, nl=nl).sum() / n
         rows.append(row)
     return rows
@@ -160,7 +188,10 @@ def main():
     ap.add_argument("--posq", type=float, nargs="+", default=[4.0, 16.0, 64.0])
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--out", default="outputs/runs/ANA-online-correction/firstpass_08.json")
+    ap.add_argument("--variants", nargs="+", default=None)
     args = ap.parse_args()
+    if args.variants:
+        VARIANTS[:] = args.variants
     files = [str(p) for p in sorted((ROOT / "data/semantickitti/sequences" / args.seq / "velodyne").glob("*.bin"))
              [:: args.stride][: args.frames]]
     with Pool(args.workers) as pool:
