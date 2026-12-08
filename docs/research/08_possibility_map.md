@@ -110,7 +110,7 @@
 
 | アーキテクチャ | 公式の実装 | 合うアイデア | 注意 |
 |---|---|---|---|
-| センサ座標の予測符号化（学習、フレーム間） | **Inter-LPCM**（github SDUChangSun/Inter-LPCM。SemanticKITTI 00〜10 / 11〜21） | L18 時空間、L20 仮説の混合、L10 / L17 | 球面座標の量子化の R-D（D1-PSNR の BD-rate）。可逆の条件と対応するか要確認。格子の符号化と同じ系統なので、公式の比較の基準にもなる |
+| センサ座標の予測符号化（学習、フレーム間） | **Inter-LPCM**（github SDUChangSun/Inter-LPCM。SemanticKITTI 00〜10 / 11〜21） | L18 時空間、L20 仮説の混合、L10 / L17 | **監査済み（2026-12-08）: 土台にはしない。** MIT だが学習コードは未公開。重みは 1 つの動作点だけ。非可逆（球面座標の残差を量子化、D1 / D2 PSNR）。復号まで通る完全なビット列の符号器はない。入力の形が test.py に固定されていて、改造は中程度の手間。論文の値（G-PCC 八分木比 D1 −26.1%、SemanticKITTI）を、非可逆の参考として使う |
 | センサ座標の予測符号化（古典） | G-PCC TMC13 の予測木（手元にある） | 同上 | 可逆の比較の基準（ADR-0014 の追記） |
 | レンジ画像の 2 次元の文脈 | **RangeCM**（github rrui-song/RangeCM、重みは Hugging Face） | L02 走査線の区間、L11 可視性、L19 | 可逆かどうか要確認 |
 | 八分木の広い文脈・順 | **OctAttention**（github zb12138/OctAttention、LiDAR の枝と重み）、**TopNet**（github xinjiewang1995/TopNet）、**AnyPcc**（v2 で公開と記載。anypcc.github.io） | L06 / L07 依存の森・符号化の順。AnyPcc のインスタンスごとの微調整は HB-129 | PACE はコードなし |

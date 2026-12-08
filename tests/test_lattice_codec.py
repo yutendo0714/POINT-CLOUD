@@ -1,0 +1,39 @@
+"""EXP-0167: the lattice codec decodes exactly what it encoded (small crop of a scan, fast)."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
+
+
+@pytest.mark.parametrize("posq", [64.0, 4.0])
+def test_roundtrip_crop(posq):
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    run = "EXP-0161"
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f])[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 300)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    stream, _ = codec.encode(model, kw, b, posq)
+    vox, _ = codec.decode(model, kw, stream)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape
+    assert (vox == vin).all()          # same order (laser by laser, native order) and same voxels

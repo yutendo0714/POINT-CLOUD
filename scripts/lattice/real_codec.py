@@ -1,0 +1,70 @@
+"""EXP-0167: the lattice coder as a real bitstream - encode, decode in a fresh decoder state, check that the decoded
+voxel set equals the input's, and compare the bytes with the model's estimate (dev validation frames of seq 08).
+
+  source env/activate.sh
+  python scripts/lattice/real_codec.py --run EXP-0161 --posq 64 16 4 --frames 2 --out outputs/runs/EXP-0167/real.json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import resource
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
+from pcc.lattice import codec  # noqa: E402
+from pcc.lattice.context import build_context  # noqa: E402
+from pcc.lattice.data import LatticeFrames, collate  # noqa: E402
+from pcc.lattice.model import OFF_MM  # noqa: E402
+from train_lattice import load_config, make_model  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run", default="EXP-0161")
+    ap.add_argument("--posq", type=float, nargs="+", default=[64.0, 16.0, 4.0])
+    ap.add_argument("--frames", type=int, default=2)
+    ap.add_argument("--stride", type=int, default=400)
+    ap.add_argument("--out", default=None)
+    args = ap.parse_args()
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{args.run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ROOT / "outputs/runs" / args.run / "ckpt_final.pt", map_location="cpu")["model"])
+    model.eval()
+    files = [str(f) for f in sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[:: args.stride][: args.frames]]
+    rows = []
+    for q in args.posq:
+        for f in files:
+            b = collate([LatticeFrames([f])[0]])
+            with torch.no_grad():                                   # the model's estimate on the whole frame
+                est = model(build_context(b, q, **kw)).double()
+                est_range, est_lat = (x.sum().item() for x in model.last_parts)
+            stream, se = codec.encode(model, kw, b, q)
+            vox, sd = codec.decode(model, kw, stream)
+            vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
+            vout = np.unique(vox, axis=0)
+            lossless = vin.shape == vout.shape and bool((vin == vout).all())
+            n = se["n"]
+            r = dict(frame=Path(f).stem, posq=q, n=n, lossless=lossless, bpp=8.0 * se["bytes"] / n,
+                     header_bpp=8.0 * se["header_bytes"] / n,
+                     steps_bpp=se["est_bits"].get("steps", 0.0) / n, range_bpp=se["est_bits"].get("range", 0.0) / n,
+                     lateral_bpp=se["est_bits"].get("lateral", 0.0) / n,
+                     est_range_bpp=est_range / n, est_lateral_bpp=est_lat / n,
+                     wavefront_steps=se["steps"], enc_s=se["enc_s"], dec_s=sd["dec_s"],
+                     peak_rss_mb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0)
+            rows.append(r)
+            print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}), flush=True)
+    if args.out:
+        (ROOT / args.out).parent.mkdir(parents=True, exist_ok=True)
+        (ROOT / args.out).write_text(json.dumps(rows, indent=1))
+
+
+if __name__ == "__main__":
+    main()

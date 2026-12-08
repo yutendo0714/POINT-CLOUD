@@ -1,0 +1,512 @@
+"""Real bitstream for the lattice range coder (EXP-0167): encoder and decoder, lossless at posQ.
+
+Bitstream:
+  header: magic b"LAT1" | posq (uint16, mm) | K (uint8) | per laser n_k (uint16) | th0_k, a_k, c_k (float32 x K each)
+          | m (6 x float32) | payload length (uint32) | payload (one stream of the upstream 16-bit arithmetic coder,
+          16-symbol CDFs).
+  payload, in order:
+    1. step classes (which 0.09-deg units returned): per laser, n_j = u_j - u_{j-1} >= 1 for j >= 1, as the 16-ary symbol
+       min(n, 16) - 1 (15 = escape, then n - 16 in hexadecimal digits); adaptive integer counts per context (the
+       previous step, the units since the last odd step), as ANA-0010.
+    2. geometry in wavefront steps: a point is coded when its own laser is decoded up to it and the three lasers above
+       are decoded past the window its context reads; every step codes at most one point per laser, in laser order -
+       the same steps, batches and arithmetic on both sides. Per point:
+       - the voxel along the predicted ray: 16-ary refinement of an interval of the ray (parts snapped to voxel
+         entries; the probability of a part = the model's mixture mass over it), then the last <= ~50 voxels
+         enumerated exactly (group of 16, then the voxel);
+       - the lateral correction (true voxel - ray voxel) per axis, x then y then z: 15 classes (-7..7) from the model,
+         symbol 15 = escape (|correction| > 7, then the raw value).
+The context of each point is build_context on a small local array: its laser's previous HIST returns and, for each
+of the three lasers above, the window around the predicted azimuth. Decoded points enter as their voxel centres; the
+point being coded enters as zeros (its context does not read it; tests/test_lattice_causality.py). The side
+information is used in its float32 form on both sides.
+"""
+from __future__ import annotations
+
+import math
+import struct
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from pcc.coding.codec import ac_ext
+from pcc.lattice.context import UNIT, build_context, undo_motion
+from pcc.lattice.model import OFF_MM, wrap_pi
+
+S0, S1 = 0.02, 200.0           # the coded interval along every ray (m)
+FINE_N = 48                    # refine by 16 parts while the interval holds more voxels than this (estimate)
+P_AX = 64                      # plane crossings enumerated per axis in the last stage
+HIST = 40                      # previous returns of the laser in the local array (Kalman window 32, median 8)
+WIN = 18                       # row window half-width (points) around the predicted azimuth's insertion index
+MAGIC = b"LAT1"
+
+
+# ----------------------------------------------------------------------------------------------------------- CDFs
+def _wrap16(c: torch.Tensor) -> torch.Tensor:
+    """int64 cumulative counts (0..65536) -> int16 as the upstream coder reads them (uint16 bit patterns)."""
+    return ((c + 32768) % 65536 - 32768).to(torch.int16)
+
+
+def cdf_from_probs(p: torch.Tensor) -> torch.Tensor:
+    """(N, L <= 16) float64 probabilities -> (N, 17) int16 CDF; every symbol (padding included) gets >= 1/65536."""
+    N, L = p.shape
+    q = torch.zeros(N, 16, dtype=torch.float64)
+    q[:, :L] = torch.nan_to_num(p.double(), nan=0.0, posinf=0.0).clamp_min(0)
+    tot = q.sum(1, keepdim=True)
+    uni = torch.zeros(N, 16, dtype=torch.float64)
+    uni[:, :L] = 1.0 / L
+    q = torch.where(tot > 1e-300, q / tot.clamp_min(1e-300), uni)
+    c = torch.cat([torch.zeros(N, 1, dtype=torch.float64), q.cumsum(1)], 1)
+    c = torch.round(c * (65536 - 16)).to(torch.int64) + torch.arange(17)
+    c[:, 16] = 65536
+    return _wrap16(c)
+
+
+def cdf_from_counts(cnt: np.ndarray) -> torch.Tensor:
+    """(16,) int64 counts >= 1 -> (1, 17) int16 CDF, integer arithmetic only."""
+    cum = np.concatenate([[0], np.cumsum(cnt)]).astype(np.int64)
+    c = (cum * (65536 - 16)) // int(cum[-1]) + np.arange(17)
+    c[16] = 65536
+    return _wrap16(torch.from_numpy(c)[None])
+
+
+UNIFORM16 = cdf_from_counts(np.ones(16, dtype=np.int64))
+
+
+# --------------------------------------------------------------------------------------------- coder wrappers
+class Enc:
+    def __init__(self):
+        self.e = ac_ext().ArithmeticEncoder16()
+        self.bits = {}                      # item -> estimated bits (-log2 of the coded probability)
+
+    def code(self, cdf: torch.Tensor, sym: torch.Tensor, item: str):
+        sym = sym.to(torch.int64)
+        if len(sym) == 0:
+            return sym
+        c = cdf.to(torch.int64) % 65536
+        c[:, 16] = 65536
+        w = (c.gather(1, sym[:, None] + 1) - c.gather(1, sym[:, None]))[:, 0].double()
+        self.bits[item] = self.bits.get(item, 0.0) + float((16.0 - torch.log2(w)).sum())
+        self.e.encode_chunk(cdf.contiguous(), sym.to(torch.int16).contiguous())
+        return sym
+
+    def finish(self) -> bytes:
+        return bytes(self.e.finish())
+
+
+class Dec:
+    def __init__(self, payload: bytes):
+        self.d = ac_ext().ArithmeticDecoder16()
+        self.d.reset(payload)
+
+    def code(self, cdf: torch.Tensor, sym, item: str):
+        if cdf.shape[0] == 0:
+            return torch.zeros(0, dtype=torch.int64)
+        return self.d.decode_chunk(cdf.contiguous()).to(torch.int64)
+
+
+def code_uint(cd, v: torch.Tensor | None, n: int, item: str) -> torch.Tensor:
+    """n non-negative integers < 16**4 as (number of hex digits - 1) then the digits, all uniform."""
+    if n == 0:
+        return torch.zeros(0, dtype=torch.int64)
+    nd = None if v is None else torch.clamp(torch.ceil(torch.log2(v.double() + 1) / 4), min=1).long() - 1
+    nd = cd.code(UNIFORM16.expand(n, -1), nd, item)
+    out = torch.zeros(n, dtype=torch.int64)
+    for k in range(int(nd.max()) + 1):
+        sel = nd >= k
+        dg = None if v is None else (v[sel] >> (4 * k)) & 15
+        dg = cd.code(UNIFORM16.expand(int(sel.sum()), -1), dg, item)
+        out[sel] += dg << (4 * k)
+    return out
+
+
+# ----------------------------------------------------------------------------------------------- step classes
+def code_steps(cd, u_list: list[np.ndarray] | None, counts: list[int]) -> list[np.ndarray]:
+    """Step classes of every laser (u: cumulative units, u[0] = 0)."""
+    cnt = np.ones((16, 16, 16), dtype=np.int64)
+    out = []
+    for k, n_k in enumerate(counts):
+        u = np.zeros(n_k, dtype=np.int64)
+        pc, since = 15, 0
+        for j in range(1, n_k):
+            n_true = None if u_list is None else int(u_list[k][j] - u_list[k][j - 1])
+            s_true = None if n_true is None else torch.tensor([min(n_true, 16) - 1])
+            c = cnt[pc, min(since, 15)]
+            s = int(cd.code(cdf_from_counts(c), s_true, "steps")[0])
+            if s == 15:
+                v = None if n_true is None else torch.tensor([n_true - 16])
+                n_j = 16 + int(code_uint(cd, v, 1, "steps")[0])
+            else:
+                n_j = s + 1
+            c[s] += 24
+            if c.sum() > 60000:
+                np.maximum(c // 2, 1, out=c)
+            u[j] = u[j - 1] + n_j
+            since = 0 if n_j % 2 == 1 else since + n_j
+            pc = s
+        out.append(u)
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ the ray
+def vox_at(s: torch.Tensor, o: torch.Tensor, d: torch.Tensor, posq: float) -> torch.Tensor:
+    """Voxel (float64 integer coordinates) of the ray point at depth s: s (B, J), o / d (B, 3) -> (B, J, 3)."""
+    x = o[:, None, :] + s[..., None] * d[:, None, :]
+    return torch.round((x * 1000.0 + OFF_MM) / posq)
+
+
+def seg_of(v: torch.Tensor, o: torch.Tensor, d: torch.Tensor, posq: float):
+    """Entry / exit depth of the ray in voxels v (B, J, 3), as build_context's voxseg target."""
+    vlo = (v * posq - posq / 2 - OFF_MM) / 1000.0
+    dd = torch.where(d.abs() < 1e-12, torch.full_like(d, 1e-12), d)[:, None, :]
+    t1, t2 = (vlo - o[:, None, :]) / dd, (vlo + posq / 1000.0 - o[:, None, :]) / dd
+    return torch.minimum(t1, t2).max(2).values, torch.maximum(t1, t2).min(2).values
+
+
+def log_mass(lw: torch.Tensor, mu: torch.Tensor, sc: torch.Tensor, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """log of the mixture mass over depth intervals [a, b): lw / mu / sc (B, K) (log weight, mean and scale in log
+    depth), a / b (B, J) -> (B, J); -inf for empty intervals. Stable as the model's log_bin_prob."""
+    la = torch.log(a.clamp_min(1e-9))[..., None]
+    lb = torch.log(b.clamp_min(1e-9))[..., None]
+    x = (la - mu[:, None, :]) / sc[:, None, :]
+    y = (lb - mu[:, None, :]) / sc[:, None, :]
+    lp = y - F.softplus(x) - F.softplus(y) + torch.log(-torch.expm1((x - y).clamp(max=-1e-300)))
+    out = torch.logsumexp(lw[:, None, :] + lp, 2)
+    return torch.where(b > a, out, torch.full_like(out, -float("inf")))
+
+
+def probs_from_logmass(lm: torch.Tensor) -> torch.Tensor:
+    mx = lm.max(1, keepdim=True).values
+    mx = torch.where(torch.isfinite(mx), mx, torch.zeros_like(mx))
+    return torch.exp(lm - mx)
+
+
+def code_range(cd, mix, o_f, d_f, posq: float, mid_true: torch.Tensor | None) -> torch.Tensor:
+    """The voxel along the ray for B points: mix = (log weights, means, scales) in log depth; mid_true (B,) the
+    true voxel's mid depth (encoder) or None (decoder). Returns the voxel (B, 3) float64."""
+    lw, mu, sc = mix
+    B = o_f.shape[0]
+    lo = torch.full((B,), S0, dtype=torch.float64)
+    hi = torch.full((B,), S1, dtype=torch.float64)
+    rate = d_f.abs().sum(1) * 1000.0 / posq                       # voxel crossings per metre
+    jj = torch.arange(1, 16, dtype=torch.float64)
+    while True:
+        act = ((hi - lo) * rate > FINE_N).nonzero().flatten()
+        if len(act) == 0:
+            break
+        l_, h_ = lo[act], hi[act]
+        raw = l_[:, None] + (h_ - l_)[:, None] * jj[None] / 16.0
+        tin, _ = seg_of(vox_at(raw, o_f[act], d_f[act], posq), o_f[act], d_f[act], posq)
+        bnd = torch.cat([l_[:, None], torch.minimum(torch.maximum(tin, l_[:, None]), h_[:, None]), h_[:, None]], 1)
+        bnd = torch.cummax(bnd, 1).values
+        lm = log_mass(lw[act], mu[act], sc[act], bnd[:, :-1], bnd[:, 1:])
+        st = None if mid_true is None else (bnd[:, 1:-1] <= mid_true[act][:, None]).sum(1)
+        s = cd.code(cdf_from_probs(probs_from_logmass(lm)), st, "range")
+        lo[act] = bnd.gather(1, s[:, None])[:, 0]
+        hi[act] = bnd.gather(1, s[:, None] + 1)[:, 0]
+    # last stage: all plane crossings inside (lo, hi), per axis
+    pts = []
+    for ax in range(3):
+        da = d_f[:, ax]
+        xa, xb = o_f[:, ax] + lo * da, o_f[:, ax] + hi * da
+        ga = (torch.minimum(xa, xb) * 1000.0 + OFF_MM) / posq - 0.5
+        k0 = torch.floor(ga) - 1
+        kk = k0[:, None] + torch.arange(P_AX, dtype=torch.float64)[None]
+        plane = ((kk + 0.5) * posq - OFF_MM) / 1000.0
+        dd = torch.where(da.abs() < 1e-12, torch.full_like(da, 1e-12), da)
+        sp = (plane - o_f[:, ax:ax + 1]) / dd[:, None]
+        eps = 1e-12 * hi[:, None].clamp_min(1.0)
+        ok = (sp > lo[:, None] + eps) & (sp < hi[:, None] - eps) & (da.abs() >= 1e-12)[:, None]
+        pts.append(torch.where(ok, sp, torch.full_like(sp, float("inf"))))
+    cr = torch.sort(torch.cat(pts, 1), 1).values
+    n_cr = torch.isfinite(cr).sum(1)
+    a_ = torch.cat([lo[:, None], cr], 1)
+    b_ = torch.cat([cr, hi[:, None]], 1)
+    b_ = torch.where(torch.isfinite(b_), b_, hi[:, None].expand_as(b_))
+    a_ = torch.minimum(a_, b_)
+    n_all = a_.shape[1]
+    valid = (torch.arange(n_all)[None] <= n_cr[:, None]) & (b_ - a_ > 1e-12 * hi[:, None].clamp_min(1.0))
+    # compact the valid segments to the front
+    order = torch.argsort((~valid).to(torch.int64) * n_all + torch.arange(n_all)[None], dim=1)   # unique keys
+    a_, b_, valid = a_.gather(1, order), b_.gather(1, order), valid.gather(1, order)
+    nv = valid.sum(1)
+    lm = log_mass(lw, mu, sc, a_, b_)
+    lm = torch.where(valid, lm, torch.full_like(lm, -float("inf")))
+    idx_true = None
+    if mid_true is not None:
+        inside = valid & (a_ <= mid_true[:, None]) & (mid_true[:, None] < b_)
+        idx_true = inside.to(torch.int64).argmax(1)
+    G = (nv + 15) // 16
+    grp = torch.zeros(B, dtype=torch.int64)
+    multi = (G > 1).nonzero().flatten()
+    if len(multi):
+        Gm = int(G[multi].max())
+        pm = probs_from_logmass(lm[multi])
+        gp = torch.stack([pm[:, 16 * g:16 * (g + 1)].sum(1) for g in range(Gm)], 1)
+        gt = None if idx_true is None else idx_true[multi] // 16
+        grp[multi] = cd.code(cdf_from_probs(gp), gt, "range")
+    need = (nv > 1).nonzero().flatten()
+    sel = torch.zeros(B, dtype=torch.int64)
+    if len(need):
+        g16 = grp[need][:, None] * 16 + torch.arange(16)[None]
+        g16c = g16.clamp(max=n_all - 1)
+        lmg = lm[need].gather(1, g16c)
+        lmg = torch.where(g16 < nv[need][:, None], lmg, torch.full_like(lmg, -float("inf")))
+        wt = None if idx_true is None else idx_true[need] - grp[need] * 16
+        w = cd.code(cdf_from_probs(probs_from_logmass(lmg)), wt, "range")
+        sel[need] = grp[need] * 16 + w
+    sa, sb = a_.gather(1, sel[:, None])[:, 0], b_.gather(1, sel[:, None])[:, 0]
+    return vox_at((0.5 * (sa + sb))[:, None], o_f, d_f, posq)[:, 0]
+
+
+# ---------------------------------------------------------------------------------------------- the model
+def mixture(model, ctx: dict, t: torch.Tensor):
+    """(log weights, means, scales) in log depth and the trunk's hidden state for the rows t, as forward()."""
+    x = torch.cat([ctx["f_slot"][t].flatten(1), ctx["f_glob"][t],
+                   model.emb(ctx["laser"][t].clamp(0, model.emb.num_embeddings - 1))], 1)
+    z = model.mlp(x)
+    h = model.head(z).double()
+    K = model.K
+    logit, dmu, log_s = h[:, :K], h[:, K:2 * K], h[:, 2 * K:]
+    mu = ctx["lrhat"][t][:, None] + dmu
+    if model.anchors:
+        S = model.n_slots
+        ha = model.anchor_head(z).double()
+        a_logit = ha[:, :S].masked_fill(~ctx["ok"][t], float("-inf"))
+        a_mu = ctx["ls_nb"][t] + 0.01 * torch.tanh(ha[:, S:2 * S])
+        logit = torch.cat([logit, a_logit], 1)
+        mu = torch.cat([mu, a_mu], 1)
+        log_s = torch.cat([log_s, ha[:, 2 * S:]], 1)
+    log_s = log_s.clamp(-14.0, 3.0)
+    return (F.log_softmax(logit, 1), mu, torch.exp(log_s)), z
+
+
+def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None) -> torch.Tensor:
+    """Lateral correction (B, 3) int64, axes in turn; symbol 15 = escape (|value| > 7) then sign and magnitude."""
+    B = z.shape[0]
+    hz = model.lat_trunk(torch.cat([z, lat_f.float()], 1))
+    cls_list, out = [], torch.zeros(B, 3, dtype=torch.int64)
+    for a_ in range(3):
+        inp = torch.cat([hz] + [F.one_hot(c, 15).to(hz.dtype) for c in cls_list], 1)
+        pr = torch.exp(F.log_softmax(model.lat_heads[a_](inp).double(), 1))
+        st = None
+        if dvox_true is not None:
+            v = dvox_true[:, a_]
+            st = torch.where(v.abs() <= 7, v + 7, torch.full_like(v, 15))
+        s = cd.code(cdf_from_probs(pr), st, "lateral")
+        esc = (s == 15).nonzero().flatten()
+        val = s - 7
+        if len(esc):
+            vt = None if dvox_true is None else dvox_true[esc, a_]
+            sg = None if vt is None else (vt < 0).to(torch.int64)
+            sg = cd.code(cdf_from_probs(torch.full((len(esc), 2), 0.5, dtype=torch.float64)), sg, "lateral")
+            mg = code_uint(cd, None if vt is None else vt.abs() - 8, len(esc), "lateral")
+            val[esc] = torch.where(sg == 1, -(mg + 8), mg + 8)
+        out[:, a_] = val
+        cls_list.append((val.clamp(-7, 7) + 7))
+    return out
+
+
+# --------------------------------------------------------------------------------------------- the frame coder
+class FrameState:
+    """Per-laser arrays of one frame (side information in its float32 form)."""
+
+    def __init__(self, posq, counts, th0, a, c, m, u_list):
+        self.posq = float(posq)
+        self.K = len(counts)
+        self.n = np.asarray(counts, dtype=np.int64)
+        self.th0 = th0.astype(np.float32).astype(np.float64)
+        self.a = a.astype(np.float32).astype(np.float64)
+        self.c = c.astype(np.float32).astype(np.float64)
+        self.m = m.astype(np.float32).astype(np.float64)
+        self.u = [np.asarray(x, dtype=np.int64) for x in u_list]
+        self.nom = [self.th0[k] + UNIT * self.u[k] for k in range(self.K)]
+        self.vt = [np.zeros((n, 3), dtype=np.int64) for n in self.n]
+        self.vp = [np.zeros((n, 3), dtype=np.int64) for n in self.n]
+        self.thd = [np.zeros(n) for n in self.n]
+        self.dec = np.zeros(self.K, dtype=np.int64)
+
+    def cen(self, v: np.ndarray) -> np.ndarray:
+        return (v.astype(np.float64) * self.posq - OFF_MM) / 1000.0
+
+    def est_azimuth(self, k: int, i: int) -> float:
+        if i == 0:
+            return float(self.th0[k])
+        return float(self.thd[k][i - 1] + UNIT * (self.u[k][i] - self.u[k][i - 1]))
+
+    def row_window(self, k: int, i: int, o: int) -> tuple[int, int]:
+        r = k - o
+        c0 = int(np.searchsorted(self.nom[r], self.est_azimuth(k, i)))
+        return max(0, c0 - WIN), min(int(self.n[r]), c0 + WIN)
+
+    def ready(self, k: int, rows: list[int]) -> bool:
+        i = int(self.dec[k])
+        if i >= self.n[k]:
+            return False
+        for o in rows:
+            if k - o < 0 or self.n[k - o] == 0:
+                continue
+            if self.dec[k - o] < self.row_window(k, i, o)[1]:
+                return False
+        return True
+
+    def set_thd(self, k: int, i: int):
+        """Decoded azimuth of point i on its laser's branch (as build_context: nominal + wrapped difference)."""
+        q = undo_motion(torch.from_numpy(self.m[None]), torch.from_numpy(self.cen(self.vt[k][i:i + 1])))
+        nom = self.nom[k][i]
+        self.thd[k][i] = nom + float(wrap_pi(torch.atan2(q[:, 1], q[:, 0]) - nom)[0])
+
+
+def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int]):
+    """Concatenated local arrays (one fid per target) and the row of each target."""
+    P, L, U, T0, A, C, FID, tpos = [], [], [], [], [], [], [], []
+    pos = 0
+    for f, (k, i) in enumerate(targets):
+        parts = []
+        for o in sorted(rows, reverse=True):
+            r = k - o
+            if r < 0 or st.n[r] == 0:
+                continue
+            lo, hi = st.row_window(k, i, o)
+            parts.append((r, lo, hi, False))
+        parts.append((k, max(0, i - HIST), i, False))
+        parts.append((k, i, i + 1, True))
+        for (r, lo, hi, is_t) in parts:
+            nn = hi - lo
+            if nn <= 0:
+                continue
+            P.append(np.zeros((nn, 3)) if is_t else st.cen(st.vt[r][lo:hi]))
+            L.append(np.full(nn, r))
+            U.append(st.u[r][lo:hi].astype(np.float64))
+            T0.append(np.full(nn, st.th0[r]))
+            A.append(np.full(nn, st.a[r]))
+            C.append(np.full(nn, st.c[r]))
+            FID.append(np.full(nn, f))
+            pos += nn
+        tpos.append(pos - 1)
+    M = pos
+    b = dict(p=torch.from_numpy(np.concatenate(P)), laser=torch.from_numpy(np.concatenate(L).astype(np.int64)),
+             u=torch.from_numpy(np.concatenate(U)), th0=torch.from_numpy(np.concatenate(T0)),
+             a=torch.from_numpy(np.concatenate(A)), c=torch.from_numpy(np.concatenate(C)),
+             fid=torch.from_numpy(np.concatenate(FID).astype(np.int64)),
+             m=torch.from_numpy(np.broadcast_to(st.m, (M, 6)).copy()))
+    return b, torch.tensor(tpos, dtype=torch.int64)
+
+
+def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] | None, stats: dict):
+    rows = [o for o, _ in kw["rows_above"]]
+    posq = st.posq
+    n_steps = 0
+    t_start = time.perf_counter()
+    while int(st.dec.sum()) < int(st.n.sum()):
+        if stats.get("progress") and n_steps % 500 == 0:
+            print(f"  [{stats['progress']}] step {n_steps}: {int(st.dec.sum())} / {int(st.n.sum())} points, "
+                  f"{time.perf_counter() - t_start:.0f} s", flush=True)
+        targets = [(k, int(st.dec[k])) for k in range(st.K) if st.ready(k, rows)]
+        assert targets, "wavefront deadlock"
+        n_steps += 1
+        b, tpos = local_batch(st, targets, rows)
+        with torch.no_grad():
+            ctx = build_context(b, posq, **kw, return_internal=True)
+            mix, z = mixture(model, ctx, tpos)
+            it = ctx["int"]
+            o_f, d_f, spread = it["o_f"][tpos], it["d_f"][tpos], it["spread"][tpos]
+            mid_true = vt_true = None
+            if p_true is not None:
+                pt = torch.from_numpy(np.stack([p_true[k][i] for k, i in targets]))
+                s_f = ((pt - o_f) * d_f).sum(1)
+                vp_t = vox_at(s_f[:, None], o_f, d_f, posq)[:, 0]
+                tin, tout = seg_of(vp_t[:, None], o_f, d_f, posq)
+                mid_true = 0.5 * (tin[:, 0] + tout[:, 0])
+                vt_true = torch.round((pt * 1000.0 + OFF_MM) / posq)
+            vp = code_range(cd, mix, o_f, d_f, posq, mid_true)
+            if p_true is not None:
+                assert torch.equal(vp, vp_t), "range coding did not recover the ray voxel"
+            tin, tout = seg_of(vp[:, None], o_f, d_f, posq)
+            tin, tout = tin[:, 0], tout[:, 0]
+            mid = o_f + (0.5 * (tin + tout))[:, None] * d_f
+            frac = ((mid * 1000.0 + OFF_MM) / posq - vp).clamp(-1, 1)
+            dprev = torch.zeros(len(targets), 3, dtype=torch.float64)
+            okp = torch.zeros(len(targets), dtype=torch.float64)
+            for j, (k, i) in enumerate(targets):
+                if i > 0:
+                    dprev[j] = torch.from_numpy((st.vt[k][i - 1] - st.vp[k][i - 1]).clip(-1, 1).astype(np.float64))
+                    okp[j] = 1.0
+            smid = (0.5 * (tin + tout)).clamp_min(0.5)
+            lat_f = torch.cat([frac, d_f.abs(), torch.log(smid)[:, None] / 4.0, dprev, okp[:, None],
+                               spread[:, None]], 1)
+            dv_true = None if vt_true is None else (vt_true - vp).to(torch.int64)
+            dv = code_lateral(cd, model, z, lat_f, dv_true)
+        vt = vp.to(torch.int64) + dv
+        for j, (k, i) in enumerate(targets):
+            st.vp[k][i] = vp[j].to(torch.int64).numpy()
+            st.vt[k][i] = vt[j].numpy()
+            st.set_thd(k, i)
+            st.dec[k] += 1
+    stats["steps"] = n_steps
+
+
+# ------------------------------------------------------------------------------------------------- entry points
+def header_bytes(st: FrameState) -> bytes:
+    h = MAGIC + struct.pack("<HB", int(round(st.posq)), st.K)
+    h += struct.pack(f"<{st.K}H", *[int(x) for x in st.n])
+    for arr in (st.th0, st.a, st.c):
+        h += np.asarray(arr, dtype=np.float32).tobytes()
+    h += np.asarray(st.m, dtype=np.float32).tobytes()
+    return h
+
+
+def encode(model, kw: dict, b: dict, posq: float) -> tuple[bytes, dict]:
+    """b: one frame from LatticeFrames (p, laser, u, th0, m, a, c). Returns the bitstream and statistics."""
+    torch.set_num_threads(1)
+    t0 = time.perf_counter()
+    p = b["p"].numpy()
+    laser = b["laser"].numpy()
+    K = int(laser.max()) + 1
+    counts = [int((laser == k).sum()) for k in range(K)]
+    idx = [np.where(laser == k)[0] for k in range(K)]
+    th0 = np.array([b["th0"].numpy()[ix[0]] if len(ix) else 0.0 for ix in idx])
+    a = np.array([b["a"].numpy()[ix[0]] if len(ix) else 0.0 for ix in idx])
+    c = np.array([b["c"].numpy()[ix[0]] if len(ix) else 0.0 for ix in idx])
+    m = b["m"].numpy()[0]
+    u_list = [b["u"].numpy()[ix].astype(np.int64) for ix in idx]
+    st = FrameState(posq, counts, th0, a, c, m, u_list)
+    cd = Enc()
+    code_steps(cd, u_list, counts)
+    stats: dict = {"progress": "enc"}
+    code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats)
+    payload = cd.finish()
+    head = header_bytes(st)
+    stream = head + struct.pack("<I", len(payload)) + payload
+    stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=len(p),
+                 est_bits=dict(cd.bits), enc_s=time.perf_counter() - t0)
+    return stream, stats
+
+
+def decode(model, kw: dict, stream: bytes) -> tuple[np.ndarray, dict]:
+    """-> decoded voxels (N, 3) int64 in coding order (laser by laser), statistics."""
+    torch.set_num_threads(1)
+    t0 = time.perf_counter()
+    assert stream[:4] == MAGIC
+    posq, K = struct.unpack_from("<HB", stream, 4)
+    off = 7
+    counts = list(struct.unpack_from(f"<{K}H", stream, off))
+    off += 2 * K
+    arrs = []
+    for _ in range(3):
+        arrs.append(np.frombuffer(stream, dtype=np.float32, count=K, offset=off).astype(np.float64))
+        off += 4 * K
+    m = np.frombuffer(stream, dtype=np.float32, count=6, offset=off).astype(np.float64)
+    off += 24
+    (n_pay,) = struct.unpack_from("<I", stream, off)
+    off += 4
+    cd = Dec(stream[off:off + n_pay])
+    u_list = code_steps(cd, None, counts)
+    st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list)
+    stats: dict = {"progress": "dec"}
+    code_geometry(cd, model, kw, st, None, stats)
+    vox = np.concatenate([st.vt[k] for k in range(K)])
+    stats["dec_s"] = time.perf_counter() - t0
+    return vox, stats

@@ -51,7 +51,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8,
                   order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins",
                   selfsim: bool = False, hyp: bool = False, temporal: int = 0, lateral: bool = False,
-                  azpred: str = "median") -> dict:
+                  azpred: str = "median", return_internal: bool = False) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -90,6 +90,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
     of each observation, weights over the 32 previous returns of the laser (raster order only). Far away it follows the
     drift that the median lags (azimuth error 0.056 -> 0.024 mrad beyond 40 m, lateral correction 2.21 -> 1.93 bit at
     posQ 4).
+    return_internal (EXP-0167, the real codec): also return out["int"] = the target ray (o, d), the base prediction
+    shat, the predicted azimuth, and with target "voxseg" + lateral the decodable frame ray (o_f, d_f) and the spread
+    of the azimuth offsets - what the decoder needs to enumerate the ray's voxels and build lat_f itself. Nothing
+    else changes.
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -403,10 +407,17 @@ def build_context(b: dict, posq: float, prev: int = 4,
         raise ValueError(f"target {target!r}")
     if lateral and target != "voxseg":
         raise ValueError("lateral needs target voxseg")
+    internal = None
+    if return_internal:
+        internal = dict(o=o, d=d, shat=shat, th_pred=th_pred)
+        if target == "voxseg" and lateral:
+            internal.update(o_f=o_f, d_f=d_f, spread=spread)
     out = dict(f_slot=f_slot.float(), f_glob=f_glob.float(), laser=laser, lrhat=lshat, lo=lo, hi=hi, n=N,
                ls_nb=ls_nb, ok=ok, nb=nb, th_err=wrap_pi(th_pred - torch.atan2(qt[:, 1], qt[:, 0])))
     if hyp:
         out["ls_hyp"], out["ok_hyp"] = ls_hyp, ok_hyp
     if lateral:
         out["lat_cls"], out["lat_esc"], out["lat_f"] = lat_cls, lat_esc, lat_f.float()
+    if internal is not None:
+        out["int"] = internal
     return out

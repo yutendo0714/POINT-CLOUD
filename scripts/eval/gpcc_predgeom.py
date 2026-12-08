@@ -1,0 +1,121 @@
+"""G-PCC predictive geometry with angular coding (TMC13 v23, the standard's tool for spinning LiDAR) on SemanticKITTI,
+lossless at our posQ grid (ADR-0014 addendum: the classical baseline of the lattice coder's family).
+
+Input: scan (m) -> mm + 131072 offset -> voxel indices round(. / posQ) (duplicates merged), coded at unit scale
+(tmc3's own positionQuantizationScale broke the angular model: 18 bpp at posQ 64, 2026-12-08). Angular parameters
+from the per-frame laser cones (outputs/cache/kitti_sensor, scripts/lattice/fit_sensor_cache.py), in voxel units,
+lasers sorted by elevation (ascending, as MPEG's Ford tables): theta_k = atan(a_k) (radians, as lasersTheta expects),
+lasersZ = c_k / posQ (mm -> voxels) relative to the head at the sensor origin (131072 / posQ per axis), 2,000 samples
+per turn per laser on the 0.09-deg grid (4,000; 2,000 = the measured firing step 0.18 deg was 2% worse), predGeomSort = 2 (azimuth),
+positionAzimuthSpeed = 2^24 / 4000 = 4194 with positionAzimuthScaleLog2 = 12 (as MPEG's Ford predgeom CTC), sortInputByAzimuth = 1, attributes disabled. The laser table is in the bitstream (counted).
+Each frame is decoded and the decoded voxel set is compared with the quantised input (lossless check).
+
+  python scripts/eval/gpcc_predgeom.py --exp-id EXP-0168 --seq 08 --stride 400 --frames 10 --posq 4 16 64
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from multiprocessing import Pool
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+from pcc.data import lidar  # noqa: E402
+
+TMC3 = ROOT / "outputs" / "tools" / "tmc3"
+CACHE = ROOT / "outputs" / "cache" / "kitti_sensor"
+PHI = 4000
+
+
+def read_ply_xyz(path: str) -> np.ndarray:
+    with open(path, "rb") as f:
+        n, binary = 0, False
+        while True:
+            line = f.readline()
+            if line.startswith(b"element vertex"):
+                n = int(line.split()[-1])
+            if line.startswith(b"format binary"):
+                binary = True
+            if line.startswith(b"end_header"):
+                break
+        if binary:
+            raise ValueError("binary ply not handled")
+        return np.loadtxt(f, max_rows=n, usecols=(0, 1, 2)).reshape(-1, 3)
+
+
+def job(arg):
+    path, seq, idx, posqs = arg
+    z = np.load(CACHE / f"{seq}.npz")
+    a, c = np.nan_to_num(z["a"][idx][:64]), np.nan_to_num(z["c"][idx][:64])
+    o = np.argsort(np.arctan(a))
+    theta = np.arctan(a)[o]
+    xyz = lidar.read_points(path).astype(np.float64) * 1000.0 + lidar.SENSOR_OFFSET_MM
+    rows = []
+    with tempfile.TemporaryDirectory(dir=ROOT / "outputs" / "tmp") as td:
+        for q in posqs:
+            vox = np.unique(np.round(xyz / q).astype(np.int64), axis=0)
+            ply = os.path.join(td, f"vox{q}.ply")
+            with open(ply, "w") as f:
+                f.write(f"ply\nformat ascii 1.0\nelement vertex {len(vox)}\n"
+                        "property float x\nproperty float y\nproperty float z\nend_header\n")
+                np.savetxt(f, vox, fmt="%d")
+            head = 131072.0 / q
+            args = ["--geomTreeType=1", "--angularEnabled=1", "--numLasers=64",
+                    "--lasersTheta=" + ",".join(f"{t:.8f}" for t in theta),
+                    "--lasersZ=" + ",".join(f"{v:.4f}" for v in c[o] * 1000.0 / q),
+                    "--lasersNumPhiPerTurn=" + ",".join([str(PHI)] * 64),
+                    f"--lidarHeadPosition={head},{head},{head}",
+                    "--positionAzimuthScaleLog2=12", f"--positionAzimuthSpeed={round(2 ** 24 / PHI)}",
+                    "--mergeDuplicatedPoints=1", "--sortInputByAzimuth=1", "--predGeomSort=2",
+                    "--disableAttributeCoding=1"]
+            out = os.path.join(td, f"q{q}.bin")
+            rec = os.path.join(td, f"q{q}_rec.ply")
+            r = subprocess.run([str(TMC3), "--mode=0", *args, f"--uncompressedDataPath={ply}",
+                                f"--compressedStreamPath={out}"], capture_output=True, text=True)
+            if r.returncode != 0:
+                rows.append(dict(file=path, posq=q, error=r.stderr[-400:]))
+                continue
+            d = subprocess.run([str(TMC3), "--mode=1", f"--compressedStreamPath={out}",
+                                f"--reconstructedDataPath={rec}", "--outputBinaryPly=0"],
+                               capture_output=True, text=True)
+            lossless = None
+            if d.returncode == 0 and os.path.exists(rec):
+                g = np.unique(np.round(read_ply_xyz(rec)).astype(np.int64), axis=0)
+                lossless = bool(g.shape == vox.shape and (g == vox).all())
+            rows.append(dict(file=path, posq=q, n_points=len(xyz), bytes=os.path.getsize(out),
+                             bpp=os.path.getsize(out) * 8 / len(xyz), lossless=lossless))
+    return rows
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--exp-id", required=True)
+    ap.add_argument("--seq", default="08")
+    ap.add_argument("--stride", type=int, default=400)
+    ap.add_argument("--frames", type=int, default=10)
+    ap.add_argument("--posq", type=int, nargs="+", default=[4, 16, 64])
+    ap.add_argument("--workers", type=int, default=4)
+    args = ap.parse_args()
+    (ROOT / "outputs" / "tmp").mkdir(parents=True, exist_ok=True)
+    files = sorted((ROOT / "data/semantickitti/sequences" / args.seq / "velodyne").glob("*.bin"))
+    sel = list(range(0, len(files), args.stride))[: args.frames]
+    jobs = [(str(files[i]), args.seq, i, args.posq) for i in sel]
+    with Pool(args.workers) as pool:
+        rows = [r for rs in pool.imap(job, jobs) for r in rs]
+    out = ROOT / "outputs" / "runs" / args.exp_id
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "per_frame.json").write_text(json.dumps(rows, indent=1))
+    for q in args.posq:
+        rr = [r for r in rows if r["posq"] == q and "bpp" in r]
+        print(f"posQ {q}: frames {len(rr)}, bpp {np.mean([r['bpp'] for r in rr]):.4f}, "
+              f"lossless {sum(bool(r['lossless']) for r in rr)}/{len(rr)}, errors "
+              f"{sum(1 for r in rows if r['posq'] == q and 'error' in r)}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
