@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0161_lattice_wide_anchors_voxseg_lateral_kalman.yaml
+exp_id: EXP-0174
+description: "Graph-free control of the best intra lattice model (ADR-0013: keep a control without the graph element): EXP-0161 without the lasers above - context = the same laser's 8 previous returns only (a predictive-tree chain), anchored components on those, voxel symbol, learned lateral correction, Kalman azimuth (same laser). 0161 - 0174 = what the acquisition graph's cross-laser edges add to the learned coder (the rule-based coder: only 0.5%; EXP-0139 with the old model: small). Same seed, data order and budget as 0161."
+tags: [HB-87, lattice, control, graph-free, chain]
+model:
+  rows_above: []

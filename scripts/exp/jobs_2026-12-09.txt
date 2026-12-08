@@ -2,3 +2,4 @@
 EXP-0170 cmd scripts/exp/jobs/EXP-0170_anypcc_rerun.sh
 EXP-0169e cmd scripts/exp/jobs/EXP-0169_eval_only.sh
 EXP-0173 lattice configs/lattice/EXP-0173_lattice_intra_combo.yaml
+EXP-0174 lattice configs/lattice/EXP-0174_lattice_chain_control.yaml
