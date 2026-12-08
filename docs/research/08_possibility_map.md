@@ -121,3 +121,13 @@
 | 軽い予測符号化（ほぼ可逆） | **LiZIP**（github、MIT） | HB-122 誤差の上限つき、L20 | 比較の相手が弱い |
 | 規則ベースの格子 | **Spindle**（公開予定） | 格子の側のグラフなしの対照 | まだない |
 | 学習した格子の符号化 | 公式の実装なし（自作） | — | Spindle と Inter-LPCM が最も近い |
+
+### 監査の結果（2026-12-08 深夜、メモの 4 節のチェックリスト。README・ファイル構成・一部のコードを読んだ）
+| 実装 | ライセンス | 学習 / 重み / 符号化・復号 | 私たちの条件（各 posQ で可逆）との対応 | 判断 |
+|---|---|---|---|---|
+| **AnyPcc**（github Wangkkklll/AnyPcc、CVPR 2026 公式） | MIT | 学習スクリプト、重み（KITTI・Ford を含む学習）、圧縮・復元のスクリプト | 可逆のテストあり。量子化は `round((xyz / scale + shift) / posQ)` で私たちと近い。torchsparse ＋ DeepCABAC ＋ torchac、PyTorch 2.4 | **八分木の側の第 1 候補**。空間（市松）とチャネルで段を分ける文脈モデルがあり、L06 / L07（段の分け方・依存）と HB-129（フレームごとの微調整）に合う |
+| PCC-S（github zlichen/PCC-S、ECCV 2022 公式） | MIT | 学習、重み、符号化・復号の作り | 可逆かどうかは記載なし（精密化の段がある）。MinkowskiEngine。特徴の次元が固定 | 第 2 候補（兄弟の文脈、G07 / L06） |
+| OctAttention（github zb12138/OctAttention、lidar の枝） | Apache-2.0 | 学習、データの準備、重み、符号化（.bin を書く） | 正規化した 12 bit で、私たちの条件と違う。PyTorch 1.9 | 参考（改造の手間が大きい） |
+| FastPCC（github pengpeng-yu/FastPCC） | **記載なし** | 学習・テスト、可逆の LiDAR の重み（OneDrive） | 可逆の設定（lossl_coord）。torchsparse 2.1.0 | 公式の重みでの比較の基準にする。改造して公開するにはライセンスが不明 |
+| RangeCM（github rrui-song/RangeCM） | 記載なし | 学習、重み（KITTI の形状 43 MB）、.bin を書いて復号を確かめる | レンジ画像（2048 × 64）を量子化してから可逆。直交座標のボクセルの集合の可逆ではない。前のフレームを参照する | 参考にとどめる |
+| Inter-LPCM | MIT | 学習コードは未公開 | 非可逆 | 参考（論文の値） |
