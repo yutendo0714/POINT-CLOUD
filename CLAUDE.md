@@ -40,7 +40,7 @@
 - 実験は docs/experiments/EXP-XXXX_<slug>.md に記録する（テンプレートは docs/templates/）。目的、設定、コマンド、wandb run、結果、考察を書く。
 - 分析は docs/analysis/ANA-XXXX_<slug>.md、設計判断は docs/decisions/ADR-XXXX_<slug>.md、日々の作業は docs/worklog/YYYY-MM-DD.md に書く。
 - 生成物は outputs/runs/<EXP-ID>/ に出す（git 管理外）。
-- **ユーザーから受け取った文書（研究構想の提案書、検討メモなど）は、参考資料として活用する。** 節を抜かさずに読み、中の事実（実装の有無、数値、文献）は確かめる。そのうえで、取り入れることと意見が違う所を docs に書いて活かす（2026-12-08、[ANA-0017](docs/analysis/ANA-0017_review_user_documents.md)）。
+- **ユーザーから受け取った文書（研究構想の提案書、検討メモなど）は、参考資料として活用する。** 節を抜かさずに読み、中の事実（実装の有無、数値、文献）は確かめる。そのうえで取捨選択して活かす（取り入れることと意見が違う所を、理由と一緒に docs に書く。2026-12-08、[ANA-0017](docs/analysis/ANA-0017_review_user_documents.md)）。
 
 ## Git
 - コミットの名義は `yutendo <mayuyuto0714@gmail.com>`（このリポジトリのローカル設定 `git config user.name/user.email`）。マシン全体のグローバル設定は変更しない。
