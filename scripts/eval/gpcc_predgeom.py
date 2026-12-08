@@ -9,8 +9,13 @@ lasersZ = c_k / posQ (mm -> voxels) relative to the head at the sensor origin (1
 per turn per laser on the 0.09-deg grid (4,000; 2,000 = the measured firing step 0.18 deg was 2% worse), predGeomSort = 2 (azimuth),
 positionAzimuthSpeed = 2^24 / 4000 = 4194 with positionAzimuthScaleLog2 = 12 (as MPEG's Ford predgeom CTC), sortInputByAzimuth = 1, attributes disabled. The laser table is in the bitstream (counted).
 Each frame is decoded and the decoded voxel set is compared with the quantised input (lossless check).
+Modes (--modes): pred = predictive geometry with angular coding (above); oct = octree with ELiC's gpcc.cfg (planar, IDCM,
+no angular; same numbers as EXP-0010's positionQuantizationScale route); octang = the same octree with angular coding
+(the laser table above added to gpcc.cfg). A trailing digit sets inferredDirectCodingMode (gpcc.cfg has 3): oct1, oct0,
+octang0 (2026-12-09: on 08 / 000000 at posQ 16, IDCM 3 cost 9% more than IDCM 0 / 1, and angular IDCM 24% more).
 
-  python scripts/eval/gpcc_predgeom.py --exp-id EXP-0168 --seq 08 --stride 400 --frames 10 --posq 4 16 64
+  python scripts/eval/gpcc_predgeom.py --exp-id EXP-0168 --seqs 08 --stride 400 --frames 10 --posq 4 16 64
+  python scripts/eval/gpcc_predgeom.py --exp-id EXP-0168 --seqs test --stride 50 --posq 4 8 16 32 64 --modes pred octang
 """
 import argparse
 import json
@@ -26,9 +31,11 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from pcc.data import lidar  # noqa: E402
+from pcc.engine.train import resolve_seqs  # noqa: E402
 
 TMC3 = ROOT / "outputs" / "tools" / "tmc3"
 CACHE = ROOT / "outputs" / "cache" / "kitti_sensor"
+CFG = ROOT / "third_party" / "ELiCv1" / "third_party" / "gpcc.cfg"
 PHI = 4000
 
 
@@ -48,8 +55,16 @@ def read_ply_xyz(path: str) -> np.ndarray:
         return np.loadtxt(f, max_rows=n, usecols=(0, 1, 2)).reshape(-1, 3)
 
 
+def angular_args(theta, lz, head):
+    return ["--angularEnabled=1", "--numLasers=64",
+            "--lasersTheta=" + ",".join(f"{t:.8f}" for t in theta),
+            "--lasersZ=" + ",".join(f"{v:.4f}" for v in lz),
+            "--lasersNumPhiPerTurn=" + ",".join([str(PHI)] * 64),
+            f"--lidarHeadPosition={head},{head},{head}"]
+
+
 def job(arg):
-    path, seq, idx, posqs = arg
+    path, seq, idx, posqs, modes = arg
     z = np.load(CACHE / f"{seq}.npz")
     a, c = np.nan_to_num(z["a"][idx][:64]), np.nan_to_num(z["c"][idx][:64])
     o = np.argsort(np.arctan(a))
@@ -65,56 +80,83 @@ def job(arg):
                         "property float x\nproperty float y\nproperty float z\nend_header\n")
                 np.savetxt(f, vox, fmt="%d")
             head = 131072.0 / q
-            args = ["--geomTreeType=1", "--angularEnabled=1", "--numLasers=64",
-                    "--lasersTheta=" + ",".join(f"{t:.8f}" for t in theta),
-                    "--lasersZ=" + ",".join(f"{v:.4f}" for v in c[o] * 1000.0 / q),
-                    "--lasersNumPhiPerTurn=" + ",".join([str(PHI)] * 64),
-                    f"--lidarHeadPosition={head},{head},{head}",
-                    "--positionAzimuthScaleLog2=12", f"--positionAzimuthSpeed={round(2 ** 24 / PHI)}",
-                    "--mergeDuplicatedPoints=1", "--sortInputByAzimuth=1", "--predGeomSort=2",
-                    "--disableAttributeCoding=1"]
-            out = os.path.join(td, f"q{q}.bin")
-            rec = os.path.join(td, f"q{q}_rec.ply")
-            r = subprocess.run([str(TMC3), "--mode=0", *args, f"--uncompressedDataPath={ply}",
-                                f"--compressedStreamPath={out}"], capture_output=True, text=True)
-            if r.returncode != 0:
-                rows.append(dict(file=path, posq=q, error=r.stderr[-400:]))
-                continue
-            d = subprocess.run([str(TMC3), "--mode=1", f"--compressedStreamPath={out}",
-                                f"--reconstructedDataPath={rec}", "--outputBinaryPly=0"],
-                               capture_output=True, text=True)
-            lossless = None
-            if d.returncode == 0 and os.path.exists(rec):
-                g = np.unique(np.round(read_ply_xyz(rec)).astype(np.int64), axis=0)
-                lossless = bool(g.shape == vox.shape and (g == vox).all())
-            rows.append(dict(file=path, posq=q, n_points=len(xyz), bytes=os.path.getsize(out),
-                             bpp=os.path.getsize(out) * 8 / len(xyz), lossless=lossless))
+            ang = angular_args(theta, c[o] * 1000.0 / q, head)
+            for mode in modes:
+                if mode == "pred":
+                    args = ["--geomTreeType=1", *ang,
+                            "--positionAzimuthScaleLog2=12", f"--positionAzimuthSpeed={round(2 ** 24 / PHI)}",
+                            "--mergeDuplicatedPoints=1", "--sortInputByAzimuth=1", "--predGeomSort=2",
+                            "--disableAttributeCoding=1"]
+                elif mode.startswith("oct"):
+                    # oct / octang: gpcc.cfg as ELiC (inferredDirectCodingMode 3); a trailing digit overrides IDCM
+                    args = [f"--config={CFG}", "--disableAttributeCoding=1"]
+                    if mode.startswith("octang"):
+                        args += ang
+                    if mode[-1].isdigit():
+                        args.append(f"--inferredDirectCodingMode={mode[-1]}")
+                else:
+                    raise ValueError(mode)
+                out = os.path.join(td, f"q{q}_{mode}.bin")
+                rec = os.path.join(td, f"q{q}_{mode}_rec.ply")
+                r = subprocess.run([str(TMC3), "--mode=0", *args, f"--uncompressedDataPath={ply}",
+                                    f"--compressedStreamPath={out}"], capture_output=True, text=True)
+                if r.returncode != 0:
+                    rows.append(dict(file=path, seq=seq, posq=q, mode=mode, error=r.stderr[-400:]))
+                    continue
+                d = subprocess.run([str(TMC3), "--mode=1", f"--compressedStreamPath={out}",
+                                    f"--reconstructedDataPath={rec}", "--outputBinaryPly=0"],
+                                   capture_output=True, text=True)
+                lossless = None
+                if d.returncode == 0 and os.path.exists(rec):
+                    g = np.unique(np.round(read_ply_xyz(rec)).astype(np.int64), axis=0)
+                    lossless = bool(g.shape == vox.shape and (g == vox).all())
+                    os.remove(rec)
+                rows.append(dict(file=path, seq=seq, posq=q, mode=mode, n_points=len(xyz), n_vox=len(vox),
+                                 bytes=os.path.getsize(out), bpp=os.path.getsize(out) * 8 / len(xyz),
+                                 lossless=lossless))
     return rows
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exp-id", required=True)
-    ap.add_argument("--seq", default="08")
+    ap.add_argument("--seqs", nargs="+", default=["08"], help="sequence ids or an alias (test, dev_val)")
     ap.add_argument("--stride", type=int, default=400)
-    ap.add_argument("--frames", type=int, default=10)
+    ap.add_argument("--frames", type=int, default=0, help="per sequence; 0 = all at the stride")
     ap.add_argument("--posq", type=int, nargs="+", default=[4, 16, 64])
-    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--modes", nargs="+", default=["pred"],
+                    help="pred | oct | octang, octree modes with a trailing IDCM digit (oct0, oct1, octang0)")
+    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--tag", default="per_frame")
     args = ap.parse_args()
     (ROOT / "outputs" / "tmp").mkdir(parents=True, exist_ok=True)
-    files = sorted((ROOT / "data/semantickitti/sequences" / args.seq / "velodyne").glob("*.bin"))
-    sel = list(range(0, len(files), args.stride))[: args.frames]
-    jobs = [(str(files[i]), args.seq, i, args.posq) for i in sel]
-    with Pool(args.workers) as pool:
-        rows = [r for rs in pool.imap(job, jobs) for r in rs]
+    seqs = resolve_seqs(args.seqs[0]) if len(args.seqs) == 1 else resolve_seqs(args.seqs)
+    jobs = []
+    for seq in seqs:
+        files = sorted((ROOT / "data/semantickitti/sequences" / seq / "velodyne").glob("*.bin"))
+        sel = list(range(0, len(files), args.stride))
+        if args.frames:
+            sel = sel[: args.frames]
+        jobs += [(str(files[i]), seq, i, args.posq, args.modes) for i in sel]
+    print(f"{len(jobs)} frames, modes {args.modes}, posQ {args.posq}", flush=True)
     out = ROOT / "outputs" / "runs" / args.exp_id
     out.mkdir(parents=True, exist_ok=True)
-    (out / "per_frame.json").write_text(json.dumps(rows, indent=1))
-    for q in args.posq:
-        rr = [r for r in rows if r["posq"] == q and "bpp" in r]
-        print(f"posQ {q}: frames {len(rr)}, bpp {np.mean([r['bpp'] for r in rr]):.4f}, "
-              f"lossless {sum(bool(r['lossless']) for r in rr)}/{len(rr)}, errors "
-              f"{sum(1 for r in rows if r['posq'] == q and 'error' in r)}", flush=True)
+    rows = []
+    with Pool(args.workers) as pool:
+        for i, rs in enumerate(pool.imap(job, jobs)):
+            rows += rs
+            if (i + 1) % 20 == 0:
+                print(f"  {i + 1} / {len(jobs)} frames", flush=True)
+                (out / f"{args.tag}.json").write_text(json.dumps(rows, indent=1))
+    (out / f"{args.tag}.json").write_text(json.dumps(rows, indent=1))
+    for mode in args.modes:
+        for q in args.posq:
+            rr = [r for r in rows if r["posq"] == q and r["mode"] == mode and "bpp" in r]
+            if not rr:
+                continue
+            print(f"{mode} posQ {q}: frames {len(rr)}, bpp {np.mean([r['bpp'] for r in rr]):.4f}, "
+                  f"lossless {sum(bool(r['lossless']) for r in rr)}/{len(rr)}, errors "
+                  f"{sum(1 for r in rows if r['posq'] == q and r['mode'] == mode and 'error' in r)}", flush=True)
 
 
 if __name__ == "__main__":
