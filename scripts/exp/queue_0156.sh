@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Queue of 2026-12-08 (restarted 21:00, ADR-0014: the octree runs move onto plain ELiC A - a reproducibility check of A,
+# Queue of 2026-12-08 (restarted 21:35: TEST-A-REPRO matched EXP-0002 exactly; 0163 died of OOM next to 0162 - two
+# temporal + lateral lattice runs (8.6 GiB each) do not fit together - so 0163 waits for 0162, then 0164.
+# Restarted 21:00, ADR-0014: the octree runs move onto plain ELiC A - a reproducibility check of A,
 # 0162, 0163, then 0165 / 0164 from scratch on A; 0158 (on 0123) is not run. Restarted 19:50: 0157 running -> 0162, 0163 (+ feedback), 0158; restarted 13:55: 0156 / 0159 / 0160 done, 0161 and 0153 running): EXP-0157, then the combination
 # EXP-0162 (temporal + learned lateral + Kalman), then 0158. Earlier versions: new
 # hypotheses first - EXP-0156 (physical
@@ -13,18 +15,16 @@ MAXJ=2
 gpu_ok() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits >/dev/null 2>&1; }
 running() { tmux ls 2>/dev/null | grep -c '^pcc-exp-'; }
 JOBS=(
-  "TEST-A-REPRO octree configs/experiments/TEST-A-REPRO.yaml"
-  "EXP-0162 lattice configs/lattice/EXP-0162_lattice_combo_temporal_lateral_kalman.yaml"
   "EXP-0163 lattice configs/lattice/EXP-0163_lattice_combo_feedback.yaml"
-  "EXP-0165 octree configs/experiments/EXP-0165_dev_A_ray_decoder.yaml"
   "EXP-0164 octree configs/experiments/EXP-0164_dev_A_cone.yaml"
 )
 for j in "${JOBS[@]}"; do
   set -- $j; ID=$1; KIND=$2; CFG=$3
   until [ "$(running)" -lt "$MAXJ" ]; do sleep 60; done
+  if [ "$KIND" = lattice ]; then until ! tmux ls 2>/dev/null | grep -q '^pcc-exp-exp-016[23]'; do sleep 60; done; fi
   if ! gpu_ok; then echo "$(date) GPU not visible - stopping the queue before $ID"; exit 1; fi
   rm -rf "outputs/runs/$ID/ckpt_last.pt" 2>/dev/null   # crashed runs restart from scratch (same seed / data order)
-  if [ "$KIND" = lattice ]; then CMD="python scripts/lattice/train_lattice.py $CFG"; else CMD="python scripts/train.py $CFG"; fi
+  if [ "$KIND" = lattice ]; then CMD="PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python scripts/lattice/train_lattice.py $CFG"; else CMD="python scripts/train.py $CFG"; fi
   scripts/tmux/launch.sh "pcc-exp-${ID,,}" "outputs/logs/exp/${ID}_$(date +%Y%m%d_%H%M%S).log" bash -c "source env/activate.sh && $CMD"
   sleep 180
 done
