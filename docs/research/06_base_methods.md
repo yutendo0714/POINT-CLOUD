@@ -1,5 +1,7 @@
 # ベースの手法を広げる計画（探索の軸 2）
 
+**2026-12-08: これはフェーズ 1（GLIC の流れ）の計画で、終了した（[ADR-0015](../decisions/ADR-0015_glic_track_closed.md)）。** ベースの手法の今の考えは、[ADR-0014 の追記](../decisions/ADR-0014_baselines_official_not_glic.md)（役割で分ける）と、アイデアごとに合うアーキテクチャを選ぶ方針（2026-12-08 の worklog）。
+
 作成: 2026-11-20。ベースは未固定（[提案書](proposal_GLIC_sparse_lidar_2026-11-18.txt)、[04](04_design_space_coverage.md)）。
 これまでの実験はすべて ELiC の上で行った。**これが最大の空白**なので、並行して埋める。
 
