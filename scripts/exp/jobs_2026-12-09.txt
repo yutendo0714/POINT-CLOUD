@@ -1,0 +1,2 @@
+# GPU jobs after queue_0156 (EXP-0166). Format: EXP-ID KIND CONFIG (KIND = lattice | octree). Append lines freely.
+EXP-0173 lattice configs/lattice/EXP-0173_lattice_intra_combo.yaml

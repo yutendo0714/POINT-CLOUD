@@ -10,6 +10,10 @@ Variants (bits per input point of the range symbol):
           5 classes): where the neighbours were surprising, widen; where they were easy, sharpen (graph)
   wideS : a wide component (scale x 20) mixed in with a weight per surprise context, adapted online (counts)
   bothS : tempS + wideS
+  nlms  : HB-130 (adaptive filters of lossless audio coding): an NLMS predictor per laser of the log depth from the
+          decoded graph neighbours projected on the target ray (L1..L4, the 4 nearest slots of the row above, the
+          LOCO-I median; missing slots -> the median), learned online while decoding; added as one more logistic
+          component (scale = its running mean |error|) with a weight per surprise context adapted by counts
 
   nice -n 19 env OMP_NUM_THREADS=1 python scripts/analysis/online_correction_firstpass.py --stride 100 --frames 20
 """
@@ -51,16 +55,51 @@ def mix_p(lw, mu, sc, lo, hi, t=0.0):
     return p, dp
 
 
-def run_variant(lw, mu, sc, lo, hi, ctx_id, variant: str, eta: float = 0.02):
+def nlms_preds(ls, ok, med, laser, lo, hi, mu_step: float = 0.05):
+    """Online NLMS predictions (log depth) and running scales, raster order; the decoder can do the same."""
+    N = len(lo)
+    cols = [0, 1, 2, 3, 12, 13, 14, 15]          # L1..L4 and the row above at offsets -2..1 (EXP-0142 layout)
+    X = np.where(ok[:, cols], ls[:, cols], med[:, None]) - med[:, None]     # relative to the median
+    X = np.concatenate([X, np.ones((N, 1))], 1)
+    W = {}
+    A = {}
+    pred = np.zeros(N)
+    scale = np.zeros(N)
+    for i in range(N):
+        k = int(laser[i])
+        w = W.get(k)
+        if w is None:
+            w = W[k] = np.zeros(X.shape[1])
+            A[k] = 0.05
+        x = X[i]
+        y_hat = float(w @ x)
+        pred[i] = med[i] + y_hat
+        scale[i] = max(A[k], 1e-4)
+        y = 0.5 * (lo[i] + hi[i]) - med[i]                    # the decoded segment's midpoint
+        e = y - y_hat
+        w += mu_step * e * x / (1e-3 + float(x @ x))
+        A[k] = 0.98 * A[k] + 0.02 * min(abs(e), 1.0)
+    return pred, scale
+
+
+def run_variant(lw, mu, sc, lo, hi, ctx_id, variant: str, eta: float = 0.02, nl=None):
     N = len(lo)
     t = np.zeros(6)
     wc = np.ones((6, 2))                                            # counts: [normal, outlier] per context
     out = np.zeros(N)
     for i in range(N):
-        c = ctx_id[i] if variant in ("tempS", "wideS", "bothS") else 0
+        c = ctx_id[i] if variant in ("tempS", "wideS", "bothS", "nlms") else 0
         tt = t[c] if variant in ("temp1", "tempS", "bothS") else 0.0
         p, dp = mix_p(lw[i], mu[i], sc[i], lo[i], hi[i], tt)
-        if variant in ("wideS", "bothS"):
+        if variant == "nlms":
+            pn, sn = nl[0][i], nl[1][i] / 1.386                     # logistic scale from the mean |error|
+            pw = float(sig((hi[i] - pn) / sn) - sig((lo[i] - pn) / sn))
+            a = wc[c, 1] / wc[c].sum()
+            q = (1 - a) * p + a * pw
+            wc[c, int(pw > p)] += 1.0
+            if wc[c].sum() > 512:
+                wc[c] *= 0.5
+        elif variant in ("wideS", "bothS"):
             pw, _ = mix_p(lw[i], mu[i], sc[i], lo[i], hi[i], math.log(20.0))
             a = wc[c, 1] / wc[c].sum()
             q = (1 - a) * p + a * pw
@@ -94,17 +133,20 @@ def job(arg):
         lw, mu, sc = lw.numpy(), mu.numpy(), sc.numpy()
         lo, hi = ctx["lo"].numpy(), ctx["hi"].numpy()
         nb, ok = ctx["nb"].numpy(), ctx["ok"].numpy()
-        # surprise of the decoded neighbours: L1 (slot 0) and the first valid slot of the row above (slots 8..)
+        # surprise of the decoded neighbours: L1 (slot 0) and the nearest slot of the row above
         bits_nb0 = np.where(ok[:, 0], est_r[nb[:, 0]], np.nan)
-        up = np.argmax(ok[:, 8:], 1) + 8
+        up = np.where(ok[:, 14], 14, 13)                       # the row above at offset 0, else -1 (EXP-0142 layout)
         has_up = ok[np.arange(len(lo)), up]
         bits_up = np.where(has_up, est_r[nb[np.arange(len(lo)), up]], np.nan)
         sur = np.nanmean(np.stack([bits_nb0, bits_up], 1), 1)
         ctx_id = np.where(np.isnan(sur), 5, np.digitize(np.nan_to_num(sur), S_TH))
         n = ctx["n"]
         row = dict(file=f, posq=q, n=n, model_est=est_r.sum() / n)
-        for v in ("model", "temp1", "tempS", "wideS", "bothS"):
-            row[v] = run_variant(lw, mu, sc, lo, hi, ctx_id, v).sum() / n
+        nl = nlms_preds(ctx["ls_nb"].numpy(), ok, ctx["lrhat"].numpy(), ctx["laser"].numpy(), lo, hi)
+        row["nlms_alone"] = float(np.mean(np.abs(nl[0] - 0.5 * (lo + hi))))
+        row["med_alone"] = float(np.mean(np.abs(ctx["lrhat"].numpy() - 0.5 * (lo + hi))))
+        for v in ("model", "temp1", "tempS", "wideS", "bothS", "nlms"):
+            row[v] = run_variant(lw, mu, sc, lo, hi, ctx_id, v, nl=nl).sum() / n
         rows.append(row)
     return rows
 

@@ -334,11 +334,13 @@ def xl_bits(L, variant: str, W: int = 24) -> tuple[float, float, float]:
 def job(path: str):
     L, n = lasers(path)
     t, beat, gap = lat2_bits(L)
-    row = dict(file=path, n=n, lat2=t / n, lat2_beat=beat / n, lat2_gap=gap / n)
+    K = len(L)
+    hdr = 4 + 3 + 2 * K + 3 * 2 * K + 24 + 4          # LAT2 header bytes (codec.header_bytes + payload length)
+    row = dict(file=path, n=n, lat2=t / n, lat2_beat=beat / n, lat2_gap=gap / n, header_bpp=8.0 * hdr / n)
     for v in ARGS_PLL:
         t, beat, gap = pll_bits(L, v)
         row.update({v: t / n, v + "_beat": beat / n, v + "_gap": gap / n})
-    for v in ("xl", "xl6", "xl_up"):
+    for v in ARGS_XL:
         t, beat, gap = xl_bits(L, v)
         row.update({v: t / n, v + "_beat": beat / n, v + "_gap": gap / n})
     for v in ARGS_BIN:
@@ -348,6 +350,7 @@ def job(path: str):
 
 ARGS_BIN: tuple = ()
 ARGS_PLL: tuple = ()
+ARGS_XL: tuple = ("xl", "xl6", "xl_up")
 
 
 def main():
@@ -359,14 +362,20 @@ def main():
     ap.add_argument("--out", default="outputs/runs/ANA-steps-graph/firstpass.json")
     ap.add_argument("--bin", action="store_true", help="also the binary-map variants (slow; diluted contexts)")
     ap.add_argument("--pll", action="store_true", help="also the own-laser phase-locked variants (worse: 0.533 bpp)")
+    ap.add_argument("--xl", nargs="*", default=["xl", "xl6", "xl_up"], help="cross-laser variants to run")
+    ap.add_argument("--seqs", nargs="*", default=None, help="several sequences (overrides --seq), e.g. 11 12 ... 21")
     args = ap.parse_args()
-    global ARGS_BIN, ARGS_PLL
+    global ARGS_BIN, ARGS_PLL, ARGS_XL
+    ARGS_XL = tuple(args.xl)
     if args.pll:
         ARGS_PLL = ("pll", "pll_up")
     if args.bin:
         ARGS_BIN = ("bin_own", "bin_up", "bin_up2", "bin_upr")
-    files = [str(f) for f in sorted((ROOT / "data/semantickitti/sequences" / args.seq / "velodyne").glob("*.bin"))
-             [:: args.stride][: args.frames]]
+    seqs = args.seqs if args.seqs else [args.seq]
+    files = []
+    for sq in seqs:
+        files += [str(f) for f in sorted((ROOT / "data/semantickitti/sequences" / sq / "velodyne").glob("*.bin"))
+                  [:: args.stride][: args.frames]]
     with Pool(args.workers) as pool:
         rows = pool.map(job, files)
     out = ROOT / args.out

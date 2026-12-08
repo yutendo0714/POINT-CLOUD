@@ -1,0 +1,7 @@
+base: configs/lattice/EXP-0161_lattice_wide_anchors_voxseg_lateral_kalman.yaml
+exp_id: EXP-0173
+description: "Intra combination (single frame, usable on the test protocol): EXP-0161 (anchored mixture, voxel symbol, learned lateral correction, Kalman azimuth) + the physical hypotheses as anchored components (HB-115, EXP-0156: -0.6 / -0.6 / -0.4% over 0143) + the neighbours' surprise under the trained 0143 (HB-114, EXP-0157: -1.2 / -1.7 / -2.4% over 0143; the decoder runs 0143 too). From scratch, same seed, data order and budget as 0161; pair 0161. If the gains add up, the test-protocol run follows."
+tags: [HB-87, HB-114, HB-115, lattice, acquisition-graph, intra, combo]
+model:
+  hyp: true
+  fb_base: EXP-0143
