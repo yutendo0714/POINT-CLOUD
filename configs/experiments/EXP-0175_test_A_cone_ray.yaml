@@ -1,0 +1,14 @@
+base: configs/experiments/EXP-0165_dev_A_ray_decoder.yaml
+exp_id: EXP-0175
+group: M5-test-protocol
+description: "Test protocol (ADR-0003 / ADR-0014) of the octree side's best model: A + the cone and ray priors (EXP-0165's form: ray prior with the firing lattice inferred by the decoder, side information = motion + cones) trained on SemanticKITTI 00-10 with A's budget, evaluated once at the end on 11-21 every 10th scan (2,045 frames, as the official ELiC EXP-0009) at the five rates. The dev-trained 0165 was already -9.9% (BD) below the official ELiC on the 413 test frames (EXP-0172). No decision uses the test frames."
+tags: [test-protocol, ADR-0014, HB-81, HB-103, L10, acquisition-graph, plain-elic]
+data:
+  train_seqs: train
+  val_seqs: test
+  val_stride: 10
+  val_max_frames: 100000
+train:
+  val_every: 1000000
+val:
+  posq: [4, 8, 16, 32, 64]

@@ -1,5 +1,6 @@
 # GPU jobs after queue_0156 (EXP-0166). Format: EXP-ID KIND CONFIG (KIND = lattice | octree | cmd). Append lines freely.
 EXP-0170 cmd scripts/exp/jobs/EXP-0170_anypcc_rerun.sh
 EXP-0169e cmd scripts/exp/jobs/EXP-0169_eval_only.sh
+EXP-0175 octree configs/experiments/EXP-0175_test_A_cone_ray.yaml
 EXP-0173 lattice configs/lattice/EXP-0173_lattice_intra_combo.yaml
 EXP-0174 lattice configs/lattice/EXP-0174_lattice_chain_control.yaml
