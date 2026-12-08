@@ -2,10 +2,11 @@
 KITTI checkpoint (trained on SemanticKITTI 00-10, the same split as our test protocol) on our test frames, lossless at
 our posQ grid: real bitstreams (bytes from the coder), bpp = bits / input points (as ours and theirs).
 
-Quantisation: AnyPcc's coder computes round((xyz / preprocess_scale + preprocess_shift) / posQ); with the scans in
-metres, preprocess_scale = 0.001 gives millimetres. Our grid adds 131072 mm before the division; for posQ dividing
-131072 the voxel sets are the same up to an integer translation (shift 0 = AnyPcc's default is used). The first
---check frames of each rate are decoded and compared with the quantised input (coder.test).
+Quantisation: our grid, round((mm + 131072) / posQ), with duplicates merged, passed to the coder as pre-quantised
+voxels (is_data_pre_quantized, posQ 1). AnyPcc's compress() quantises but does not merge duplicates, and its dyadic
+downscaling then adds the same occupancy bit twice (codes >= 256: a device-side assert in the occupancy embedding on
+the first frame at posQ 4, 2026-12-09); their KITTI test set is pre-quantised. bpp = bits / input points (before
+merging). The first --check frames of each rate are decoded and compared with the voxel set (coder.test).
 
 Weights: AnyPcc.zip on the Hugging Face Hub (dataset wangkkklll/AnyPcc), checkpoint/best_model_UCM_kitti.pt, extracted to
 outputs/weights/anypcc/AnyPcc/checkpoint/ (git-ignored). channels 64, kernel 5 (their test scripts).
@@ -53,22 +54,23 @@ def main():
     out_dir = ROOT / "outputs" / "runs" / args.exp_id
     out_dir.mkdir(parents=True, exist_ok=True)
     coder = AnyPcc_CoderIntra(model_path=str(CKPT / args.ckpt), device="cuda:0", channels=64, kernel_size=5,
-                              posQ=args.posq[0], preprocess_scale=0.001, preprocess_shift=0.0)
+                              posQ=1, preprocess_scale=1.0, preprocess_shift=0.0, is_data_pre_quantized=True)
     print(f"{len(files)} frames, posQ {args.posq}, checkpoint {args.ckpt}", flush=True)
     rows = []
     t_all = time.time()
     for q in args.posq:
-        coder.posQ = q
         for i, f in enumerate(files):
-            xyz = np.fromfile(f, dtype=np.float32).reshape(-1, 4)[:, :3]
+            xyz = np.fromfile(f, dtype=np.float32).reshape(-1, 4)[:, :3].astype(np.float64)
+            vox = np.unique(np.round((xyz * 1000.0 + lidar.SENSOR_OFFSET_MM) / q).astype(np.int64), axis=0)
+            vox = vox.astype(np.float32)
             if i < args.check:
-                ok, _, _, st = coder.test(xyz)
+                ok, _, _, st = coder.test(vox)
                 nbytes, enc_t, dec_t = st["compressed_size_bytes"], st["enc_time"], st["dec_time"]
             else:
-                bs, meta = coder.compress(xyz, return_metadata=True)
+                bs, meta = coder.compress(vox, return_metadata=True)
                 nbytes, enc_t, dec_t, ok = len(bs), meta["enc_time"], None, None
-            rows.append(dict(file=f, posq=q, n_points=len(xyz), bytes=nbytes, bpp=8.0 * nbytes / len(xyz),
-                             lossless=ok, enc_s=enc_t, dec_s=dec_t))
+            rows.append(dict(file=f, posq=q, n_points=len(xyz), n_vox=len(vox), bytes=nbytes,
+                             bpp=8.0 * nbytes / len(xyz), lossless=ok, enc_s=enc_t, dec_s=dec_t))
             if (i + 1) % 50 == 0:
                 print(f"  posQ {q}: {i + 1} / {len(files)}, bpp so far "
                       f"{np.mean([r['bpp'] for r in rows if r['posq'] == q]):.4f}", flush=True)

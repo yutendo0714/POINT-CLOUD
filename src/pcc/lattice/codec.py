@@ -1,14 +1,17 @@
 """Real bitstream for the lattice range coder (EXP-0167): encoder and decoder, lossless at posQ.
 
 Bitstream:
-  header: magic b"LAT2" | posq (uint16, mm) | K (uint8) | per laser n_k (uint16) | th0_k, a_k, c_k (int16 x K each:
+  header: magic b"LAT3" (b"LAT2": the earlier step contexts) | posq (uint16, mm) | K (uint8) | per laser n_k (uint16) |
+          th0_k, a_k, c_k (int16 x K each:
           th0 in 2 pi / 65536, the cone slope a = tan(elevation) in 2e-5, the cone apex height c in 1e-5 m)
           | m (6 x float32) | payload length (uint32) | payload (one stream of the upstream 16-bit arithmetic coder,
           16-symbol CDFs). (LAT1, the first version, stored th0 / a / c as float32: 0.060 bpp of header.)
   payload, in order:
     1. step classes (which 0.09-deg units returned): per laser, n_j = u_j - u_{j-1} >= 1 for j >= 1, as the 16-ary symbol
-       min(n, 16) - 1 (15 = escape, then n - 16 in hexadecimal digits); adaptive integer counts per context (the
-       previous step, the units since the last odd step), as ANA-0010.
+       min(n, 16) - 1 (15 = escape, then n - 16 in hexadecimal digits); adaptive integer counts per context. LAT2:
+       (units since the last odd step, previous odd-step interval) - the beat of the firing period against the 0.09-deg
+       grid (HB-116). LAT3 (HB-137, ANA-0018): the beat is shared by all lasers up to an offset, so where one of the
+       six lasers above (decoded first) has been predicting this laser's odd steps, the context is that prediction.
     2. geometry in wavefront steps: a point is coded when its own laser is decoded up to it and the three lasers above
        are decoded past the window its context reads; every step codes at most one point per laser, in laser order -
        the same steps, batches and arithmetic on both sides. Per point:
@@ -41,7 +44,7 @@ FINE_N = 48                    # refine by 16 parts while the interval holds mor
 P_AX = 64                      # plane crossings enumerated per axis in the last stage
 HIST = 40                      # previous returns of the laser in the local array (Kalman window 32, median 8)
 WIN = 18                       # row window half-width (points) around the predicted azimuth's insertion index
-MAGIC = b"LAT2"
+MAGIC = b"LAT3"                # LAT2 streams (step classes by code_steps) still decode
 Q_TH0, Q_A, Q_C = 2 * math.pi / 65536, 2e-5, 1e-5
 
 
@@ -165,6 +168,105 @@ def code_steps(cd, u_list: list[np.ndarray] | None, counts: list[int]) -> list[n
             pc = s
         out.append(u)
     return out
+
+
+class _Aligner:
+    """LAT3 (HB-137, ANA-0018): tracks the offset between a laser's odd-step events and those of a laser decoded
+    earlier (same rotor and firing clock: the 11 / 13-unit beat is shared up to an offset). Integer arithmetic only."""
+
+    def __init__(self, E: np.ndarray, W: int = 24):
+        self.E, self.W = E, W
+        self.dlt, self.pred, self.hits = None, None, []
+
+    def _score(self, recent: np.ndarray, dlt: int) -> int:
+        E = self.E
+        sh = recent - dlt
+        ix = np.clip(np.searchsorted(E, sh), 1, len(E) - 1)
+        dist = np.minimum(np.abs(E[ix] - sh), np.abs(E[ix - 1] - sh))
+        return int((dist == 0).sum())
+
+    def update(self, A: list[int]):
+        ev = A[-1]
+        if self.pred is not None:
+            self.hits.append(int(ev == self.pred))
+        self.pred = None
+        if len(A) < 3:
+            return
+        recent = np.asarray(A[-self.W:], dtype=np.int64)
+        E = self.E
+        lo, hi = np.searchsorted(E, ev - 80), np.searchsorted(E, ev + 81)
+        best_d, best_s = None, -1
+        for dlt in sorted({ev - int(e) for e in E[lo:hi]}, key=lambda d: (abs(d), d)):
+            sc = self._score(recent, dlt)
+            if sc > best_s:
+                best_d, best_s = dlt, sc
+        if self.dlt is not None and self._score(recent, self.dlt) >= best_s - 1:
+            best_d = self.dlt
+        self.dlt = best_d
+        if best_d is not None:
+            nx = int(np.searchsorted(E, ev - best_d, side="right"))
+            self.pred = int(E[nx]) + best_d if nx < len(E) else None
+
+    def conf(self) -> int:
+        return sum(self.hits[-4:])
+
+
+def code_steps_xl(cd, u_list: list[np.ndarray] | None, counts: list[int], a0: list[int], R: int = 6) -> list[np.ndarray]:
+    """LAT3 step classes (HB-137, ANA-0018: -6.6% on 20 dev frames): as code_steps, but where a laser decoded earlier
+    (one of the R above) has predicted this laser's last odd-step events (at least 2 of the last 4 hits), the context
+    is (that reference's next event + offset - current position, clipped; hits) instead of LAT2's (units since the
+    last odd step, period). a0: each laser's start azimuth in units (from the quantised header). Integer only."""
+    cnt_l = np.ones((16, 16, 16), dtype=np.int64)
+    cnt_x = np.ones((23, 5, 16), dtype=np.int64)
+    evs: list[np.ndarray] = []
+    out = []
+    for k, n_k in enumerate(counts):
+        u = np.zeros(n_k, dtype=np.int64)
+        refs = [_Aligner(evs[k - r]) for r in range(1, R + 1) if k - r >= 0 and len(evs[k - r]) > 3]
+        A: list[int] = []
+        since, period, pos, last_odd = 0, 0, 0, None
+        for j in range(1, n_k):
+            here = a0[k] + int(u[j - 1])
+            best, bkey = None, None
+            for al in refs:
+                if al.pred is not None:
+                    key = (sum(al.hits[-8:]), al.conf())
+                    if bkey is None or key > bkey:
+                        best, bkey = al, key
+            if best is not None and best.conf() >= 2:
+                c = cnt_x[int(np.clip(best.pred - here, -2, 20)) + 2, best.conf()]
+            else:
+                c = cnt_l[min(since, 15), period]
+            n_true = None if u_list is None else int(u_list[k][j] - u_list[k][j - 1])
+            s_true = None if n_true is None else torch.tensor([min(n_true, 16) - 1])
+            s = int(cd.code(cdf_from_counts(c), s_true, "steps")[0])
+            if s == 15:
+                v = None if n_true is None else torch.tensor([n_true - 16])
+                n_j = 16 + int(code_uint(cd, v, 1, "steps")[0])
+            else:
+                n_j = s + 1
+            c[s] += 24
+            if c.sum() > 60000:
+                np.maximum(c // 2, 1, out=c)
+            u[j] = u[j - 1] + n_j
+            pos += n_j
+            if n_j % 2 == 1:
+                if last_odd is not None:
+                    period = min(pos - last_odd, 15)
+                last_odd, since = pos, 0
+                A.append(a0[k] + (int(u[j]) if n_j == 1 else int(u[j - 1]) + 1))
+                for al in refs:
+                    al.update(A)
+            else:
+                since += n_j
+        evs.append(np.asarray(A, dtype=np.int64))
+        out.append(u)
+    return out
+
+
+def start_units(th0_codes: np.ndarray) -> list[int]:
+    """Each laser's start azimuth in 0.09-deg units, from the quantised header (the same on both sides)."""
+    return [int(round(float(c) * Q_TH0 / UNIT)) for c in np.asarray(th0_codes, dtype=np.int64)]
 
 
 # ------------------------------------------------------------------------------------------------ the ray
@@ -468,8 +570,8 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
 
 
 # ------------------------------------------------------------------------------------------------- entry points
-def header_bytes(st: FrameState) -> bytes:
-    h = MAGIC + struct.pack("<HB", int(round(st.posq)), st.K)
+def header_bytes(st: FrameState, magic: bytes = MAGIC) -> bytes:
+    h = magic + struct.pack("<HB", int(round(st.posq)), st.K)
     h += struct.pack(f"<{st.K}H", *[int(x) for x in st.n])
     for arr in st.codes:
         h += np.asarray(arr, dtype="<i2").tobytes()
@@ -492,14 +594,25 @@ def encode(model, kw: dict, b: dict, posq: float) -> tuple[bytes, dict]:
     m = b["m"].numpy()[0]
     u_list = [b["u"].numpy()[ix].astype(np.int64) for ix in idx]
     st = FrameState(posq, counts, *quant_side(th0, a, c), m, u_list)
+    # step classes: LAT3 (cross-laser beat) unless LAT2's contexts are cheaper on this frame (2 of 20 dev frames, many
+    # gaps); the magic tells the decoder which - no extra bits
+    a0 = start_units(st.codes[0])
+    trial2, trial3 = Enc(), Enc()
+    code_steps(trial2, u_list, counts)
+    code_steps_xl(trial3, u_list, counts, a0)
+    lat3 = trial3.bits["steps"] < trial2.bits["steps"]
     cd = Enc()
-    code_steps(cd, u_list, counts)
+    if lat3:
+        code_steps_xl(cd, u_list, counts, a0)
+    else:
+        code_steps(cd, u_list, counts)
     stats: dict = {"progress": "enc"}
     code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats)
     payload = cd.finish()
-    head = header_bytes(st)
+    head = header_bytes(st, b"LAT3" if lat3 else b"LAT2")
     stream = head + struct.pack("<I", len(payload)) + payload
-    stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=len(p),
+    stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=len(p), lat3=lat3,
+                 steps_lat2_bits=trial2.bits["steps"], steps_lat3_bits=trial3.bits["steps"],
                  est_bits=dict(cd.bits), enc_s=time.perf_counter() - t0)
     return stream, stats
 
@@ -508,7 +621,8 @@ def decode(model, kw: dict, stream: bytes) -> tuple[np.ndarray, dict]:
     """-> decoded voxels (N, 3) int64 in coding order (laser by laser), statistics."""
     torch.set_num_threads(1)
     t0 = time.perf_counter()
-    assert stream[:4] == MAGIC
+    assert stream[:4] in (b"LAT2", b"LAT3")
+    lat3 = stream[:4] == b"LAT3"
     posq, K = struct.unpack_from("<HB", stream, 4)
     off = 7
     counts = list(struct.unpack_from(f"<{K}H", stream, off))
@@ -522,7 +636,7 @@ def decode(model, kw: dict, stream: bytes) -> tuple[np.ndarray, dict]:
     (n_pay,) = struct.unpack_from("<I", stream, off)
     off += 4
     cd = Dec(stream[off:off + n_pay])
-    u_list = code_steps(cd, None, counts)
+    u_list = code_steps_xl(cd, None, counts, start_units(arrs[0])) if lat3 else code_steps(cd, None, counts)
     st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list)
     stats: dict = {"progress": "dec"}
     code_geometry(cd, model, kw, st, None, stats)

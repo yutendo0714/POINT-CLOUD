@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# File-driven GPU queue (2026-12-09): jobs are lines "EXP-ID KIND CONFIG" in a jobs file (KIND = lattice | octree);
+# File-driven GPU queue (2026-12-09): jobs are lines "EXP-ID KIND CONFIG" in a jobs file (KIND = lattice | octree |
+# cmd; for cmd, CONFIG is a bash script run as is, e.g. an evaluation);
 # lines starting with # are skipped; a started job is appended to <jobs>.started, so lines can be added while the
 # queue runs. Rules as queue_0156.sh: at most 2 GPU jobs (tmux sessions pcc-exp-*), no two lattice runs at once
 # (memory), stop if nvidia-smi cannot see the GPU. Waits first for the session given by WAIT_FOR (default pcc-queue,
@@ -31,10 +32,14 @@ while true; do
   if [ "$KIND" = lattice ]; then until ! lattice_running; do sleep 60; done; fi
   until [ "$(running)" -lt "$MAXJ" ]; do sleep 60; done
   if ! gpu_ok; then echo "$(date) GPU not visible - stopping the queue before $ID"; exit 1; fi
-  rm -f "outputs/runs/$ID/ckpt_last.pt"            # crashed runs restart from scratch (same seed / data order)
+  # crashed training runs restart from scratch (same seed / data order); never for cmd jobs (they may read a run's files)
+  if [ "$KIND" != cmd ]; then rm -f "outputs/runs/$ID/ckpt_last.pt"; fi
   if [ "$KIND" = lattice ]; then
     SESSION="pcc-exp-${ID,,}-lat"
     CMD="PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python scripts/lattice/train_lattice.py $CFG"
+  elif [ "$KIND" = cmd ]; then
+    SESSION="pcc-exp-${ID,,}"
+    CMD="bash $CFG"
   else
     SESSION="pcc-exp-${ID,,}"
     CMD="python scripts/train.py $CFG"
