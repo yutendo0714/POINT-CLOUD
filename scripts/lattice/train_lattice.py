@@ -94,14 +94,23 @@ def load_fb_base(run: str, device):
     return base, kw
 
 
-def with_feedback(ctx: dict, fb) -> dict:
-    """Append each slot neighbour's bits under the base model (scaled, 0 for invalid slots) to the slot features."""
+def with_feedback(ctx: dict, fb, batch: dict | None = None, q: float | None = None, ctx_kw: dict | None = None) -> dict:
+    """Append each slot neighbour's bits under the base model (scaled, 0 for invalid slots) to the slot features.
+    If the base model's context differs from this model's (EXP-0163), it is built separately from the batch; slots that
+    point outside this scan (temporal slots) get 0."""
     if fb is None:
         return ctx
     base, kw = fb
     with torch.no_grad():
-        bits = base(ctx).float()                                  # same context as the base model (same ctx_kw)
-    f = torch.where(ctx["ok"], (bits[ctx["nb"]] / 8.0).clamp(0, 4), torch.zeros_like(bits[ctx["nb"]]))
+        if ctx_kw is None or kw == ctx_kw:
+            bits = base(ctx).float()                              # same context as the base model
+        else:
+            bits = base(build_context(batch, q, **kw)).float()
+    N = bits.shape[0]
+    nb = ctx["nb"]
+    inside = nb < N
+    bn = bits[nb.clamp(max=N - 1)]
+    f = torch.where(ctx["ok"] & inside, (bn / 8.0).clamp(0, 4), torch.zeros_like(bn))
     ctx = dict(ctx)
     ctx["f_slot"] = torch.cat([ctx["f_slot"], f[..., None]], 2)
     return ctx
@@ -116,8 +125,8 @@ def evaluate(model, ctx_kw, files, posqs, device, fb=None) -> dict:
     for q in posqs:
         per, parts = [], []
         for b in batches:
-            per.append(float(model(with_feedback(build_context({k: v.to(device) for k, v in b.items()}, q, **ctx_kw),
-                                                 fb)).mean()))
+            bd = {k: v.to(device) for k, v in b.items()}
+            per.append(float(model(with_feedback(build_context(bd, q, **ctx_kw), fb, bd, q, ctx_kw)).mean()))
             if getattr(model, "last_parts", None) is not None:
                 parts.append([float(x.mean()) for x in model.last_parts])
         out[f"{q:g}"] = dict(bits=float(np.mean(per)), per_frame=per)
@@ -164,7 +173,6 @@ def main():
     fb = None
     if cfg["model"].get("fb_base"):
         fb = load_fb_base(str(cfg["model"]["fb_base"]), device)
-        assert fb[1] == ctx_kw, "the feedback base model must use the same context"
     n_params = sum(p.numel() for p in model.parameters())
     print(f"[lattice] {exp}: {n_params / 1e6:.2f}M params, slots {ctx_kw}, {len(train_files)} train / {len(val_files)} val",
           flush=True)
@@ -200,7 +208,8 @@ def main():
     while step < max_steps:
         for batch in loader:
             q = prng.choice(posq_train)
-            ctx = with_feedback(build_context({k: v.to(device, non_blocking=True) for k, v in batch.items()}, q, **ctx_kw), fb)
+            bd = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+            ctx = with_feedback(build_context(bd, q, **ctx_kw), fb, bd, q, ctx_kw)
             bits = model(ctx)
             loss = bits.mean()
             opt.zero_grad(set_to_none=True)

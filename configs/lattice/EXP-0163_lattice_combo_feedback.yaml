@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0162_lattice_combo_temporal_lateral_kalman.yaml
+exp_id: EXP-0163
+description: "EXP-0162 (temporal + learned lateral + Kalman + anchors + real symbol) + the neighbours' surprise under the trained 0143 (HB-114, EXP-0157: -1.4 / -1.9 / -2.2% at 20k over 0143); the base model's context is built separately; temporal slots get no feedback. Only difference to 0162."
+tags: [HB-87, HB-114, lattice, combination, feedback]
+model:
+  fb_base: EXP-0143
