@@ -219,8 +219,14 @@ BD-rate はマイナスほど良い。
 | TopNet | 非実時間 | −6.8% | 復号に数分〜 |
 | PACE-FP / PACE-AR | 非実時間 | 約 −27% / 約 −34%（PACE の表の TopNet 比 × TopNet の ELiC 比） | 1.6 秒 / 16 秒 |
 | SPEM | 非実時間 | 約 −44%（PACE-AR 比 −14.5%） | 1〜2.6 秒 |
+| AnyPcc（CVPR 2026） | 実時間級 | 約 −2%（posQ 16 の 1 点だけ。下の注） | 約 0.2〜0.3 秒 |
 
 - 非実時間の最上位（PACE、SPEM）は、ELiC より 3〜4 割少ない。見出しでは、実時間級と非実時間級を分けて、速度も添えて比べる。
+- **AnyPcc**（arXiv 2510.20331v2、2026-12-09 に HTML 版の Table 6 / 7 を確認）:
+  - KITTI の可逆は 1 つの率だけ: 1 mm に量子化してから Q = 16（私たちの posQ 16）。テストは 11〜21 の各系列の先頭 100 フレーム（1,100 フレーム）。学習は 00〜10（KITTI 用のモデル）。
+  - Table 7（bpp）: RENO 7.06、SparsePCGC 6.80、**AnyPcc 6.18**、AnyPcc-U（全データの 1 つのモデル）6.45、G-PCC 8.17。Table 1（未照合、要約のみ）には Unicorn 6.50、OctAttention 7.21、TopNet 6.85 も並ぶ。ELiC は表にない。
+  - 公式 ELiC は、私たちの 2,045 フレームの posQ 16 で 6.318。フレームが違うので目安だが、AnyPcc は ELiC より約 2% 少ない程度。
+  - 私たちのテストのフレーム・5 つの率で、公式の重みを実際に測る（EXP-0170、キュー）。
 
 ### ユーザーの文書の文献の照合（2026-12-08）
 [ANA-0017](../analysis/ANA-0017_review_user_documents.md) の D 節。BitRIC（ECCV 2026）と「Compression Approaches for LiDAR Point Clouds and Beyond」（ACM）は見つからないので引用しない。SCP（AAAI 2024）と GAEM（TCSVT 2025）は一次情報で確認した。Sibling Context（ECCV 2022）には公式のコード（PCC-S）がある。
