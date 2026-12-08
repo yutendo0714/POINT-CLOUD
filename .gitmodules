@@ -25,3 +25,6 @@
 [submodule "third_party/PCGCv2"]
 	path = third_party/PCGCv2
 	url = https://github.com/NJUVISION/PCGCv2
+[submodule "third_party/AnyPcc"]
+	path = third_party/AnyPcc
+	url = https://github.com/Wangkkklll/AnyPcc

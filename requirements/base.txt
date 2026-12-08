@@ -11,6 +11,7 @@ tqdm
 pyyaml
 ninja
 torchac==0.9.3
+h5py>=3.10,<3.13   # AnyPcc's kit/io.py (official baseline, third_party/AnyPcc)
 wandb
 huggingface_hub
 pytest

@@ -1,0 +1,94 @@
+"""AnyPcc (CVPR 2026, github Wangkkklll/AnyPcc, MIT; third_party/AnyPcc, AnyPcc-Fast code in src_fast) with its official
+KITTI checkpoint (trained on SemanticKITTI 00-10, the same split as our test protocol) on our test frames, lossless at
+our posQ grid: real bitstreams (bytes from the coder), bpp = bits / input points (as ours and theirs).
+
+Quantisation: AnyPcc's coder computes round((xyz / preprocess_scale + preprocess_shift) / posQ); with the scans in
+metres, preprocess_scale = 0.001 gives millimetres. Our grid adds 131072 mm before the division; for posQ dividing
+131072 the voxel sets are the same up to an integer translation (shift 0 = AnyPcc's default is used). The first
+--check frames of each rate are decoded and compared with the quantised input (coder.test).
+
+Weights: AnyPcc.zip on the Hugging Face Hub (dataset wangkkklll/AnyPcc), checkpoint/best_model_UCM_kitti.pt, extracted to
+outputs/weights/anypcc/AnyPcc/checkpoint/ (git-ignored). channels 64, kernel 5 (their test scripts).
+
+  python scripts/eval/anypcc_eval.py --exp-id EXP-0170 --seqs test --stride 50 --posq 4 8 16 32 64 --check 5
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "third_party" / "AnyPcc" / "src_fast"))
+from pcc.data import lidar  # noqa: E402
+from pcc.engine.train import resolve_seqs  # noqa: E402
+from pcc.utils.tracking import init_wandb  # noqa: E402
+
+CKPT = ROOT / "outputs" / "weights" / "anypcc" / "AnyPcc" / "checkpoint"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--exp-id", required=True)
+    ap.add_argument("--seqs", nargs="+", default=["test"])
+    ap.add_argument("--stride", type=int, default=50)
+    ap.add_argument("--frames", type=int, default=0, help="first N frames in total (0 = all)")
+    ap.add_argument("--posq", type=int, nargs="+", default=[4, 8, 16, 32, 64])
+    ap.add_argument("--ckpt", default="best_model_UCM_kitti.pt")
+    ap.add_argument("--check", type=int, default=5, help="decode and compare the first N frames of every rate")
+    ap.add_argument("--tag", default="test413")
+    args = ap.parse_args()
+    from coder.coder_intra import AnyPcc_CoderIntra   # noqa: E402 (needs src_fast on the path)
+
+    seqs = resolve_seqs(args.seqs[0]) if len(args.seqs) == 1 else resolve_seqs(args.seqs)
+    files = lidar.semantickitti_files(ROOT / "data" / "semantickitti", seqs, args.stride)
+    if args.frames:
+        files = files[: args.frames]
+    out_dir = ROOT / "outputs" / "runs" / args.exp_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    coder = AnyPcc_CoderIntra(model_path=str(CKPT / args.ckpt), device="cuda:0", channels=64, kernel_size=5,
+                              posQ=args.posq[0], preprocess_scale=0.001, preprocess_shift=0.0)
+    print(f"{len(files)} frames, posQ {args.posq}, checkpoint {args.ckpt}", flush=True)
+    rows = []
+    t_all = time.time()
+    for q in args.posq:
+        coder.posQ = q
+        for i, f in enumerate(files):
+            xyz = np.fromfile(f, dtype=np.float32).reshape(-1, 4)[:, :3]
+            if i < args.check:
+                ok, _, _, st = coder.test(xyz)
+                nbytes, enc_t, dec_t = st["compressed_size_bytes"], st["enc_time"], st["dec_time"]
+            else:
+                bs, meta = coder.compress(xyz, return_metadata=True)
+                nbytes, enc_t, dec_t, ok = len(bs), meta["enc_time"], None, None
+            rows.append(dict(file=f, posq=q, n_points=len(xyz), bytes=nbytes, bpp=8.0 * nbytes / len(xyz),
+                             lossless=ok, enc_s=enc_t, dec_s=dec_t))
+            if (i + 1) % 50 == 0:
+                print(f"  posQ {q}: {i + 1} / {len(files)}, bpp so far "
+                      f"{np.mean([r['bpp'] for r in rows if r['posq'] == q]):.4f}", flush=True)
+                (out_dir / f"{args.tag}.json").write_text(json.dumps(rows, indent=1))
+        rr = [r for r in rows if r["posq"] == q]
+        chk = [r["lossless"] for r in rr if r["lossless"] is not None]
+        print(f"posQ {q}: frames {len(rr)}, bpp {np.mean([r['bpp'] for r in rr]):.4f}, lossless {sum(chk)}/{len(chk)}, "
+              f"enc {np.mean([r['enc_s'] for r in rr]):.3f} s/frame, peak GPU "
+              f"{torch.cuda.max_memory_allocated() / 2**30:.2f} GiB", flush=True)
+    (out_dir / f"{args.tag}.json").write_text(json.dumps(rows, indent=1))
+    print(f"done in {time.time() - t_all:.0f} s", flush=True)
+    run = init_wandb(args.exp_id, job_type="eval", group="eval-rate",
+                     config=dict(codec="AnyPcc (official, src_fast)", ckpt=args.ckpt, seqs=args.seqs, stride=args.stride,
+                                 n_frames=len(files), posq=args.posq), enabled=True)
+    if run is not None:
+        for q in args.posq:
+            rr = [r for r in rows if r["posq"] == q]
+            run.summary[f"bpp_posQ{q}"] = float(np.mean([r["bpp"] for r in rr]))
+        run.finish()
+
+
+if __name__ == "__main__":
+    main()
