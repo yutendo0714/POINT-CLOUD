@@ -1,9 +1,10 @@
 """Real bitstream for the lattice range coder (EXP-0167): encoder and decoder, lossless at posQ.
 
 Bitstream:
-  header: magic b"LAT1" | posq (uint16, mm) | K (uint8) | per laser n_k (uint16) | th0_k, a_k, c_k (float32 x K each)
+  header: magic b"LAT2" | posq (uint16, mm) | K (uint8) | per laser n_k (uint16) | th0_k, a_k, c_k (int16 x K each:
+          th0 in 2 pi / 65536, the cone slope a = tan(elevation) in 2e-5, the cone apex height c in 1e-5 m)
           | m (6 x float32) | payload length (uint32) | payload (one stream of the upstream 16-bit arithmetic coder,
-          16-symbol CDFs).
+          16-symbol CDFs). (LAT1, the first version, stored th0 / a / c as float32: 0.060 bpp of header.)
   payload, in order:
     1. step classes (which 0.09-deg units returned): per laser, n_j = u_j - u_{j-1} >= 1 for j >= 1, as the 16-ary symbol
        min(n, 16) - 1 (15 = escape, then n - 16 in hexadecimal digits); adaptive integer counts per context (the
@@ -19,7 +20,7 @@ Bitstream:
 The context of each point is build_context on a small local array: its laser's previous HIST returns and, for each
 of the three lasers above, the window around the predicted azimuth. Decoded points enter as their voxel centres; the
 point being coded enters as zeros (its context does not read it; tests/test_lattice_causality.py). The side
-information is used in its float32 form on both sides.
+information is used in its quantised form on both sides.
 """
 from __future__ import annotations
 
@@ -40,7 +41,15 @@ FINE_N = 48                    # refine by 16 parts while the interval holds mor
 P_AX = 64                      # plane crossings enumerated per axis in the last stage
 HIST = 40                      # previous returns of the laser in the local array (Kalman window 32, median 8)
 WIN = 18                       # row window half-width (points) around the predicted azimuth's insertion index
-MAGIC = b"LAT1"
+MAGIC = b"LAT2"
+Q_TH0, Q_A, Q_C = 2 * math.pi / 65536, 2e-5, 1e-5
+
+
+def quant_side(th0: np.ndarray, a: np.ndarray, c: np.ndarray):
+    """int16 codes of the per-laser side information."""
+    return (np.clip(np.round(np.angle(np.exp(1j * th0)) / Q_TH0), -32768, 32767).astype(np.int16),
+            np.clip(np.round(a / Q_A), -32768, 32767).astype(np.int16),
+            np.clip(np.round(c / Q_C), -32768, 32767).astype(np.int16))
 
 
 # ----------------------------------------------------------------------------------------------------------- CDFs
@@ -124,16 +133,18 @@ def code_uint(cd, v: torch.Tensor | None, n: int, item: str) -> torch.Tensor:
 
 # ----------------------------------------------------------------------------------------------- step classes
 def code_steps(cd, u_list: list[np.ndarray] | None, counts: list[int]) -> list[np.ndarray]:
-    """Step classes of every laser (u: cumulative units, u[0] = 0)."""
+    """Step classes of every laser (u: cumulative units, u[0] = 0). Context (2026-12-08, HB-116): the units since the
+    last odd step and the previous interval between odd steps (the beat of the firing period against the 0.09-deg
+    grid): 0.384 bpp on 4 dev frames, against 0.415 with (previous step, units since)."""
     cnt = np.ones((16, 16, 16), dtype=np.int64)
     out = []
     for k, n_k in enumerate(counts):
         u = np.zeros(n_k, dtype=np.int64)
-        pc, since = 15, 0
+        pc, since, period, pos, last_odd = 15, 0, 0, 0, None
         for j in range(1, n_k):
             n_true = None if u_list is None else int(u_list[k][j] - u_list[k][j - 1])
             s_true = None if n_true is None else torch.tensor([min(n_true, 16) - 1])
-            c = cnt[pc, min(since, 15)]
+            c = cnt[min(since, 15), period]
             s = int(cd.code(cdf_from_counts(c), s_true, "steps")[0])
             if s == 15:
                 v = None if n_true is None else torch.tensor([n_true - 16])
@@ -144,7 +155,13 @@ def code_steps(cd, u_list: list[np.ndarray] | None, counts: list[int]) -> list[n
             if c.sum() > 60000:
                 np.maximum(c // 2, 1, out=c)
             u[j] = u[j - 1] + n_j
-            since = 0 if n_j % 2 == 1 else since + n_j
+            pos += n_j
+            if n_j % 2 == 1:
+                if last_odd is not None:
+                    period = min(pos - last_odd, 15)
+                last_odd, since = pos, 0
+            else:
+                since += n_j
             pc = s
         out.append(u)
     return out
@@ -313,13 +330,15 @@ def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None) -> torch.T
 class FrameState:
     """Per-laser arrays of one frame (side information in its float32 form)."""
 
-    def __init__(self, posq, counts, th0, a, c, m, u_list):
+    def __init__(self, posq, counts, th0_q, a_q, c_q, m, u_list):
+        """th0_q / a_q / c_q: int16 codes (quant_side); both sides use their dequantised values."""
         self.posq = float(posq)
         self.K = len(counts)
         self.n = np.asarray(counts, dtype=np.int64)
-        self.th0 = th0.astype(np.float32).astype(np.float64)
-        self.a = a.astype(np.float32).astype(np.float64)
-        self.c = c.astype(np.float32).astype(np.float64)
+        self.codes = (np.asarray(th0_q, dtype=np.int16), np.asarray(a_q, dtype=np.int16), np.asarray(c_q, dtype=np.int16))
+        self.th0 = self.codes[0].astype(np.float64) * Q_TH0
+        self.a = self.codes[1].astype(np.float64) * Q_A
+        self.c = self.codes[2].astype(np.float64) * Q_C
         self.m = m.astype(np.float32).astype(np.float64)
         self.u = [np.asarray(x, dtype=np.int64) for x in u_list]
         self.nom = [self.th0[k] + UNIT * self.u[k] for k in range(self.K)]
@@ -452,8 +471,8 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
 def header_bytes(st: FrameState) -> bytes:
     h = MAGIC + struct.pack("<HB", int(round(st.posq)), st.K)
     h += struct.pack(f"<{st.K}H", *[int(x) for x in st.n])
-    for arr in (st.th0, st.a, st.c):
-        h += np.asarray(arr, dtype=np.float32).tobytes()
+    for arr in st.codes:
+        h += np.asarray(arr, dtype="<i2").tobytes()
     h += np.asarray(st.m, dtype=np.float32).tobytes()
     return h
 
@@ -472,7 +491,7 @@ def encode(model, kw: dict, b: dict, posq: float) -> tuple[bytes, dict]:
     c = np.array([b["c"].numpy()[ix[0]] if len(ix) else 0.0 for ix in idx])
     m = b["m"].numpy()[0]
     u_list = [b["u"].numpy()[ix].astype(np.int64) for ix in idx]
-    st = FrameState(posq, counts, th0, a, c, m, u_list)
+    st = FrameState(posq, counts, *quant_side(th0, a, c), m, u_list)
     cd = Enc()
     code_steps(cd, u_list, counts)
     stats: dict = {"progress": "enc"}
@@ -496,8 +515,8 @@ def decode(model, kw: dict, stream: bytes) -> tuple[np.ndarray, dict]:
     off += 2 * K
     arrs = []
     for _ in range(3):
-        arrs.append(np.frombuffer(stream, dtype=np.float32, count=K, offset=off).astype(np.float64))
-        off += 4 * K
+        arrs.append(np.frombuffer(stream, dtype="<i2", count=K, offset=off).astype(np.int16))
+        off += 2 * K
     m = np.frombuffer(stream, dtype=np.float32, count=6, offset=off).astype(np.float64)
     off += 24
     (n_pay,) = struct.unpack_from("<I", stream, off)
