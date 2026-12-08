@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Queue of 2026-12-08 (restarted 21:35: TEST-A-REPRO matched EXP-0002 exactly; 0163 died of OOM next to 0162 - two
+# Queue of 2026-12-08 (restarted 23:50: + EXP-0166, laser-parity order on 0143, HB-128 / L07; restarted 21:35: TEST-A-REPRO matched EXP-0002 exactly; 0163 died of OOM next to 0162 - two
 # temporal + lateral lattice runs (8.6 GiB each) do not fit together - so 0163 waits for 0162, then 0164.
 # Restarted 21:00, ADR-0014: the octree runs move onto plain ELiC A - a reproducibility check of A,
 # 0162, 0163, then 0165 / 0164 from scratch on A; 0158 (on 0123) is not run. Restarted 19:50: 0157 running -> 0162, 0163 (+ feedback), 0158; restarted 13:55: 0156 / 0159 / 0160 done, 0161 and 0153 running): EXP-0157, then the combination
@@ -17,11 +17,12 @@ running() { tmux ls 2>/dev/null | grep -c '^pcc-exp-'; }
 JOBS=(
   "EXP-0163 lattice configs/lattice/EXP-0163_lattice_combo_feedback.yaml"
   "EXP-0164 octree configs/experiments/EXP-0164_dev_A_cone.yaml"
+  "EXP-0166 lattice configs/lattice/EXP-0166_lattice_anchors_interleave2.yaml"
 )
 for j in "${JOBS[@]}"; do
   set -- $j; ID=$1; KIND=$2; CFG=$3
   until [ "$(running)" -lt "$MAXJ" ]; do sleep 60; done
-  if [ "$KIND" = lattice ]; then until ! tmux ls 2>/dev/null | grep -q '^pcc-exp-exp-016[23]'; do sleep 60; done; fi
+  if [ "$KIND" = lattice ]; then until ! tmux ls 2>/dev/null | grep -q '^pcc-exp-exp-016[236]'; do sleep 60; done; fi
   if ! gpu_ok; then echo "$(date) GPU not visible - stopping the queue before $ID"; exit 1; fi
   rm -rf "outputs/runs/$ID/ckpt_last.pt" 2>/dev/null   # crashed runs restart from scratch (same seed / data order)
   if [ "$KIND" = lattice ]; then CMD="PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python scripts/lattice/train_lattice.py $CFG"; else CMD="python scripts/train.py $CFG"; fi

@@ -1,0 +1,7 @@
+base: configs/lattice/EXP-0143_lattice_wide_anchors.yaml
+exp_id: EXP-0166
+description: "HB-128 / L07 on the fitting architecture: the decoding order is a graph partition of the acquisition graph - the even lasers first (raster), then the odd lasers, which see decoded rings above AND below (two-sided context at depth edges). Same model, anchors, budget and seed as EXP-0143 (raster); slots for the rows below are valid only if decoded before the target. Re-run of the held EXP-0144 on top of the anchored mixture (0144 was held when adjacent-laser edges did not help the plain model)."
+tags: [HB-128, L07, lattice, acquisition-graph, order, interleave, anchors]
+model:
+  order: interleave2
+  rows_above: [[1, [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5]], [2, [-4, -3, -2, -1, 0, 1, 2, 3]], [3, [-2, -1, 0, 1]], [-1, [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5]], [-2, [-4, -3, -2, -1, 0, 1, 2, 3]]]
