@@ -1,0 +1,77 @@
+"""Choosing the architecture per rate or per frame (2026-12-09): the lattice coder (EXP-0169, test protocol) is better
+at fine rates, the octree + cone + ray (EXP-0165 evaluated on the test frames, EXP-0172) at coarse ones. On the common
+413 test frames (11-21 every 50th), compare with the official ELiC (EXP-0009 per frame):
+  lattice  = 0169's range + lateral (eval_final.json, per frame) + LAT2 step classes + header (per frame,
+             outputs/runs/ANA-steps-graph/lat2_test413.json) + the escape excess measured on dev (EXP-0167)
+  octree   = 0172's estimated bits + 0.03 bpp of side information (motion + cones)
+  per rate = the better coder's mean at each rate; per frame = the better coder for each frame (+1 bit / frame)
+BD = geometric mean of the bpp ratios over the five rates (identical distortion: lossless at each posQ).
+
+  python scripts/analysis/rate_switch.py
+"""
+from __future__ import annotations
+
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+from pcc.data import lidar  # noqa: E402
+from pcc.engine.train import resolve_seqs  # noqa: E402
+
+RATES = [4, 8, 16, 32, 64]
+ESC = {4: 0.020, 8: 0.015, 16: 0.010, 32: 0.007, 64: 0.004}       # lateral escape excess, EXP-0167 (dev)
+SIDE_OCT = 0.03
+
+
+def key(path: str) -> str:
+    p = Path(path)
+    return f"{p.parts[-3]}/{p.stem}"
+
+
+def main():
+    files10 = lidar.semantickitti_files(ROOT / "data" / "semantickitti", resolve_seqs("test"), 10)
+    ev = json.loads((ROOT / "outputs/runs/EXP-0169/eval_final.json").read_text())["val"]
+    lat = {}
+    for q in RATES:
+        pf = ev[f"{q:g}"]["per_frame"]
+        assert len(pf) == len(files10), (len(pf), len(files10))
+        for f, v in zip(files10, pf):
+            lat[(key(f), q)] = v
+    side = {key(r["file"]): (r["lat2"], r["header_bpp"])
+            for r in json.loads((ROOT / "outputs/runs/ANA-steps-graph/lat2_test413.json").read_text())}
+    oct_ = pd.read_csv(ROOT / "outputs/runs/EXP-0172/per_frame.csv")
+    elic = pd.read_csv(ROOT / "outputs/runs/EXP-0009/per_frame.csv")
+    octd = {(key(f), int(q)): b + SIDE_OCT for f, q, b in zip(oct_["file"], oct_["posq"], oct_["bpp"])}
+    elicd = {(key(f), int(q)): b for f, q, b in zip(elic["file"], elic["posq"], elic["bpp"])}
+    frames = sorted(side)
+    rows = []
+    for q in RATES:
+        L = np.array([lat[(f, q)] + side[f][0] + side[f][1] + ESC[q] for f in frames])
+        O = np.array([octd[(f, q)] for f in frames])
+        E = np.array([elicd[(f, q)] for f in frames])
+        n = np.array([1.0 for _ in frames])
+        rows.append(dict(posq=q, frames=len(frames), elic=E.mean(), lattice=L.mean(), octree=O.mean(),
+                         per_rate=min(L.mean(), O.mean()), per_frame=np.minimum(L, O).mean() + 1.0 / 120000,
+                         lattice_share=float((L < O).mean())))
+    df = pd.DataFrame(rows)
+    for c in ("lattice", "octree", "per_rate", "per_frame"):
+        r = df[c] / df["elic"]
+        df[c + "_vs_elic"] = 100 * (r - 1)
+        bd = 100 * (math.exp(np.log(r).mean()) - 1)
+        print(f"{c:10s}: " + " / ".join(f"{v:.3f}" for v in df[c]) + "  vs ELiC " +
+              " / ".join(f"{v:+.1f}%" for v in df[c + '_vs_elic']) + f"  BD {bd:+.1f}%")
+    print("official ELiC: " + " / ".join(f"{v:.3f}" for v in df["elic"]))
+    print("frames where the lattice is smaller: " + " / ".join(f"{v:.2f}" for v in df["lattice_share"]))
+    out = ROOT / "outputs/runs/ANA-rate-switch"
+    out.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out / "summary_413.csv", index=False)
+
+
+if __name__ == "__main__":
+    main()
