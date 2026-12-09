@@ -40,6 +40,9 @@ def main():
     ap.add_argument("--lattice", default="EXP-0169", help="lattice run with eval_final.json on the test frames")
     ap.add_argument("--octree", default="outputs/runs/EXP-0172/per_frame.csv", help="octree per-frame csv")
     ap.add_argument("--tag", default="summary_413")
+    ap.add_argument("--octree-json", default=None, help="per-frame json of an AnyPcc variant (eval_est.py) instead of --octree")
+    ap.add_argument("--octree-real-scale", default="1.0027,1.0032,1.0042,1.0060,1.0096",
+                    help="real / estimate of the official AnyPcc per rate (EXP-0170b / 0170e), applied to --octree-json")
     args = ap.parse_args()
     files10 = lidar.semantickitti_files(ROOT / "data" / "semantickitti", resolve_seqs("test"), 10)
     ev = json.loads((ROOT / "outputs/runs" / args.lattice / "eval_final.json").read_text())["val"]
@@ -51,7 +54,12 @@ def main():
             lat[(key(f), q)] = v
     side = {key(r["file"]): (r["lat2"], r["header_bpp"])
             for r in json.loads((ROOT / "outputs/runs/ANA-steps-graph/lat2_test413.json").read_text())}
-    oct_ = pd.read_csv(ROOT / args.octree)
+    if args.octree_json:
+        sc = dict(zip(RATES, [float(x) for x in args.octree_real_scale.split(",")]))
+        js = json.loads((ROOT / args.octree_json).read_text())
+        oct_ = pd.DataFrame([dict(file=r["file"], posq=int(r["posq"]), bpp=r["bpp"] * sc[int(r["posq"])]) for r in js])
+    else:
+        oct_ = pd.read_csv(ROOT / args.octree)
     elic = pd.read_csv(ROOT / "outputs/runs/EXP-0009/per_frame.csv")
     anyp = json.loads((ROOT / "outputs/runs/EXP-0170/test413.json").read_text())
     anyd = {(key(r["file"]), int(r["posq"])): r["bpp"] for r in anyp}
