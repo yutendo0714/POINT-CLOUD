@@ -15,6 +15,9 @@ Bitstream:
     2. geometry in wavefront steps: a point is coded when its own laser is decoded up to it and the three lasers above
        are decoded past the window its context reads; every step codes at most one point per laser, in laser order -
        the same steps, batches and arithmetic on both sides. Per point:
+       - an escape flag (2026-12-09): points the predicted ray cannot reach (behind its apex, beyond S1, or a
+         degenerate segment; 4 of 2.8 M test points, in a frame whose laser split merged two lasers) are sent as raw
+         voxel coordinates instead of the two items below;
        - the voxel along the predicted ray: 16-ary refinement of an interval of the ray (parts snapped to voxel
          entries; the probability of a part = the model's mixture mass over it), then the last <= ~50 voxels
          enumerated exactly (group of 16, then the voxel);
@@ -85,6 +88,7 @@ def cdf_from_counts(cnt: np.ndarray) -> torch.Tensor:
 
 
 UNIFORM16 = cdf_from_counts(np.ones(16, dtype=np.int64))
+ESC_CDF = cdf_from_counts(np.array([10 ** 9] + [1] * 15, dtype=np.int64))   # symbol 1 = escape (16 bits), 0: 3.5e-4 bit
 
 
 # --------------------------------------------------------------------------------------------- coder wrappers
@@ -542,9 +546,28 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                 tin, tout = seg_of(vp_t[:, None], o_f, d_f, posq)
                 mid_true = 0.5 * (tin[:, 0] + tout[:, 0])
                 vt_true = torch.round((pt * 1000.0 + OFF_MM) / posq)
-            vp = code_range(cd, mix, o_f, d_f, posq, mid_true)
+            # escape (2026-12-09): a point the predicted ray cannot reach (behind its apex or beyond S1 - 4 of 2.8 M
+            # test points, a frame whose laser split merged two lasers - or a degenerate segment) is sent as its raw
+            # voxel; the flag costs ~3.5e-4 bit for the others (16-symbol CDF floor)
+            B = len(targets)
+            esc_t = None
             if p_true is not None:
-                assert torch.equal(vp, vp_t), "range coding did not recover the ray voxel"
+                esc_t = ~((s_f >= S0) & (s_f < S1) & (tout[:, 0] - tin[:, 0] > 1e-9) & torch.isfinite(mid_true))
+                esc_t = esc_t.to(torch.int64)
+            esc = cd.code(ESC_CDF.expand(B, -1), esc_t, "range").bool()
+            ne = (~esc).nonzero().flatten()
+            vp = torch.zeros(B, 3, dtype=torch.float64)
+            if len(ne):
+                mix_ne = tuple(x[ne] for x in mix)
+                vp[ne] = code_range(cd, mix_ne, o_f[ne], d_f[ne], posq, None if mid_true is None else mid_true[ne])
+            ei = esc.nonzero().flatten()
+            for ax in range(3):
+                if len(ei):
+                    v = None if vt_true is None else vt_true[ei, ax].to(torch.int64)
+                    vp[ei, ax] = code_uint(cd, v, len(ei), "range").double()
+            if p_true is not None:
+                assert torch.equal(vp[ne], vp_t[ne]), "range coding did not recover the ray voxel"
+            stats["escapes"] = stats.get("escapes", 0) + len(ei)
             tin, tout = seg_of(vp[:, None], o_f, d_f, posq)
             tin, tout = tin[:, 0], tout[:, 0]
             mid = o_f + (0.5 * (tin + tout))[:, None] * d_f
@@ -558,8 +581,10 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
             smid = (0.5 * (tin + tout)).clamp_min(0.5)
             lat_f = torch.cat([frac, d_f.abs(), torch.log(smid)[:, None] / 4.0, dprev, okp[:, None],
                                spread[:, None]], 1)
-            dv_true = None if vt_true is None else (vt_true - vp).to(torch.int64)
-            dv = code_lateral(cd, model, z, lat_f, dv_true)
+            dv = torch.zeros(B, 3, dtype=torch.int64)
+            if len(ne):
+                dv_true = None if vt_true is None else (vt_true[ne] - vp[ne]).to(torch.int64)
+                dv[ne] = code_lateral(cd, model, z[ne], lat_f[ne], dv_true)
         vt = vp.to(torch.int64) + dv
         for j, (k, i) in enumerate(targets):
             st.vp[k][i] = vp[j].to(torch.int64).numpy()
