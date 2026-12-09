@@ -396,10 +396,12 @@ def mixture(model, ctx: dict, t: torch.Tensor):
     logit, dmu, log_s = h[:, :K], h[:, K:2 * K], h[:, 2 * K:]
     mu = ctx["lrhat"][t][:, None] + dmu
     if model.anchors:
-        S = model.n_slots
+        S = model.n_slots + model.n_hyp                   # neighbour components + physical hypotheses (as forward())
         ha = model.anchor_head(z).double()
-        a_logit = ha[:, :S].masked_fill(~ctx["ok"][t], float("-inf"))
-        a_mu = ctx["ls_nb"][t] + 0.01 * torch.tanh(ha[:, S:2 * S])
+        okA = ctx["ok"][t] if model.n_hyp == 0 else torch.cat([ctx["ok"][t], ctx["ok_hyp"][t]], 1)
+        lsA = ctx["ls_nb"][t] if model.n_hyp == 0 else torch.cat([ctx["ls_nb"][t], ctx["ls_hyp"][t]], 1)
+        a_logit = ha[:, :S].masked_fill(~okA, float("-inf"))
+        a_mu = lsA + 0.01 * torch.tanh(ha[:, S:2 * S])
         logit = torch.cat([logit, a_logit], 1)
         mu = torch.cat([mu, a_mu], 1)
         log_s = torch.cat([log_s, ha[:, 2 * S:]], 1)
@@ -493,6 +495,7 @@ class FrameState:
         self.vp = [np.zeros((n, 3), dtype=np.int64) for n in self.n]
         self.thd = [np.zeros(n) for n in self.n]
         self.dec = np.zeros(self.K, dtype=np.int64)
+        self.fbb = [np.zeros(n, dtype=np.float32) for n in self.n]     # base model's bits per decoded point (HB-114)
 
     def cen(self, v: np.ndarray) -> np.ndarray:
         return (v.astype(np.float64) * self.posq - OFF_MM) / 1000.0
@@ -525,9 +528,13 @@ class FrameState:
         self.thd[k][i] = nom + float(wrap_pi(torch.atan2(q[:, 1], q[:, 0]) - nom)[0])
 
 
-def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int]):
-    """Concatenated local arrays (one fid per target) and the row of each target."""
-    P, L, U, T0, A, C, FID, tpos = [], [], [], [], [], [], [], []
+def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int], hist: int = HIST,
+                target_decoded: bool = False, with_ids: bool = False):
+    """Concatenated local arrays (one fid per target) and the row of each target. hist: previous returns of the laser
+    (72 for models with the physical hypotheses: the self-similar copy looks 64 firings back). target_decoded: the target
+    enters as its decoded voxel centre (for the base model's bits after decoding, HB-114). with_ids: also the (laser,
+    index) of every local row."""
+    P, L, U, T0, A, C, FID, tpos, GL, GI = [], [], [], [], [], [], [], [], [], []
     pos = 0
     for f, (k, i) in enumerate(targets):
         parts = []
@@ -537,13 +544,15 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int])
                 continue
             lo, hi = st.row_window(k, i, o)
             parts.append((r, lo, hi, False))
-        parts.append((k, max(0, i - HIST), i, False))
+        parts.append((k, max(0, i - hist), i, False))
         parts.append((k, i, i + 1, True))
         for (r, lo, hi, is_t) in parts:
             nn = hi - lo
             if nn <= 0:
                 continue
-            P.append(np.zeros((nn, 3)) if is_t else st.cen(st.vt[r][lo:hi]))
+            P.append(np.zeros((nn, 3)) if (is_t and not target_decoded) else st.cen(st.vt[r][lo:hi]))
+            GL.append(np.full(nn, r))
+            GI.append(np.arange(lo, hi))
             L.append(np.full(nn, r))
             U.append(st.u[r][lo:hi].astype(np.float64))
             T0.append(np.full(nn, st.th0[r]))
@@ -558,11 +567,16 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int])
              a=torch.from_numpy(np.concatenate(A)), c=torch.from_numpy(np.concatenate(C)),
              fid=torch.from_numpy(np.concatenate(FID).astype(np.int64)),
              m=torch.from_numpy(np.broadcast_to(st.m, (M, 6)).copy()))
+    if with_ids:
+        return b, torch.tensor(tpos, dtype=torch.int64), (np.concatenate(GL), np.concatenate(GI))
     return b, torch.tensor(tpos, dtype=torch.int64)
 
 
-def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] | None, stats: dict):
+def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] | None, stats: dict, fb=None):
+    """fb: (base model, its context kw) for the neighbour-surprise feature (HB-114, decodable form: the base model's bits
+    of every point from its decoded voxel centre, stored after the point is decoded)."""
     rows = [o for o, _ in kw["rows_above"]]
+    hist = 72 if (kw.get("hyp") or kw.get("selfsim")) else HIST
     lat_state = LatState()
     posq = st.posq
     n_steps = 0
@@ -574,9 +588,18 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
         targets = [(k, int(st.dec[k])) for k in range(st.K) if st.ready(k, rows)]
         assert targets, "wavefront deadlock"
         n_steps += 1
-        b, tpos = local_batch(st, targets, rows)
+        b, tpos, (gl, gi) = local_batch(st, targets, rows, hist, with_ids=True)
         with torch.no_grad():
             ctx = build_context(b, posq, **kw, return_internal=True)
+            if fb is not None:                     # the neighbours' stored base bits as one more slot feature
+                nb_ = ctx["nb"].numpy()
+                Mloc = len(gl)
+                inside = nb_ < Mloc
+                nbc = np.clip(nb_, 0, Mloc - 1)
+                vals = np.array([st.fbb[r][j] for r, j in zip(gl, gi)], dtype=np.float32)[nbc]
+                f = np.where(ctx["ok"].numpy() & inside, np.clip(vals / 8.0, 0, 4), 0.0).astype(np.float32)
+                ctx = dict(ctx)
+                ctx["f_slot"] = torch.cat([ctx["f_slot"], torch.from_numpy(f)[..., None]], 2)
             mix, z = mixture(model, ctx, tpos)
             it = ctx["int"]
             o_f, d_f, spread = it["o_f"][tpos], it["d_f"][tpos], it["spread"][tpos]
@@ -632,6 +655,14 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
             st.vp[k][i] = vp[j].to(torch.int64).numpy()
             st.vt[k][i] = vt[j].numpy()
             st.set_thd(k, i)
+        if fb is not None:                         # the base model's bits of the points just decoded (their voxels)
+            base, bkw = fb
+            bb, btpos = local_batch(st, targets, rows, hist, target_decoded=True)
+            with torch.no_grad():
+                bits_b = base(build_context(bb, posq, **bkw)).float()[btpos].numpy()
+            for j, (k, i) in enumerate(targets):
+                st.fbb[k][i] = bits_b[j]
+        for (k, i) in targets:
             st.dec[k] += 1
     stats["steps"] = n_steps
 
@@ -646,7 +677,7 @@ def header_bytes(st: FrameState, magic: bytes = MAGIC) -> bytes:
     return h
 
 
-def encode(model, kw: dict, b: dict, posq: float) -> tuple[bytes, dict]:
+def encode(model, kw: dict, b: dict, posq: float, fb=None) -> tuple[bytes, dict]:
     """b: one frame from LatticeFrames (p, laser, u, th0, m, a, c). Returns the bitstream and statistics."""
     torch.set_num_threads(1)
     t0 = time.perf_counter()
@@ -674,7 +705,7 @@ def encode(model, kw: dict, b: dict, posq: float) -> tuple[bytes, dict]:
     else:
         code_steps(cd, u_list, counts)
     stats: dict = {"progress": "enc"}
-    code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats)
+    code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb)
     payload = cd.finish()
     head = header_bytes(st, b"LAT3" if lat3 else b"LAT2")
     stream = head + struct.pack("<I", len(payload)) + payload
@@ -684,7 +715,7 @@ def encode(model, kw: dict, b: dict, posq: float) -> tuple[bytes, dict]:
     return stream, stats
 
 
-def decode(model, kw: dict, stream: bytes) -> tuple[np.ndarray, dict]:
+def decode(model, kw: dict, stream: bytes, fb=None) -> tuple[np.ndarray, dict]:
     """-> decoded voxels (N, 3) int64 in coding order (laser by laser), statistics."""
     torch.set_num_threads(1)
     t0 = time.perf_counter()
@@ -706,7 +737,7 @@ def decode(model, kw: dict, stream: bytes) -> tuple[np.ndarray, dict]:
     u_list = code_steps_xl(cd, None, counts, start_units(arrs[0])) if lat3 else code_steps(cd, None, counts)
     st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list)
     stats: dict = {"progress": "dec"}
-    code_geometry(cd, model, kw, st, None, stats)
+    code_geometry(cd, model, kw, st, None, stats, fb)
     vox = np.concatenate([st.vt[k] for k in range(K)])
     stats["dec_s"] = time.perf_counter() - t0
     return vox, stats

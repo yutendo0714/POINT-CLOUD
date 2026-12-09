@@ -13,14 +13,16 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
 
 
+@pytest.mark.parametrize("run", ["EXP-0161", "EXP-0173"])
 @pytest.mark.parametrize("posq", [64.0, 4.0])
-def test_roundtrip_crop(posq):
+def test_roundtrip_crop(posq, run="EXP-0161"):
+    """EXP-0173 (2026-12-10): physical-hypothesis components and the neighbour-surprise feature (the base model's bits
+    of each decoded point, stored as it is decoded)."""
     from pcc.lattice import codec
     from pcc.lattice.data import LatticeFrames, collate
     from pcc.lattice.model import OFF_MM
-    from train_lattice import load_config, make_model
+    from train_lattice import load_config, load_fb_base, make_model
 
-    run = "EXP-0161"
     ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
     if not ck.exists():
         pytest.skip("no checkpoint")
@@ -28,12 +30,13 @@ def test_roundtrip_crop(posq):
     model, kw = make_model(cfg["model"])
     model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
     model.eval()
+    fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
     f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
     b = collate([LatticeFrames([f])[0]])
     keep = (b["laser"] < 6) & (b["u"] < 300)
     b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
-    stream, _ = codec.encode(model, kw, b, posq)
-    vox, _ = codec.decode(model, kw, stream)
+    stream, _ = codec.encode(model, kw, b, posq, fb)
+    vox, _ = codec.decode(model, kw, stream, fb)
     vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
     assert vox.shape == vin.shape
     assert (vox == vin).all()          # same order (laser by laser, native order) and same voxels

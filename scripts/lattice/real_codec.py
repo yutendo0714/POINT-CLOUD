@@ -42,6 +42,10 @@ def main():
     model, kw = make_model(cfg["model"])
     model.load_state_dict(torch.load(ROOT / "outputs/runs" / args.run / "ckpt_final.pt", map_location="cpu")["model"])
     model.eval()
+    fb = None
+    if cfg["model"].get("fb_base"):                        # HB-114: the base model of the neighbour-surprise feature
+        from train_lattice import load_fb_base, with_feedback
+        fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu")
     files = []
     for sq in args.seqs:
         files += [str(f) for f in sorted((ROOT / "data/semantickitti/sequences" / sq / "velodyne").glob("*.bin"))
@@ -51,10 +55,13 @@ def main():
         for f in files:
             b = collate([LatticeFrames([f])[0]])
             with torch.no_grad():                                   # the model's estimate on the whole frame
-                est = model(build_context(b, q, **kw)).double()
+                ctx_e = build_context(b, q, **kw)
+                if fb is not None:
+                    ctx_e = with_feedback(ctx_e, fb, b, q, kw)
+                est = model(ctx_e).double()
                 est_range, est_lat = (x.sum().item() for x in model.last_parts)
-            stream, se = codec.encode(model, kw, b, q)
-            vox, sd = codec.decode(model, kw, stream)
+            stream, se = codec.encode(model, kw, b, q, fb)
+            vox, sd = codec.decode(model, kw, stream, fb)
             vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
             vout = np.unique(vox, axis=0)
             lossless = vin.shape == vout.shape and bool((vin == vout).all())
