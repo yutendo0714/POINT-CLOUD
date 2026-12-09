@@ -53,6 +53,13 @@ def _bits(prob: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
 class UCMCone(UCM_Context_Model):
     def __init__(self, channels: int = 64, kernel_size: int = 5, device: str = "cuda", cone: bool = True,
                  n_cones: int = 2, hidden: int = 64, max_node_mm: float = 128.0):
+        # as upstream's coder / compress / decompress / test (2026-12-10: with torchsparse's default
+        # "hashmap_on_the_fly" the dyadic downscaling and the child expansion disagreed on our offset grid - 139 vs 135
+        # nodes at one level; global setting)
+        import torchsparse.nn.functional as TF
+        cc = TF.conv_config.get_default_conv_config()
+        cc.kmap_mode = "hashmap"
+        TF.conv_config.set_global_conv_config(cc)
         super().__init__(channels, kernel_size, device="cpu")
         self.cone = cone
         self.n_cones = n_cones
