@@ -145,6 +145,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("config")
     ap.add_argument("--eval-only", action="store_true")
+    ap.add_argument("--eval-tag", default="final", help="eval-only output: eval_<tag>.json (keeps eval_final.json)")
     ap.add_argument("--no-wandb", action="store_true")
     ap.add_argument("--set", nargs="*", default=[], help="overrides a.b=value (YAML values)")
     args = ap.parse_args()
@@ -188,7 +189,7 @@ def main():
         res = dict(val=evaluate(model, ctx_kw, val_files, val_posq, device, fb),
                    ana10=evaluate(model, ctx_kw, ana_files, val_posq, device, fb))
         print(json.dumps({k: {q: v["bits"] for q, v in r.items()} for k, r in res.items()}), flush=True)
-        (out_dir / "eval_final.json").write_text(json.dumps(res, indent=1))
+        (out_dir / f"eval_{args.eval_tag}.json").write_text(json.dumps(res, indent=1))
         return
 
     run = init_wandb(exp, job_type="train", group=cfg.get("group"), tags=cfg.get("tags"),

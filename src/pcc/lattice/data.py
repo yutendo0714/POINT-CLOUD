@@ -1,6 +1,7 @@
 """Per-scan inputs of the lattice coder: points in firing order, laser, step units and the sensor model."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -14,13 +15,29 @@ REPO = Path(__file__).resolve().parents[3]
 FRAME_KEYS = ("T", "mF", "ca", "cc", "th0F")       # per-frame entries (stacked by collate, not concatenated)
 
 
+def est_rel_pose(seq: str, i: int) -> np.ndarray | None:
+    """The encoder's ICP estimate of the same transform (scripts/data/estimate_relposes.py; outputs/cache/est_relpose)."""
+    if seq not in _EST_CACHE:
+        f = REPO / "outputs" / "cache" / "est_relpose" / f"{seq}.npz"
+        if f.exists():
+            z = np.load(f)
+            _EST_CACHE[seq] = {int(k): T for k, T in zip(z["idx"], z["T"])}
+        else:
+            _EST_CACHE[seq] = {}
+    return _EST_CACHE[seq].get(i)
+
+
 def rel_pose(path: str) -> np.ndarray | None:
     """4 x 4 transform from the previous scan's velodyne frame into this scan's (KITTI odometry ground-truth poses,
-    a stand-in for the encoder's 6-number side information, EXP-0159); None for the first scan or without poses."""
+    a stand-in for the encoder's 6-number side information, EXP-0159); None for the first scan or without poses.
+    Without ground truth (the test sequences 11-21), or with PCC_POSES=est, the encoder's ICP estimate is used (the
+    real side information; 2026-12-09: 2.2 cm / 0.05 deg median error against the ground truth on 08)."""
     seq, i = Path(path).parts[-3], int(Path(path).stem)
     pf = REPO / "data" / "kitti_poses" / f"{seq}.txt"
-    if i == 0 or not pf.exists():
+    if i == 0:
         return None
+    if os.environ.get("PCC_POSES", "gt") == "est" or not pf.exists():
+        return est_rel_pose(seq, i)
     if seq not in _POSE_CACHE:
         P = np.loadtxt(pf).reshape(-1, 3, 4)
         P = np.concatenate([P, np.tile([[[0.0, 0.0, 0.0, 1.0]]], (len(P), 1, 1))], 1)
@@ -36,6 +53,7 @@ def rel_pose(path: str) -> np.ndarray | None:
 
 
 _POSE_CACHE: dict[str, tuple] = {}
+_EST_CACHE: dict[str, dict] = {}
 
 
 def frame_inputs(path: str, m: np.ndarray, a: np.ndarray, c: np.ndarray) -> dict:

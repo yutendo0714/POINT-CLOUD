@@ -1,0 +1,14 @@
+base: configs/lattice/EXP-0162_lattice_combo_temporal_lateral_kalman.yaml
+exp_id: EXP-0177
+description: "Test protocol of the inter lattice coder (ADR-0014; reported separately from intra): EXP-0162's form (previous-scan slots + learned lateral correction + Kalman azimuth + anchors + voxel symbol) trained on SemanticKITTI 00-10 at the five rates with ground-truth relative poses, evaluated once at the end on 11-21 every 10th scan (2,045 frames) with the encoder's ICP relative poses as the side information (no ground truth there; scripts/data/estimate_relposes.py, 2.2 cm / 0.05 deg median error on 08). Same budget as 0169 (intra, the pair)."
+tags: [HB-87, HB-119, lattice, acquisition-graph, inter, test-protocol, ADR-0014]
+data:
+  train_seqs: train
+  val_seqs: test
+  val_stride: 10
+  val_max_frames: 100000
+train:
+  posq: [4, 8, 16, 32, 64]
+  val_every: 40000
+val:
+  posq: [4, 8, 16, 32, 64]
