@@ -87,18 +87,18 @@ def prev_features(coords: torch.Tensor, scale: int, posq: float, sensor: dict) -
     kc, cc = torch.unique(_pack(node) * 8 + cidx, return_counts=True)
     kn, cn = torch.unique(_pack(node), return_counts=True)
     kh, ch = torch.unique(_pack(torch.div(vm, half, rounding_mode="floor")), return_counts=True)   # child cells
-    nk = _pack(coords)
-    c2 = coords.long() * 2
-    for ci in range(8):
-        out[:, ci] = torch.log1p(_lookup(kc, cc, nk * 8 + ci))
-        cell = c2 + torch.tensor([ci // 4, (ci // 2) % 2, ci % 2], device=dev)
-        acc = torch.zeros(N, dtype=torch.float32, device=dev)
-        for off in [(0, 0, 0)] + _NB26:
-            acc = acc + _lookup(kh, ch, _pack(cell + torch.tensor(off, device=dev)))
-        out[:, 8 + ci] = torch.log1p(acc)
-    tot = torch.zeros(N, dtype=torch.float32, device=dev)
-    for off in _NB26:
-        tot = tot + _lookup(kn, cn, _pack(coords.long() + torch.tensor(off, device=dev)))
+    # all lookups of a level at once (2026-12-10: ~250 separate lookups per level cost 0.4 s per level on the GPU)
+    c = coords.long()
+    nk = _pack(c)
+    ci = torch.arange(8, device=dev)
+    out[:, :8] = torch.log1p(_lookup(kc, cc, (nk[:, None] * 8 + ci[None]).reshape(-1)).view(N, 8))
+    child_off = torch.stack([ci // 4, (ci // 2) % 2, ci % 2], 1)                              # (8, 3)
+    nb27 = torch.tensor([(0, 0, 0)] + _NB26, device=dev)                                      # (27, 3)
+    cells = (c * 2)[:, None, None, :] + child_off[None, :, None, :] + nb27[None, None, :, :]  # (N, 8, 27, 3)
+    acc = _lookup(kh, ch, _pack(cells.reshape(-1, 3))).view(N, 8, 27).sum(2)
+    out[:, 8:16] = torch.log1p(acc)
+    nb26 = torch.tensor(_NB26, device=dev)
+    tot = _lookup(kn, cn, _pack((c[:, None, :] + nb26[None]).reshape(-1, 3))).view(N, 26).sum(1)
     out[:, 16] = torch.log1p(tot)
     return out
 
