@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0179_lattice_raster_pair_hier.yaml
+exp_id: EXP-0180
+description: "HB-141 with 3 dyadic levels (every 4th firing first): about 2,000 / 4 + 3 x 64 sequential steps. Pair: 0179 (raster) and 0181 (4 levels)."
+tags: [HB-87, HB-141, lattice, order, dyadic, parallel]
+model:
+  order: dyadic2

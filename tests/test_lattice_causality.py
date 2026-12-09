@@ -56,3 +56,43 @@ def test_features_do_not_see_the_future(order):
             assert torch.equal(ref[k][i], ctx[k][i]), f"{order}: feature {k} of point {i} changed when later points moved"
         okk = ref["ok"][i]                                        # anchors read ls_nb only on valid slots
         assert torch.equal(ref["ls_nb"][i][okk], ctx["ls_nb"][i][okk]), f"{order}: ls_nb of point {i} changed"
+
+
+def dyadic_pass(b, K):
+    laser, N = b["laser"], len(b["laser"])
+    ar = torch.arange(N)
+    newseg = torch.ones(N, dtype=torch.bool)
+    newseg[1:] = laser[1:] != laser[:-1]
+    idx_in = ar - torch.cummax(torch.where(newseg, ar, torch.zeros_like(ar)), 0).values
+    lvl = torch.zeros_like(idx_in)
+    for l_ in range(1, K + 1):
+        lvl = torch.where(idx_in % (1 << l_) == 0, torch.full_like(lvl, l_), lvl)
+    return K - lvl
+
+
+@pytest.mark.skipif(not FRAME.exists(), reason="SemanticKITTI not available")
+@pytest.mark.parametrize("K", [2, 3])
+def test_dyadic_parallel_and_causal(K):
+    """HB-141: a point's features must not depend on later passes, on later lasers of its pass, or - in the finer
+    passes - on any firing of its own laser and pass (those are decoded in parallel)."""
+    torch.manual_seed(1)
+    b = collate([LatticeFrames([str(FRAME)])[0]])
+    order = f"dyadic{K}"
+    kw = dict(prev=8, nxt=8, rows_above=ROWS_RASTER, order=order)
+    ref = build_context(b, 16.0, **kw)
+    pas = dyadic_pass(b, K)
+    laser, N = b["laser"], len(b["laser"])
+    ar = torch.arange(N)
+    for i in torch.randint(0, N, (8,)).tolist():
+        later = (pas > pas[i]) | ((pas == pas[i]) & (laser > laser[i])) | \
+                ((pas == pas[i]) & (laser == laser[i]) & ((ar >= i) | (pas[i] > 0)))
+        b2 = dict(b)
+        p = b["p"].clone()
+        p[later] = p[later] * (1.0 + 0.3 * torch.rand(int(later.sum()), 1, dtype=p.dtype)) \
+            + 0.5 * torch.randn(int(later.sum()), 3, dtype=p.dtype)
+        b2["p"] = p
+        ctx = build_context(b2, 16.0, **kw)
+        for k in ("f_slot", "f_glob", "lrhat", "ok"):
+            assert torch.equal(ref[k][i], ctx[k][i]), f"{order}: feature {k} of point {i} (pass {int(pas[i])}) changed"
+        okk = ref["ok"][i]
+        assert torch.equal(ref["ls_nb"][i][okk], ctx["ls_nb"][i][okk]), f"{order}: ls_nb of point {i} changed"

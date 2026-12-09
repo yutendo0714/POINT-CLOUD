@@ -1,0 +1,7 @@
+base: configs/lattice/EXP-0160_lattice_wide_anchors_voxseg_lateral.yaml
+exp_id: EXP-0179
+description: "Raster pair of the hierarchical-order runs (HB-141): EXP-0160 (anchors, voxel symbol, learned lateral correction, median azimuth) with 16 previous and 16 next firing slots (the next slots are never valid in raster order: the same network as 0180 / 0181). Same seed, data order and budget."
+tags: [HB-87, HB-141, lattice, order, raster, pair]
+model:
+  prev: 16
+  next: 16

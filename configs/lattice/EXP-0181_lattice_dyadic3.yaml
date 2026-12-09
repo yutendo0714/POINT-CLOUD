@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0179_lattice_raster_pair_hier.yaml
+exp_id: EXP-0181
+description: "HB-141 (order on the acquisition graph, for parallel decoding): the firings in 4 dyadic levels - every 8th firing of each laser first (sequential along the laser), then the levels with 2, 1, 0 trailing zeros, each seeing the coarser levels on both sides and decoded in parallel along the laser (the lasers above first within a pass). About 2,000 / 8 + 4 x 64 sequential steps instead of ~3,600 (raster wavefront). Pair: 0179 (raster, same network). Speed-rate trade-off; 0148 (one level) was +0.8%."
+tags: [HB-87, HB-141, lattice, order, dyadic, parallel]
+model:
+  order: dyadic3

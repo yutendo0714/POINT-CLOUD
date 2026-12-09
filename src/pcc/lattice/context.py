@@ -65,6 +65,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
     (among the 64 earlier firings, the one whose 4 previous decoded ranges relative to its own L1 best match the
     target's; prediction = L1 + that firing's increment) relative to the base prediction, a valid flag and the log
     match distance (+3). Raster order only.
+    order "dyadicK" (HB-141): the firings in K + 1 dyadic levels, the coarsest first (see the code); with next > 0 the
+    finer levels see both sides; for parallel decoding (fewer sequential steps).
     order "interleave_fire2" (EXP-0148): along every laser, the even returns first (all lasers, raster), then the odd
     returns, which see the previous *and next* firings (interpolation along the chain, where the range information
     is). nxt: number of "next firing" slots of the same laser (valid only if decoded before the target).
@@ -120,11 +122,23 @@ def build_context(b: dict, posq: float, prev: int = 4,
         pas = laser % 2
     elif order == "interleave_fire2":
         pas = idx_in % 2
+    elif order.startswith("dyadic"):
+        # HB-141 (2026-12-09): firings in dyadic levels - pass 0 = every 2^K-th firing of each laser (decoded in order
+        # along the laser, the sequential base), pass p = the firings with K - p trailing zeros in their index; a
+        # finer pass sees the coarser passes on both sides, and its own firings of the same laser are independent
+        # (decoded in parallel). Within a pass, the lasers above come first (a wavefront of 64 steps per pass).
+        Kd = int(order[len("dyadic"):])
+        lvl = torch.zeros_like(idx_in)
+        for l_ in range(1, Kd + 1):
+            lvl = torch.where(idx_in % (1 << l_) == 0, torch.full_like(lvl, l_), lvl)
+        pas = Kd - lvl
     else:
         raise ValueError(f"order {order!r}")
+    seq_in_pass = (pas == 0) if order.startswith("dyadic") else torch.ones_like(laser, dtype=torch.bool)
 
     def before(jc):
-        return (pas[jc] < pas) | ((pas[jc] == pas) & ((laser[jc] < laser) | ((laser[jc] == laser) & (jc < ar))))
+        return (pas[jc] < pas) | ((pas[jc] == pas) & ((laser[jc] < laser) |
+                                                     ((laser[jc] == laser) & (jc < ar) & seq_in_pass)))
 
     # (N, W) versions of same / before (2026-12-09: one call per slot block instead of one per slot; same values)
     def same2(J):
@@ -133,7 +147,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
 
     def before2(JC):
         pc, lc = pas[:, None], laser[:, None]
-        return (pas[JC] < pc) | ((pas[JC] == pc) & ((laser[JC] < lc) | ((laser[JC] == lc) & (JC < ar[:, None]))))
+        return (pas[JC] < pc) | ((pas[JC] == pc) & ((laser[JC] < lc) |
+                                                    ((laser[JC] == lc) & (JC < ar[:, None]) & seq_in_pass[:, None])))
 
     # predicted azimuth of each firing from the M decoded points of the laser nearest in firing order
     shifts = list(range(1, M + 1)) if order == "raster" else [s_ for k in range(1, M + 1) for s_ in (k, -k)][: 2 * M]
