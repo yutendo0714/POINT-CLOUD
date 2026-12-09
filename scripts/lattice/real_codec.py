@@ -3,6 +3,8 @@ voxel set equals the input's, and compare the bytes with the model's estimate (d
 
   source env/activate.sh
   python scripts/lattice/real_codec.py --run EXP-0161 --posq 64 16 4 --frames 2 --out outputs/runs/EXP-0167/real.json
+  # test protocol: the 00-10 model on one frame per test sequence
+  python scripts/lattice/real_codec.py --run EXP-0169 --seqs 11 12 --frames 1 --offset 250 --posq 4 8 16 32 64 --out ...
 """
 from __future__ import annotations
 
@@ -32,13 +34,18 @@ def main():
     ap.add_argument("--posq", type=float, nargs="+", default=[64.0, 16.0, 4.0])
     ap.add_argument("--frames", type=int, default=2)
     ap.add_argument("--stride", type=int, default=400)
+    ap.add_argument("--seqs", nargs="+", default=["08"], help="sequences; --frames per sequence")
+    ap.add_argument("--offset", type=int, default=0, help="first frame index in each sequence")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{args.run}_*.yaml"))))
     model, kw = make_model(cfg["model"])
     model.load_state_dict(torch.load(ROOT / "outputs/runs" / args.run / "ckpt_final.pt", map_location="cpu")["model"])
     model.eval()
-    files = [str(f) for f in sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[:: args.stride][: args.frames]]
+    files = []
+    for sq in args.seqs:
+        files += [str(f) for f in sorted((ROOT / "data/semantickitti/sequences" / sq / "velodyne").glob("*.bin"))
+                  [args.offset:: args.stride][: args.frames]]
     rows = []
     for q in args.posq:
         for f in files:
@@ -52,7 +59,8 @@ def main():
             vout = np.unique(vox, axis=0)
             lossless = vin.shape == vout.shape and bool((vin == vout).all())
             n = se["n"]
-            r = dict(frame=Path(f).stem, posq=q, n=n, lossless=lossless, bpp=8.0 * se["bytes"] / n,
+            r = dict(frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n, lossless=lossless, bpp=8.0 * se["bytes"] / n,
+                     lat3=se.get("lat3"),
                      header_bpp=8.0 * se["header_bytes"] / n,
                      steps_bpp=se["est_bits"].get("steps", 0.0) / n, range_bpp=se["est_bits"].get("range", 0.0) / n,
                      lateral_bpp=se["est_bits"].get("lateral", 0.0) / n,
@@ -61,9 +69,9 @@ def main():
                      peak_rss_mb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0)
             rows.append(r)
             print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}), flush=True)
-    if args.out:
-        (ROOT / args.out).parent.mkdir(parents=True, exist_ok=True)
-        (ROOT / args.out).write_text(json.dumps(rows, indent=1))
+            if args.out:                                           # after every frame (long runs)
+                (ROOT / args.out).parent.mkdir(parents=True, exist_ok=True)
+                (ROOT / args.out).write_text(json.dumps(rows, indent=1))
 
 
 if __name__ == "__main__":
