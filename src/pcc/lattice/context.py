@@ -126,18 +126,22 @@ def build_context(b: dict, posq: float, prev: int = 4,
     def before(jc):
         return (pas[jc] < pas) | ((pas[jc] == pas) & ((laser[jc] < laser) | ((laser[jc] == laser) & (jc < ar))))
 
+    # (N, W) versions of same / before (2026-12-09: one call per slot block instead of one per slot; same values)
+    def same2(J):
+        JC = J.clamp(0, N - 1)
+        return (J >= 0) & (J < N) & (fid[JC] == fid[:, None]) & (laser[JC] == laser[:, None])
+
+    def before2(JC):
+        pc, lc = pas[:, None], laser[:, None]
+        return (pas[JC] < pc) | ((pas[JC] == pc) & ((laser[JC] < lc) | ((laser[JC] == lc) & (JC < ar[:, None]))))
+
     # predicted azimuth of each firing from the M decoded points of the laser nearest in firing order
-    vals, oks = [], []
-    shifts = list(range(1, M + 1)) if order == "raster" else [s_ for k in range(1, M + 1) for s_ in (k, -k)]
-    for k in shifts:
-        j = ar - k
-        jc = j.clamp(0, N - 1)
-        ok = same(j) & before(jc)
-        vals.append(torch.where(ok, off[jc], torch.full_like(off, float("nan"))))
-        oks.append(ok)
-        if order != "raster" and len(oks) >= 2 * M:
-            break
-    vstack = torch.stack(vals, 1)
+    shifts = list(range(1, M + 1)) if order == "raster" else [s_ for k in range(1, M + 1) for s_ in (k, -k)][: 2 * M]
+    Jm = ar[:, None] - torch.tensor(shifts, device=dev)[None, :]
+    JmC = Jm.clamp(0, N - 1)
+    okm = same2(Jm) & before2(JmC)
+    vstack = torch.where(okm, off[JmC], torch.full_like(off[JmC], float("nan")))
+    oks = list(okm.unbind(1))
     med = torch.nanmedian(vstack, dim=1).values
     if azpred == "kalman":
         if order != "raster":
@@ -148,17 +152,18 @@ def build_context(b: dict, posq: float, prev: int = 4,
         Kg = Pm / (Pm + Rk)                                                    # gain of each decoded return
         Cl = torch.cumsum(torch.log1p(-Kg.clamp(max=1 - 1e-9)), 0)
         Wk = 32
+        Jk = ar[:, None] - torch.arange(1, Wk + 1, device=dev)[None, :]
+        JkC = Jk.clamp(0, N - 1)
+        okk = same2(Jk) & before2(JkC)
+        # weight of return j for the prediction at ar: K_j * prod_{k = j+1}^{ar-1} (1 - K_k)
+        base = torch.where(ar >= 1, Cl[(ar - 1).clamp_min(0)], torch.zeros_like(Cl))
+        Wt = torch.where(okk, Kg[JkC] * torch.exp(base[:, None] - Cl[JkC]), torch.zeros_like(Cl[JkC]))
+        Vt = Wt * torch.where(okk, off[JkC], torch.zeros_like(off[JkC]))
         num = torch.zeros_like(off)
         den = torch.zeros_like(off)
-        for t_ in range(1, Wk + 1):
-            j = ar - t_
-            jc = j.clamp(0, N - 1)
-            okj = same(j) & before(jc)
-            # weight of return j for the prediction at ar: K_j * prod_{k = j+1}^{ar-1} (1 - K_k)
-            w = Kg[jc] * torch.exp(torch.where(ar >= 1, Cl[(ar - 1).clamp_min(0)], torch.zeros_like(Cl)) - Cl[jc])
-            w = torch.where(okj, w, torch.zeros_like(w))
-            num = num + w * torch.where(okj, off[jc], torch.zeros_like(off))
-            den = den + w
+        for t_ in range(Wk):                                   # the original order of the sums (bit-identical)
+            num = num + Vt[:, t_]
+            den = den + Wt[:, t_]
         kal = num / den.clamp_min(1e-30)
         med = torch.where(den > 0, kal, med)
     th_pred = torch.where(torch.stack(oks, 1).any(1), med + UNIT * u, b["th0"])
@@ -176,12 +181,12 @@ def build_context(b: dict, posq: float, prev: int = 4,
 
     # slots; a neighbour counts only if decoded before the target
     idx, val, kind = [], [], []
-    for k in range(1, prev + 1):
-        j = ar - k
-        jc = j.clamp_min(0)
-        idx.append(jc)
-        val.append(same(j) & before(jc))
-        kind.append(0)
+    if prev:
+        Jp = ar[:, None] - torch.arange(1, prev + 1, device=dev)[None, :]
+        JpC = Jp.clamp_min(0)
+        idx += list(JpC.unbind(1))
+        val += list((same2(Jp) & before2(JpC)).unbind(1))
+        kind += [0] * prev
     for k in range(1, nxt + 1):
         j = ar + k
         jc = j.clamp(0, N - 1)
@@ -191,12 +196,12 @@ def build_context(b: dict, posq: float, prev: int = 4,
     key = fid.double() * 1000.0 + laser.double() * 10.0 + nom
     for o_, offs in rows_above:
         j0 = torch.searchsorted(key, fid.double() * 1000.0 + (laser - o_).double() * 10.0 + th_pred)
-        for a_ in offs:
-            j = j0 + a_
-            jc = j.clamp(0, N - 1)
-            idx.append(jc)
-            val.append((j >= 0) & (j < N) & (fid[jc] == fid) & (laser[jc] == laser - o_) & before(jc))
-            kind.append(o_)
+        Jr = j0[:, None] + torch.tensor(list(offs), device=dev, dtype=j0.dtype)[None, :]
+        JrC = Jr.clamp(0, N - 1)
+        okr_ = (Jr >= 0) & (Jr < N) & (fid[JrC] == fid[:, None]) & (laser[JrC] == (laser - o_)[:, None]) & before2(JrC)
+        idx += list(JrC.unbind(1))
+        val += list(okr_.unbind(1))
+        kind += [o_] * len(offs)
     qd_all, thd_all = qd, thd
     if temporal:
         pp, fpp = b["pp"], b["fid_pp"]
