@@ -1,0 +1,138 @@
+"""AnyPcc's UCM context model with the acquisition-graph priors of this project (2026-12-10).
+
+AnyPcc (CVPR 2026, https://github.com/Wangkkklll/AnyPcc, third_party/AnyPcc pinned) is the strongest official baseline
+on our test protocol (EXP-0170: -7.9% BD vs the official ELiC) and wins at posQ 64, where our octree side (ELiC A +
+cone + ray, EXP-0175) is 7% above it. The laser-cone prior gave A -17 / -14 / -6% (EXP-0164); this module puts the same
+prior into AnyPcc - the official implementation as the base of the octree-side graph idea (the user's direction,
+2026-12-08).
+
+UCMCone subclasses upstream's UCM_Context_Model (unchanged, imported from the submodule) and re-implements forward() with
+one addition: after the next level's node features are built (x_up, the nodes whose 8-child occupancy is predicted),
+cone features of those nodes (pcc.models.context.cone.cone_features: the heights of the two nearest laser cones above
+each child centre, side information = the scan's motion + 64 cones) go through a small MLP added to the features
+(zero-initialised last layer: with the official weights the model starts exactly as upstream). Only nodes of at most
+`max_node_mm` (128 mm, as b >= 11 on ELiC). Without `sensor` (or cone=False) forward() equals upstream's.
+
+The forward below is adapted from upstream src/model.py, under its license:
+
+  MIT License
+  Copyright (c) 2025 Kangli Wang
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+  documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+  persons to whom the Software is furnished to do so, subject to the following conditions:
+  The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+  Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+  WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+  COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+  OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+from torchsparse import SparseTensor
+
+_SRC = Path(__file__).resolve().parents[3] / "third_party" / "AnyPcc" / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+from kit.op import z_order_sort  # noqa: E402  (upstream, unchanged)
+from model import UCM_Context_Model  # noqa: E402  (upstream, unchanged)
+
+from pcc.models.context.cone import cone_features  # noqa: E402
+
+
+def _bits(prob: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
+    return torch.sum(torch.clamp(-torch.log2(prob.gather(1, gt.long()) + 1e-10), 0, 50))
+
+
+class UCMCone(UCM_Context_Model):
+    def __init__(self, channels: int = 64, kernel_size: int = 5, device: str = "cuda", cone: bool = True,
+                 n_cones: int = 2, hidden: int = 64, max_node_mm: float = 128.0):
+        super().__init__(channels, kernel_size, device="cpu")
+        self.cone = cone
+        self.n_cones = n_cones
+        self.max_node_mm = max_node_mm
+        if cone:
+            with torch.random.fork_rng(devices=[]):
+                torch.manual_seed(0xC0E + 9 * n_cones)
+                self.cone_mlp = nn.Sequential(nn.Linear(9 * n_cones, hidden), nn.GELU(), nn.Linear(hidden, hidden),
+                                              nn.GELU(), nn.Linear(hidden, channels))
+            nn.init.zeros_(self.cone_mlp[-1].weight)
+            nn.init.zeros_(self.cone_mlp[-1].bias)
+        self.device = device
+        self.to(device)
+
+    def load_upstream(self, path: str):
+        sd = torch.load(path, map_location="cpu")
+        if isinstance(sd, dict) and "model_state_dict" in sd:
+            sd = sd["model_state_dict"]
+        missing, unexpected = self.load_state_dict(sd, strict=False)
+        bad = [k for k in missing if not k.startswith("cone_mlp.")]
+        if bad or unexpected:
+            raise RuntimeError(f"checkpoint mismatch: missing {bad[:5]}, unexpected {list(unexpected)[:5]}")
+        return self
+
+    def _group(self, coords, feats, occ, conv0, head0, emb1, conv1, head1):
+        gt_s0 = torch.remainder(occ, 16)
+        gt_s1 = torch.div(occ, 16, rounding_mode="floor")
+        sp = SparseTensor(coords=coords, feats=feats)
+        prob0 = head0(conv0(sp).feats)
+        b0 = _bits(prob0, gt_s0)
+        sp1 = SparseTensor(coords=coords, feats=sp.feats + emb1(gt_s0[:, 0].long()))
+        prob1 = head1(conv1(sp1).feats)
+        return b0 + _bits(prob1, gt_s1)
+
+    def forward(self, x: SparseTensor, sensor: dict | None = None, posq: float | None = None,
+                return_bits: bool = False):
+        """x: the scan's voxels (coords [0, x, y, z] on our offset grid, feats ones). Returns bits / voxel (upstream's
+        'bpp'), or the total bits with return_bits."""
+        N = x.coords.shape[0]
+        if x.coords.device != torch.device(self.device):
+            x.coords = x.coords.to(self.device)
+            x.feats = x.feats.to(self.device)
+        data_ls = []
+        while True:
+            x = self.fog(x)
+            data_ls.append((x.coords.clone(), x.feats.clone()))
+            if x.coords.shape[0] < 64:
+                break
+        data_ls = data_ls[::-1]
+        L = len(data_ls)
+        use_cone = self.cone and sensor is not None and sensor.get("valid", True) and posq is not None
+        total = torch.zeros((), device=self.device)
+        for depth in range(L - 1):
+            x_C, x_O = data_ls[depth]
+            gt_C, gt_O = data_ls[depth + 1]
+            gt_C, gt_O = z_order_sort(gt_C, gt_O)
+            x_F = self.prior_embedding(x_O.int()).view(-1, self.channels)
+            xs = self.prior_resnet(SparseTensor(coords=x_C, feats=x_F))
+            up_C, up_F = self.fcg(x_C, x_O, xs.feats)
+            up_C, up_F = z_order_sort(up_C, up_F)
+            up_F = self.target_embedding(up_F, up_C)
+            x_up = self.target_resnet(SparseTensor(coords=up_C, feats=up_F))
+            feats = x_up.feats
+            scale = 1 << (L - depth - 1)                     # finest voxels per edge of the nodes in up_C / gt_C
+            if use_cone and scale * posq <= self.max_node_mm:
+                with torch.no_grad():
+                    f = cone_features(gt_C[:, 1:], scale, float(posq), sensor, self.n_cones)
+                feats = feats + self.cone_mlp(f.to(feats.dtype))
+            g1, g2 = self.get_3d_checkerboard_groups(gt_C)
+            if g1.sum() > 0:
+                total = total + self._group(gt_C[g1], feats[g1], gt_O[g1], self.group1_spatial_conv_s0,
+                                            self.group1_pred_head_s0, self.group1_pred_head_s1_emb,
+                                            self.group1_spatial_conv_s1, self.group1_pred_head_s1)
+            if g2.sum() > 0 and g1.sum() > 0:
+                enh = self.aggregate_neighbor_features_efficient(gt_C, feats, g1, g2, gt_O)
+                total = total + self._group(gt_C[g2], enh, gt_O[g2], self.group2_spatial_conv_s0,
+                                            self.group2_pred_head_s0, self.group2_pred_head_s1_emb,
+                                            self.group2_spatial_conv_s1, self.group2_pred_head_s1)
+            elif g2.sum() > 0:
+                total = total + self._group(gt_C[g2], feats[g2], gt_O[g2], self.group2_spatial_conv_s0,
+                                            self.group2_pred_head_s0, self.group2_pred_head_s1_emb,
+                                            self.group2_spatial_conv_s1, self.group2_pred_head_s1)
+        return total if return_bits else total / N

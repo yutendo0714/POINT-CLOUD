@@ -9,6 +9,8 @@ EXP-0174 lattice configs/lattice/EXP-0174_lattice_chain_control.yaml
 EXP-0177 lattice configs/lattice/EXP-0177_lattice_test_inter.yaml
 EXP-0178 octree configs/experiments/EXP-0178_dev_A_cone_ray_prev.yaml
 EXP-0179 lattice configs/lattice/EXP-0179_lattice_raster_pair_hier.yaml
+EXP-0183c cmd scripts/exp/jobs/EXP-0183_anypcc_check.sh
+EXP-0183p cmd scripts/exp/jobs/EXP-0183_anypcc_pair.sh
 EXP-0182 lattice configs/lattice/EXP-0182_lattice_test_intra_combo.yaml
 EXP-0181 lattice configs/lattice/EXP-0181_lattice_dyadic3.yaml
 EXP-0180 lattice configs/lattice/EXP-0180_lattice_dyadic2.yaml
