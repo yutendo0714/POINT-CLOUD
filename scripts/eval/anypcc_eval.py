@@ -1,7 +1,11 @@
-"""AnyPcc (CVPR 2026, github Wangkkklll/AnyPcc, MIT; third_party/AnyPcc, AnyPcc-Fast code in src_fast) with its official
+"""AnyPcc (CVPR 2026, github Wangkkklll/AnyPcc, MIT; third_party/AnyPcc, reference code in src) with its official
 KITTI checkpoint (trained on SemanticKITTI 00-10, the same split as our test protocol) on our test frames, lossless at
 our posQ grid: real bitstreams (bytes from the coder), bpp = bits / input points (as ours and theirs).
 
+Code: the reference implementation (src). AnyPcc-Fast (src_fast) is not lossless with our torch 2.2 / torchsparse build
+(20-23 bpp at posQ 16 on 11/000000 and a decoder mismatch; src: 5.30 bpp, lossless; 2026-12-09) - it was tested with
+torch 2.4 and torchsparse master. The base layer's coordinates are stored as uint8, so the coordinates must be
+non-negative: our offset grid (or a shift to the minimum) decodes losslessly, the sensor-centred grid does not.
 Quantisation: our grid, round((mm + 131072) / posQ), with duplicates merged, passed to the coder as pre-quantised
 voxels (is_data_pre_quantized, posQ 1). AnyPcc's compress() quantises but does not merge duplicates, and its dyadic
 downscaling then adds the same occupancy bit twice (codes >= 256: a device-side assert in the occupancy embedding on
@@ -26,7 +30,8 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "third_party" / "AnyPcc" / "src_fast"))
+IMPL = "src_fast" if "--impl=src_fast" in sys.argv else "src"
+sys.path.insert(0, str(ROOT / "third_party" / "AnyPcc" / IMPL))
 from pcc.data import lidar  # noqa: E402
 from pcc.engine.train import resolve_seqs  # noqa: E402
 from pcc.utils.tracking import init_wandb  # noqa: E402
@@ -44,8 +49,9 @@ def main():
     ap.add_argument("--ckpt", default="best_model_UCM_kitti.pt")
     ap.add_argument("--check", type=int, default=5, help="decode and compare the first N frames of every rate")
     ap.add_argument("--tag", default="test413")
+    ap.add_argument("--impl", default="src", choices=["src", "src_fast"], help="use --impl=src_fast (one token)")
     args = ap.parse_args()
-    from coder.coder_intra import AnyPcc_CoderIntra   # noqa: E402 (needs src_fast on the path)
+    from coder.coder_intra import AnyPcc_CoderIntra   # noqa: E402 (needs src or src_fast on the path)
 
     seqs = resolve_seqs(args.seqs[0]) if len(args.seqs) == 1 else resolve_seqs(args.seqs)
     files = lidar.semantickitti_files(ROOT / "data" / "semantickitti", seqs, args.stride)
@@ -83,7 +89,7 @@ def main():
     (out_dir / f"{args.tag}.json").write_text(json.dumps(rows, indent=1))
     print(f"done in {time.time() - t_all:.0f} s", flush=True)
     run = init_wandb(args.exp_id, job_type="eval", group="eval-rate",
-                     config=dict(codec="AnyPcc (official, src_fast)", ckpt=args.ckpt, seqs=args.seqs, stride=args.stride,
+                     config=dict(codec=f"AnyPcc (official, {IMPL})", ckpt=args.ckpt, seqs=args.seqs, stride=args.stride,
                                  n_frames=len(files), posq=args.posq), enabled=True)
     if run is not None:
         for q in args.posq:
