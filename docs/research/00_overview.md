@@ -89,6 +89,7 @@ A・B という記号が 3 つの意味（変種の名前、グラフを入れ�
 | M6 | 本番の学習、評価（BD-rate、速度）、アブレーション | 未着手 |
 
 ## 関連ドキュメント
+- [09_results_summary.md](09_results_summary.md): **結果のまとめ**（見出しの表、効いた系統、対照、実際のビット列と計算量。更新しながら置く）
 - [proposal_graph_compression_principle_2026-12-06.txt](proposal_graph_compression_principle_2026-12-06.txt): **今の方針の原典**（3 つ目の提案書。ユーザーが持ち込んだもの）。グラフを圧縮の原理に使う 15 案、統合コーデック A〜C、予備実験 EXP-A〜D（[ADR-0011](../decisions/ADR-0011_graph_as_compression_principle.md)）
 - [proposal_GLIC_sparse_lidar_2026-11-18.txt](proposal_GLIC_sparse_lidar_2026-11-18.txt): 研究方針の原典（ユーザー作成の提案書）。**ベース、A / B、可逆 / 非可逆は固定せず探索する**
 - [proposal_GLIC_point_cloud_2026-12-03.txt](proposal_GLIC_point_cloud_2026-12-03.txt): 2 つ目の提案書（ユーザーが外部で相談したもの）。「どこ・何点」を符号化の利得で決める、適応性の伸びしろを Oracle で先に測る、筋の組み替え（ADR-0010）
