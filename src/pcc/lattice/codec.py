@@ -22,7 +22,8 @@ Bitstream:
          entries; the probability of a part = the model's mixture mass over it), then the last <= ~50 voxels
          enumerated exactly (group of 16, then the voxel);
        - the lateral correction (true voxel - ray voxel) per axis, x then y then z: 15 classes (-7..7) from the model,
-         symbol 15 = escape (|correction| > 7, then the raw value).
+         symbol 15 = escape (|correction| > 7, then the sign and the magnitude). Since 2026-12-10 the escape has an
+         adaptive probability and the magnitude an adaptive distribution (LatState; earlier streams do not decode).
 The context of each point is build_context on a small local array: its laser's previous HIST returns and, for each
 of the three lasers above, the window around the predicted azimuth. Decoded points enter as their voxel centres; the
 point being coded enters as zeros (its context does not read it; tests/test_lattice_causality.py). The side
@@ -406,14 +407,39 @@ def mixture(model, ctx: dict, t: torch.Tensor):
     return (F.log_softmax(logit, 1), mu, torch.exp(log_s)), z
 
 
-def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None) -> torch.Tensor:
-    """Lateral correction (B, 3) int64, axes in turn; symbol 15 = escape (|value| > 7) then sign and magnitude."""
+class LatState:
+    """Adaptive statistics of the lateral escape, shared by encoder and decoder (integer counts; 2026-12-10). The model's
+    15 classes cover -7..7; the escape used to get only the CDF floor (~16 bits) and the magnitude 4 bits per hex digit
+    + 4, which put the real lateral cost 0.2-2.7% above the estimate on the test frames (EXP-0167)."""
+
+    def __init__(self):
+        self.esc = np.array([[1, 64]] * 3, dtype=np.int64)        # per axis [escapes, symbols] (prior ~1.6%)
+        self.mag = np.ones((3, 16), dtype=np.int64)                # per axis, min(|v| - 8, 15)
+
+    def p_esc(self, a: int) -> float:
+        e, n = self.esc[a]
+        return float(min(max(e / n, 1.0 / 4096), 0.25))
+
+    def update_esc(self, a: int, n_esc: int, n_all: int):
+        self.esc[a, 0] += n_esc
+        self.esc[a, 1] += n_all
+        if self.esc[a, 1] > 65536:
+            self.esc[a] = np.maximum(self.esc[a] // 2, 1)
+
+
+def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None, st_lat: LatState | None = None) -> torch.Tensor:
+    """Lateral correction (B, 3) int64, axes in turn; symbol 15 = escape (|value| > 7) then sign and magnitude. With
+    st_lat (the real codec since 2026-12-10) the escape has an adaptive probability (the model's 15 classes are scaled by
+    1 - p_esc) and the magnitude an adaptive 16-ary distribution (min(|v| - 8, 15), then the rest in hex digits)."""
     B = z.shape[0]
     hz = model.lat_trunk(torch.cat([z, lat_f.float()], 1))
     cls_list, out = [], torch.zeros(B, 3, dtype=torch.int64)
     for a_ in range(3):
         inp = torch.cat([hz] + [F.one_hot(c, 15).to(hz.dtype) for c in cls_list], 1)
         pr = torch.exp(F.log_softmax(model.lat_heads[a_](inp).double(), 1))
+        if st_lat is not None:
+            pe = st_lat.p_esc(a_)
+            pr = torch.cat([pr * (1.0 - pe), torch.full((B, 1), pe, dtype=torch.float64)], 1)
         st = None
         if dvox_true is not None:
             v = dvox_true[:, a_]
@@ -425,8 +451,23 @@ def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None) -> torch.T
             vt = None if dvox_true is None else dvox_true[esc, a_]
             sg = None if vt is None else (vt < 0).to(torch.int64)
             sg = cd.code(cdf_from_probs(torch.full((len(esc), 2), 0.5, dtype=torch.float64)), sg, "lateral")
-            mg = code_uint(cd, None if vt is None else vt.abs() - 8, len(esc), "lateral")
+            if st_lat is None:
+                mg = code_uint(cd, None if vt is None else vt.abs() - 8, len(esc), "lateral")
+            else:
+                mt = None if vt is None else (vt.abs() - 8).clamp(max=15)
+                m = cd.code(cdf_from_counts(st_lat.mag[a_]).expand(len(esc), -1), mt, "lateral")
+                big = (m == 15).nonzero().flatten()
+                mg = m.clone()
+                if len(big):
+                    rest = code_uint(cd, None if vt is None else vt[big].abs() - 23, len(big), "lateral")
+                    mg[big] = 15 + rest
+                cnt = np.bincount(m.numpy(), minlength=16)
+                st_lat.mag[a_] += 24 * cnt
+                if st_lat.mag[a_].sum() > 60000:
+                    np.maximum(st_lat.mag[a_] // 2, 1, out=st_lat.mag[a_])
             val[esc] = torch.where(sg == 1, -(mg + 8), mg + 8)
+        if st_lat is not None:
+            st_lat.update_esc(a_, len(esc), B)
         out[:, a_] = val
         cls_list.append((val.clamp(-7, 7) + 7))
     return out
@@ -522,6 +563,7 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int])
 
 def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] | None, stats: dict):
     rows = [o for o, _ in kw["rows_above"]]
+    lat_state = LatState()
     posq = st.posq
     n_steps = 0
     t_start = time.perf_counter()
@@ -584,7 +626,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
             dv = torch.zeros(B, 3, dtype=torch.int64)
             if len(ne):
                 dv_true = None if vt_true is None else (vt_true[ne] - vp[ne]).to(torch.int64)
-                dv[ne] = code_lateral(cd, model, z[ne], lat_f[ne], dv_true)
+                dv[ne] = code_lateral(cd, model, z[ne], lat_f[ne], dv_true, lat_state)
         vt = vp.to(torch.int64) + dv
         for j, (k, i) in enumerate(targets):
             st.vp[k][i] = vp[j].to(torch.int64).numpy()
