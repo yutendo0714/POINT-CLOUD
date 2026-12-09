@@ -32,12 +32,13 @@ from .cone import ConePrior
 from .gfa3d import GFA3D
 from .gfa_window import GFAWindow
 from .gpool import GlobalPool
+from .prev import PrevPrior
 from .ray import RayPrior
 from .spe import SphericalPE
 
 _RESERVED = ("name", "where", "min_bitdepth", "sites")
 _MODULES = {"gfa3d": GFA3D, "gfa_window": GFAWindow, "spe": SphericalPE, "gpool": GlobalPool,
-            "cone_prior": ConePrior, "ray_prior": RayPrior}
+            "cone_prior": ConePrior, "ray_prior": RayPrior, "prev_prior": PrevPrior}
 SITES = ("s0", "s1", "s2")
 
 

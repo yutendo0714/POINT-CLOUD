@@ -37,7 +37,8 @@ def load_model(args):
     cfg = yaml.safe_load((run_dir / "config.yaml").read_text())
     model = build_model(cfg["model"])
     model.load_state_dict(torch.load(run_dir / args.weights, map_location="cpu"))
-    return model.cuda().eval(), {"run": args.run, "model": cfg["model"], "sensor": cfg.get("data", {}).get("sensor")}
+    return model.cuda().eval(), {"run": args.run, "model": cfg["model"], "sensor": cfg.get("data", {}).get("sensor"),
+                                 "prev_scan": bool(cfg.get("data", {}).get("prev_scan", False))}
 
 
 def main():
@@ -70,7 +71,8 @@ def main():
         from pcc.lattice.data import sensor_for
 
         with_fire = str(info["sensor"]) == "fire"
-        sensor_fn = lambda path: sensor_for(path, 0.0, with_fire)  # noqa: E731
+        with_prev = info.get("prev_scan", False)
+        sensor_fn = lambda path: sensor_for(path, 0.0, with_fire, with_prev)  # noqa: E731
     df = estimate_rate(model, files, args.posq, sensor_fn=sensor_fn)
     df.to_csv(out_dir / "per_frame.csv", index=False)
     sm = summarize(df)

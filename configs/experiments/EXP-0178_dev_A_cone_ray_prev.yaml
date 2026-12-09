@@ -1,0 +1,12 @@
+base: configs/experiments/EXP-0165_dev_A_ray_decoder.yaml
+exp_id: EXP-0178
+description: "Inter coding on the octree side (HB-133, L18): EXP-0165 (A + cone + ray prior) + a previous-scan prior at s0 and s1 (b >= 11): the previous scan decoded at the same posQ, moved by the relative pose (side information, 6 numbers; ground truth on 00-10), requantised to this scan's voxels; per node the previous voxels in each child, in each child's 3x3x3 child neighbourhood and in the 26 neighbouring nodes (17 features, MLP, zero-initialised, own RNG stream). Informative at coarse cells (posQ 64: P(previous voxel in child | occupied) 0.18 vs 0.07 empty; 256 mm children 0.55 vs 0.09), not at 4 mm. From scratch, same seed, data order and budget as 0165 (pair; inter vs intra)."
+tags: [scratch, HB-133, L18, acquisition-graph, temporal, inter, plain-elic]
+data:
+  prev_scan: true
+model:
+  ctx:
+    min_bitdepth: 11
+    sites:
+      s0: [{name: ray_prior, lattice: decoder}, {name: prev_prior}]
+      s1: [{name: ray_prior, lattice: decoder}, {name: prev_prior}]

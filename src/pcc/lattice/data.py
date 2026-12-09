@@ -177,9 +177,11 @@ def fire_keys(path: str, m: np.ndarray, n_lasers: int = 64) -> tuple[np.ndarray,
     return np.sort(np.concatenate(keys)), th0s
 
 
-def sensor_for(path: str, rot: float = 0.0, with_fire: bool = False) -> dict | None:
+def sensor_for(path: str, rot: float = 0.0, with_fire: bool = False, with_prev: bool = False) -> dict | None:
     """Side information of a KITTI scan for the octree's cone / ray prior: dict(m, a, c, rot, valid[, fire, th0]);
-    None if not cached. with_fire: also the nominal firing azimuths (fire_keys; cached per path)."""
+    None if not cached. with_fire: also the nominal firing azimuths (fire_keys; cached per path). with_prev (HB-133,
+    the octree's previous-scan prior): also "prev" (the previous scan, metres, its own frame) and "T" (rel_pose:
+    ground truth on 00-10, the encoder's ICP estimate elsewhere); both None for the first scan or without a pose."""
     seq = Path(path).parts[-3]
     if seq not in _SENSOR_CACHE:
         f = CACHE / f"{seq}.npz"
@@ -196,4 +198,12 @@ def sensor_for(path: str, rot: float = 0.0, with_fire: bool = False) -> dict | N
                 _FIRE_CACHE.clear()
             _FIRE_CACHE[path] = fire_keys(path, out["m"])
         out["fire"], out["th0"] = _FIRE_CACHE[path]
+    if with_prev:
+        T = rel_pose(path)
+        prev = Path(path).with_name(f"{i - 1:06d}.bin")
+        if T is not None and prev.exists():
+            out["prev"] = np.fromfile(prev, dtype=np.float32).reshape(-1, 4)[:, :3].astype(np.float64)
+            out["T"] = T
+        else:
+            out["prev"], out["T"] = None, None
     return out

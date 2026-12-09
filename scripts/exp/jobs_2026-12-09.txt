@@ -7,3 +7,4 @@ EXP-0175 octree configs/experiments/EXP-0175_test_A_cone_ray.yaml
 EXP-0173 lattice configs/lattice/EXP-0173_lattice_intra_combo.yaml
 EXP-0174 lattice configs/lattice/EXP-0174_lattice_chain_control.yaml
 EXP-0177 lattice configs/lattice/EXP-0177_lattice_test_inter.yaml
+EXP-0178 octree configs/experiments/EXP-0178_dev_A_cone_ray_prev.yaml

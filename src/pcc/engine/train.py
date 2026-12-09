@@ -183,7 +183,8 @@ def run_training(cfg: dict, use_wandb: bool = True) -> Path:
         from pcc.lattice.data import sensor_for
 
         with_fire = str(dcfg.get("sensor")) == "fire"      # EXP-0147: also the nominal firing azimuths (ray prior)
-        sensor_fn = lambda path, rot=0.0: sensor_for(path, rot, with_fire)  # noqa: E731
+        with_prev = bool(dcfg.get("prev_scan", False))      # HB-133: the previous scan and the relative pose
+        sensor_fn = lambda path, rot=0.0: sensor_for(path, rot, with_fire, with_prev)  # noqa: E731
     log_every, val_every = int(tcfg.get("log_every", 100)), int(tcfg.get("val_every", 5000))
     ckpt_every = int(tcfg.get("ckpt_every", 5000))
     val_posq = [float(q) for q in cfg.get("val", {}).get("posq", [4, 16, 64])]

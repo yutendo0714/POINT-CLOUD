@@ -1,0 +1,107 @@
+"""Previous-scan prior for the octree's fine levels (HB-133, 2026-12-09): the temporal acquisition graph (L18) as the
+octree counterpart of the lattice coder's temporal slots (EXP-0159 / 0162, -2.5..-5%) - inter coding.
+
+Side information per scan: the relative pose T (previous velodyne frame -> this one; 6 numbers - the ground truth on
+00-10, the encoder's ICP estimate on 11-21, pcc.lattice.data.rel_pose). The decoder has the previous scan decoded at the
+same posQ: its voxel centres, moved by T and by the training augmentation's rotation (the cloud the model sees is the
+scan rotated by rot), are requantised to this scan's voxels. For each node of a level: how many distinct previous
+voxels fall in each of its 8 children, in each child's 3 x 3 x 3 neighbourhood of child cells (a smoother cue: the
+samples move with the car, so at fine cells the previous surface rarely hits the same cell - posQ 16, 16 mm
+children: P(present | occupied) 0.016 vs 0.010 empty, 2026-12-09) and in the 26 neighbouring nodes (all log1p) ->
+17 features -> MLP -> added to the node features (zero-initialised last layer, own RNG stream: a from-scratch run with the prior
+starts every shared weight exactly as the run without it, ADR-0005).
+
+level.cache["sensor"] must carry "prev" ((M, 3) float, the previous scan in metres, its own frame) and "T" (4 x 4);
+without them (first scan, no pose) the features are zero.
+"""
+from __future__ import annotations
+
+import math
+
+import torch
+import torch.nn as nn
+
+OFF_MM = 131072.0
+_NB26 = [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1) if (i, j, k) != (0, 0, 0)]
+
+
+def _pack(c: torch.Tensor) -> torch.Tensor:
+    c = c.long()
+    return (c[:, 0] << 42) | (c[:, 1] << 21) | c[:, 2]
+
+
+def _lookup(keys_sorted: torch.Tensor, counts: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
+    if len(keys_sorted) == 0:
+        return torch.zeros(len(q), dtype=torch.float32, device=q.device)
+    i = torch.searchsorted(keys_sorted, q).clamp(max=len(keys_sorted) - 1)
+    hit = keys_sorted[i] == q
+    return torch.where(hit, counts[i].float(), torch.zeros_like(counts[i].float()))
+
+
+N_FEAT = 17
+
+
+def prev_features(coords: torch.Tensor, scale: int, posq: float, sensor: dict) -> torch.Tensor:
+    """(N, 17) float32 features of the nodes with integer coords `coords` at `scale` finest voxels."""
+    dev = coords.device
+    N = len(coords)
+    out = torch.zeros(N, N_FEAT, dtype=torch.float32, device=dev)
+    prev, T = sensor.get("prev"), sensor.get("T")
+    half = scale // 2
+    if prev is None or T is None or len(prev) == 0 or half < 1:
+        return out
+    P = torch.as_tensor(prev, dtype=torch.float64, device=dev)
+    v = torch.unique(torch.round((P * 1000.0 + OFF_MM) / posq), dim=0)           # the decoded previous scan
+    cen = (v * posq - OFF_MM) / 1000.0
+    Tm = torch.as_tensor(T, dtype=torch.float64, device=dev)
+    x = cen @ Tm[:3, :3].T + Tm[:3, 3]
+    rot = float(sensor.get("rot", 0.0))
+    if rot != 0.0:                                                                  # into the frame the model sees
+        cr, sr = math.cos(rot), math.sin(rot)
+        R = torch.tensor([[cr, -sr, 0.0], [sr, cr, 0.0], [0.0, 0.0, 1.0]], dtype=torch.float64, device=dev)
+        x = x @ R.T
+    vm = torch.unique(torch.round((x * 1000.0 + OFF_MM) / posq).long(), dim=0)      # this scan's finest voxels
+    vm = vm[(vm >= 0).all(1)]
+    node = torch.div(vm, scale, rounding_mode="floor")
+    child = torch.div(vm, half, rounding_mode="floor") - 2 * node
+    cidx = child[:, 0] * 4 + child[:, 1] * 2 + child[:, 2]
+    kc, cc = torch.unique(_pack(node) * 8 + cidx, return_counts=True)
+    kn, cn = torch.unique(_pack(node), return_counts=True)
+    kh, ch = torch.unique(_pack(torch.div(vm, half, rounding_mode="floor")), return_counts=True)   # child cells
+    nk = _pack(coords)
+    c2 = coords.long() * 2
+    for ci in range(8):
+        out[:, ci] = torch.log1p(_lookup(kc, cc, nk * 8 + ci))
+        cell = c2 + torch.tensor([ci // 4, (ci // 2) % 2, ci % 2], device=dev)
+        acc = torch.zeros(N, dtype=torch.float32, device=dev)
+        for off in [(0, 0, 0)] + _NB26:
+            acc = acc + _lookup(kh, ch, _pack(cell + torch.tensor(off, device=dev)))
+        out[:, 8 + ci] = torch.log1p(acc)
+    tot = torch.zeros(N, dtype=torch.float32, device=dev)
+    for off in _NB26:
+        tot = tot + _lookup(kn, cn, _pack(coords.long() + torch.tensor(off, device=dev)))
+    out[:, 16] = torch.log1p(tot)
+    return out
+
+
+class PrevPrior(nn.Module):
+    def __init__(self, channels: int, hidden: int = 64):
+        super().__init__()
+        d_in = N_FEAT
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(0x9EE7 + d_in)
+            self.mlp = nn.Sequential(nn.Linear(d_in, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(),
+                                     nn.Linear(hidden, channels))
+        nn.init.zeros_(self.mlp[-1].weight)
+        nn.init.zeros_(self.mlp[-1].bias)
+
+    def forward(self, x: torch.Tensor, level) -> torch.Tensor:
+        sensor = level.cache.get("sensor")
+        if sensor is None or level.posq is None or sensor.get("prev") is None:
+            return x
+        f = level.cache.get("prev_feats")
+        if f is None:
+            with torch.no_grad():
+                f = prev_features(level.coords, level.scale, float(level.posq), sensor)
+            level.cache["prev_feats"] = f
+        return x + self.mlp(f.to(x.dtype)).to(x.dtype)
