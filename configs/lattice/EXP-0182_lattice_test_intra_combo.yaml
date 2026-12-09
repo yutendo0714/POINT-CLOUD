@@ -1,0 +1,14 @@
+base: configs/lattice/EXP-0173_lattice_intra_combo.yaml
+exp_id: EXP-0182
+description: "Test protocol (ADR-0014) of the intra combination EXP-0173 (0161 + physical-hypothesis components + the neighbours' surprise under 0143; dev: -1.6 / -1.9 / -2.1% vs 0161): trained on SemanticKITTI 00-10 at the five rates, evaluated once at the end on 11-21 every 10th scan (2,045 frames). Pair: EXP-0169 (0161's form on the same protocol). The surprise base (0143) is dev-trained (no test frames; posQ 8 / 32 are between its training rates)."
+tags: [HB-87, HB-114, HB-115, lattice, intra, combo, test-protocol, ADR-0014]
+data:
+  train_seqs: train
+  val_seqs: test
+  val_stride: 10
+  val_max_frames: 100000
+train:
+  posq: [4, 8, 16, 32, 64]
+  val_every: 40000
+val:
+  posq: [4, 8, 16, 32, 64]

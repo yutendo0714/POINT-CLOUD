@@ -28,3 +28,4 @@
 [submodule "third_party/AnyPcc"]
 	path = third_party/AnyPcc
 	url = https://github.com/Wangkkklll/AnyPcc
+	ignore = dirty

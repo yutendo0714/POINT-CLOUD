@@ -29,3 +29,6 @@ data/*
 .vscode/
 .idea/
 .DS_Store
+
+# runtime state of the file-driven GPU queue
+scripts/exp/*.started

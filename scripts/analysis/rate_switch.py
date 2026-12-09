@@ -35,8 +35,14 @@ def key(path: str) -> str:
 
 
 def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--lattice", default="EXP-0169", help="lattice run with eval_final.json on the test frames")
+    ap.add_argument("--octree", default="outputs/runs/EXP-0172/per_frame.csv", help="octree per-frame csv")
+    ap.add_argument("--tag", default="summary_413")
+    args = ap.parse_args()
     files10 = lidar.semantickitti_files(ROOT / "data" / "semantickitti", resolve_seqs("test"), 10)
-    ev = json.loads((ROOT / "outputs/runs/EXP-0169/eval_final.json").read_text())["val"]
+    ev = json.loads((ROOT / "outputs/runs" / args.lattice / "eval_final.json").read_text())["val"]
     lat = {}
     for q in RATES:
         pf = ev[f"{q:g}"]["per_frame"]
@@ -45,8 +51,10 @@ def main():
             lat[(key(f), q)] = v
     side = {key(r["file"]): (r["lat2"], r["header_bpp"])
             for r in json.loads((ROOT / "outputs/runs/ANA-steps-graph/lat2_test413.json").read_text())}
-    oct_ = pd.read_csv(ROOT / "outputs/runs/EXP-0172/per_frame.csv")
+    oct_ = pd.read_csv(ROOT / args.octree)
     elic = pd.read_csv(ROOT / "outputs/runs/EXP-0009/per_frame.csv")
+    anyp = json.loads((ROOT / "outputs/runs/EXP-0170/test413.json").read_text())
+    anyd = {(key(r["file"]), int(r["posq"])): r["bpp"] for r in anyp}
     octd = {(key(f), int(q)): b + SIDE_OCT for f, q, b in zip(oct_["file"], oct_["posq"], oct_["bpp"])}
     elicd = {(key(f), int(q)): b for f, q, b in zip(elic["file"], elic["posq"], elic["bpp"])}
     frames = sorted(side)
@@ -55,22 +63,25 @@ def main():
         L = np.array([lat[(f, q)] + side[f][0] + side[f][1] + ESC[q] for f in frames])
         O = np.array([octd[(f, q)] for f in frames])
         E = np.array([elicd[(f, q)] for f in frames])
-        n = np.array([1.0 for _ in frames])
-        rows.append(dict(posq=q, frames=len(frames), elic=E.mean(), lattice=L.mean(), octree=O.mean(),
+        AP = np.array([anyd[(f, q)] for f in frames])
+        rows.append(dict(posq=q, frames=len(frames), elic=E.mean(), anypcc=AP.mean(), lattice=L.mean(), octree=O.mean(),
                          per_rate=min(L.mean(), O.mean()), per_frame=np.minimum(L, O).mean() + 1.0 / 120000,
                          lattice_share=float((L < O).mean())))
     df = pd.DataFrame(rows)
-    for c in ("lattice", "octree", "per_rate", "per_frame"):
-        r = df[c] / df["elic"]
-        df[c + "_vs_elic"] = 100 * (r - 1)
-        bd = 100 * (math.exp(np.log(r).mean()) - 1)
-        print(f"{c:10s}: " + " / ".join(f"{v:.3f}" for v in df[c]) + "  vs ELiC " +
-              " / ".join(f"{v:+.1f}%" for v in df[c + '_vs_elic']) + f"  BD {bd:+.1f}%")
+    for c in ("anypcc", "lattice", "octree", "per_rate", "per_frame"):
+        for base in ("elic", "anypcc"):
+            if c == base:
+                continue
+            r = df[c] / df[base]
+            df[f"{c}_vs_{base}"] = 100 * (r - 1)
+            bd = 100 * (math.exp(np.log(r).mean()) - 1)
+            print(f"{c:10s} vs {base:6s}: " + " / ".join(f"{v:.3f}" for v in df[c]) + "  " +
+                  " / ".join(f"{v:+.1f}%" for v in df[f'{c}_vs_{base}']) + f"  BD {bd:+.1f}%")
     print("official ELiC: " + " / ".join(f"{v:.3f}" for v in df["elic"]))
     print("frames where the lattice is smaller: " + " / ".join(f"{v:.2f}" for v in df["lattice_share"]))
     out = ROOT / "outputs/runs/ANA-rate-switch"
     out.mkdir(parents=True, exist_ok=True)
-    df.to_csv(out / "summary_413.csv", index=False)
+    df.to_csv(out / f"{args.tag}.csv", index=False)
 
 
 if __name__ == "__main__":
