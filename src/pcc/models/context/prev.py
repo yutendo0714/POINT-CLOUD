@@ -30,6 +30,36 @@ def _pack(c: torch.Tensor) -> torch.Tensor:
     return (c[:, 0] << 42) | (c[:, 1] << 21) | c[:, 2]
 
 
+def _unpack(k: torch.Tensor) -> torch.Tensor:
+    m = (1 << 21) - 1
+    return torch.stack([k >> 42, (k >> 21) & m, k & m], 1)
+
+
+def prev_voxels(sensor: dict, posq: float, device) -> torch.Tensor:
+    """The previous scan's voxels in this scan's model frame at posq: (M, 3) int64, distinct; cached in the sensor dict
+    (shared by all levels). 1-D unique on packed keys (torch.unique(dim=0) on ~1e5 rows made a training step ~5x slower
+    on the GPU, EXP-0178's first start, 2026-12-09)."""
+    cache = sensor.setdefault("_prev_vm", {})
+    key = (float(posq), str(device))
+    if key in cache:
+        return cache[key]
+    P = torch.as_tensor(sensor["prev"], dtype=torch.float64, device=device)
+    v = _unpack(torch.unique(_pack(torch.round((P * 1000.0 + OFF_MM) / posq))))      # the decoded previous scan
+    cen = (v.double() * posq - OFF_MM) / 1000.0
+    Tm = torch.as_tensor(sensor["T"], dtype=torch.float64, device=device)
+    x = cen @ Tm[:3, :3].T + Tm[:3, 3]
+    rot = float(sensor.get("rot", 0.0))
+    if rot != 0.0:                                                                  # into the frame the model sees
+        cr, sr = math.cos(rot), math.sin(rot)
+        R = torch.tensor([[cr, -sr, 0.0], [sr, cr, 0.0], [0.0, 0.0, 1.0]], dtype=torch.float64, device=device)
+        x = x @ R.T
+    vm = torch.round((x * 1000.0 + OFF_MM) / posq).long()
+    vm = vm[(vm >= 0).all(1)]
+    vm = _unpack(torch.unique(_pack(vm)))                                            # this scan's finest voxels
+    cache[key] = vm
+    return vm
+
+
 def _lookup(keys_sorted: torch.Tensor, counts: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
     if len(keys_sorted) == 0:
         return torch.zeros(len(q), dtype=torch.float32, device=q.device)
@@ -50,18 +80,7 @@ def prev_features(coords: torch.Tensor, scale: int, posq: float, sensor: dict) -
     half = scale // 2
     if prev is None or T is None or len(prev) == 0 or half < 1:
         return out
-    P = torch.as_tensor(prev, dtype=torch.float64, device=dev)
-    v = torch.unique(torch.round((P * 1000.0 + OFF_MM) / posq), dim=0)           # the decoded previous scan
-    cen = (v * posq - OFF_MM) / 1000.0
-    Tm = torch.as_tensor(T, dtype=torch.float64, device=dev)
-    x = cen @ Tm[:3, :3].T + Tm[:3, 3]
-    rot = float(sensor.get("rot", 0.0))
-    if rot != 0.0:                                                                  # into the frame the model sees
-        cr, sr = math.cos(rot), math.sin(rot)
-        R = torch.tensor([[cr, -sr, 0.0], [sr, cr, 0.0], [0.0, 0.0, 1.0]], dtype=torch.float64, device=dev)
-        x = x @ R.T
-    vm = torch.unique(torch.round((x * 1000.0 + OFF_MM) / posq).long(), dim=0)      # this scan's finest voxels
-    vm = vm[(vm >= 0).all(1)]
+    vm = prev_voxels(sensor, posq, dev)
     node = torch.div(vm, scale, rounding_mode="floor")
     child = torch.div(vm, half, rounding_mode="floor") - 2 * node
     cidx = child[:, 0] * 4 + child[:, 1] * 2 + child[:, 2]
