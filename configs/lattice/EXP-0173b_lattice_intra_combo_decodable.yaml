@@ -1,0 +1,4 @@
+base: configs/lattice/EXP-0173_lattice_intra_combo.yaml
+exp_id: EXP-0173b
+description: "EXP-0173 with the decodable neighbour-surprise feature (2026-12-10): the base model's bits of each point computed from its decoded voxel centre, not its true position (the decoder has only the voxel; the earlier feature differed from the decodable one by 1 / 5 / 22% of its mean at posQ 4 / 16 / 64 - a sub-voxel leak). Same seed, data order and budget as 0161 / 0173; the clean dev measurement of the intra combination."
+tags: [HB-87, HB-114, HB-115, lattice, intra, combo, decodable]

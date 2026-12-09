@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from pcc.data import lidar  # noqa: E402
 from pcc.lattice.context import build_context  # noqa: E402
 from pcc.lattice.data import LatticeFrames, collate, full_lattice_only  # noqa: E402
-from pcc.lattice.model import LatticeRangeModel  # noqa: E402
+from pcc.lattice.model import OFF_MM, LatticeRangeModel  # noqa: E402
 from pcc.utils.tracking import init_wandb  # noqa: E402
 
 SEQS = {"dev_train": lidar.KITTI_DEV_TRAIN, "dev_val": lidar.KITTI_DEV_VAL, "train": lidar.KITTI_TRAIN,
@@ -102,10 +102,14 @@ def with_feedback(ctx: dict, fb, batch: dict | None = None, q: float | None = No
         return ctx
     base, kw = fb
     with torch.no_grad():
-        if ctx_kw is None or kw == ctx_kw:
-            bits = base(ctx).float()                              # same context as the base model
+        if batch is None or q is None:
+            bits = base(ctx).float()                              # legacy (EXP-0157 / 0163 / 0173): true positions
         else:
-            bits = base(build_context(batch, q, **kw)).float()
+            # 2026-12-10: the base model's bits of a point from its decoded voxel centre, not the true position - the
+            # decoder has only the voxel (the earlier form leaked the neighbours' sub-voxel position). EXP-0182 on.
+            dec = dict(batch)
+            dec["p"] = (torch.round((batch["p"] * 1000.0 + OFF_MM) / q) * q - OFF_MM) / 1000.0
+            bits = base(build_context(dec, q, **kw)).float()
     N = bits.shape[0]
     nb = ctx["nb"]
     inside = nb < N
