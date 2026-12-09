@@ -85,6 +85,9 @@ def main():
     ap.add_argument("--posq", type=float, default=4.0)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--check-only", action="store_true")
+    ap.add_argument("--crop", type=float, default=0.5, help="train on a random azimuth sector of this fraction of the "
+                    "scan (the full scan at 64 channels / kernel 5 needed > 11 GB, OOM next to another job)")
+    ap.add_argument("--amp", action="store_true", help="fp16 autocast for the forward (bits in fp32)")
     args = ap.parse_args()
     out = ROOT / "outputs/runs" / args.exp_id
     out.mkdir(parents=True, exist_ok=True)
@@ -103,11 +106,13 @@ def main():
     rng = random.Random(args.seed)
     order = [rng.randrange(len(files)) for _ in range(args.steps)]
     rots = [rng.random() * 2 * math.pi for _ in range(args.steps)]
+    crops = [rng.random() * 2 * math.pi for _ in range(args.steps)]
     new = [p for n, p in model.named_parameters() if n.startswith("cone_mlp.")]
     old = [p for n, p in model.named_parameters() if not n.startswith("cone_mlp.")]
     groups = [{"params": old, "lr": args.lr}] + ([{"params": new, "lr": args.lr_new}] if new else [])
     opt = torch.optim.Adam(groups)
     base_lrs = [g["lr"] for g in opt.param_groups]
+    scaler = torch.cuda.amp.GradScaler(enabled=args.amp)
     run = init_wandb(args.exp_id, job_type="train", group="M5-anypcc",
                      config=dict(vars(args), base="AnyPcc official KITTI weights (best_model_UCM_kitti.pt)"))
     model.train()
@@ -117,16 +122,24 @@ def main():
         f = files[order[step]]
         for g, b in zip(opt.param_groups, base_lrs):
             g["lr"] = b * 0.5 * (1 + math.cos(math.pi * step / args.steps))
-        xyz = rotate(lidar.read_points(f).astype(np.float64), rots[step])
+        xyz0 = lidar.read_points(f).astype(np.float64)
+        n_in = len(xyz0)
+        if args.crop < 1.0:                       # a random azimuth sector (absolute coordinates kept: cone features valid)
+            az = np.mod(np.arctan2(xyz0[:, 1], xyz0[:, 0]) - crops[step], 2 * math.pi)
+            xyz0 = xyz0[az < args.crop * 2 * math.pi]
+        xyz = rotate(xyz0, rots[step])
         C = voxels(xyz, args.posq)
         x = SparseTensor(coords=C.cuda(), feats=torch.ones(len(C), 1, device="cuda"))
         sensor = sensor_for(f, rots[step]) if args.cone else None
-        bits = model(x, sensor=sensor, posq=args.posq, return_bits=True)
-        loss = bits / len(xyz)                # bits per input point (as the evaluation)
+        with torch.autocast("cuda", dtype=torch.float16, enabled=args.amp):
+            bits = model(x, sensor=sensor, posq=args.posq, return_bits=True)
+        loss = bits.float() / max(len(xyz), 1)    # bits per input point of the trained part (as the evaluation)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        scaler.scale(loss).backward()
+        scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step()
+        scaler.step(opt)
+        scaler.update()
         ema = float(loss) if ema is None else 0.99 * ema + 0.01 * float(loss)
         if (step + 1) % 100 == 0:
             print(f"[ft] step {step + 1} bpp {float(loss):.4f} ema {ema:.4f} lr {opt.param_groups[0]['lr']:.2e} "

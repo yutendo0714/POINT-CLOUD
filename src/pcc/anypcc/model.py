@@ -47,7 +47,7 @@ from pcc.models.context.cone import cone_features  # noqa: E402
 
 
 def _bits(prob: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
-    return torch.sum(torch.clamp(-torch.log2(prob.gather(1, gt.long()) + 1e-10), 0, 50))
+    return torch.sum(torch.clamp(-torch.log2(prob.float().gather(1, gt.long()) + 1e-10), 0, 50))
 
 
 class UCMCone(UCM_Context_Model):
