@@ -16,6 +16,8 @@ EXP-0184r cmd scripts/exp/jobs/EXP-0184r_real.sh
 EXP-0182 lattice configs/lattice/EXP-0182_lattice_test_intra_combo.yaml
 EXP-0173b lattice configs/lattice/EXP-0173b_lattice_intra_combo_decodable.yaml
 EXP-0191 lattice configs/lattice/EXP-0191_lattice_test_center_split.yaml
+EXP-0192 lattice configs/lattice/EXP-0192_lattice_test_combo_center.yaml
+EXP-0193 lattice configs/lattice/EXP-0193_lattice_test_inter_center.yaml
 EXP-0185 cmd scripts/exp/jobs/EXP-0185_anypcc_cone_20k.sh
 EXP-0186 cmd scripts/exp/jobs/EXP-0186_anypcc_cone_prev_render.sh
 EXP-0186r cmd scripts/exp/jobs/EXP-0186r_real.sh

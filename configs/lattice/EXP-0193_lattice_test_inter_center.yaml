@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0177_lattice_test_inter.yaml
+exp_id: EXP-0193
+description: "HB-145 on the inter system model: EXP-0177 (test protocol, previous-scan slots, ICP poses on 11-21) with the voxel-centre split (EXP-0191: -6 to -7% training loss vs 0169 at the same steps). Everything else as 0177; final evaluation on 11-21 every 10th scan."
+tags: [HB-145, HB-119, lattice, inter, test-protocol]
+model:
+  split: center

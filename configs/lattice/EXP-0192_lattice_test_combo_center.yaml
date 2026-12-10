@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0182_lattice_test_intra_combo.yaml
+exp_id: EXP-0192
+description: "HB-145 on the intra system model: EXP-0182 (test protocol, 0161 + physical hypotheses + the neighbours' surprise under 0143, decodable) with the voxel-centre split. EXP-0191 (0169 + the centre split) trained 6-7% below 0169 at the same steps. Everything else as 0182 (seed, data order, budget, the surprise base 0143); final evaluation on 11-21 every 10th scan."
+tags: [HB-145, HB-114, HB-115, lattice, intra, combo, test-protocol]
+model:
+  split: center
