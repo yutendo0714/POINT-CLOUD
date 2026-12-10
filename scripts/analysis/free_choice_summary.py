@@ -5,10 +5,11 @@ encoder's value of a frame is its real run when there is one, else the same run'
 the coded steps + the header (the real plain runs were +0.1% above that on 11 / 000250, posQ 32 / 64).
 Prints a markdown table per frame and rate, the mean relative change per rate (the --lattice-scale of rate_switch.py).
 
-  python scripts/analysis/free_choice_summary.py
+  python scripts/analysis/free_choice_summary.py [--run EXP-0191]
 """
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
@@ -18,11 +19,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run", default="EXP-0169", help="the lattice model (rows before 2026-12-10 20:20 carry no run: "
+                    "free0182_* files are EXP-0182, the others EXP-0169)")
+    args = ap.parse_args()
     rows = []
     for f in sorted((ROOT / "outputs/runs/EXP-0189").glob("*.json")):
         if f.name.startswith("free_est"):
             continue
-        rows += json.loads(f.read_text())
+        for r in json.loads(f.read_text()):
+            r.setdefault("run", "EXP-0182" if f.name.startswith("free0182_") else "EXP-0169")
+            rows.append(r)
+    rows = [r for r in rows if r["run"] == args.run]
     free = {(r["seq"], r["frame"], int(r["posq"])): r for r in rows if r.get("free")}
     plain = {(r["seq"], r["frame"], int(r["posq"])): r for r in rows if not r.get("free")}
     out, rel = [], {}

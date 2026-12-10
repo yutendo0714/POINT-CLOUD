@@ -74,7 +74,8 @@ def main():
             else:
                 sd, lossless = {"dec_s": None}, None
             n = se["n"]
-            r = dict(frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n, lossless=lossless, bpp=8.0 * se["bytes"] / n,
+            r = dict(run=args.run, frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n, lossless=lossless,
+                     bpp=8.0 * se["bytes"] / n,
                      lat3=se.get("lat3"), escapes=se.get("escapes", 0),
                      header_bpp=8.0 * se["header_bytes"] / n,
                      steps_bpp=se["est_bits"].get("steps", 0.0) / n, range_bpp=se["est_bits"].get("range", 0.0) / n,
