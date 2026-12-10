@@ -13,6 +13,8 @@ import csv
 import json
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[3]
 SPLITS = json.loads((Path(__file__).with_name("nuscenes_splits.json")).read_text())
 
@@ -58,3 +60,34 @@ def split_files(root: str | Path, split: str, keyframes_only: bool = True, strid
     files = sorted(str(root / r["filename"]) for r in build_index(root)
                    if r["scene"] in names and (r["keyframe"] or not keyframes_only))
     return files[::stride]
+
+
+# ADR-0016 (2026-12-10): the coded points are the scene points - the ego vehicle's roof box is excluded (the returns of
+# the roof / mount and the no-return firings stored there: 20-22% of a scan; all points within 2 m of the sensor fall in
+# x +-0.68, y -1.22..1.82, z -0.94..0.01 m on 20 train scans; the box adds a margin). LIDAR_TOP frame: x right,
+# y forward, z up.
+EGO_BOX = dict(x=(-0.7, 0.7), y=(-1.3, 1.95), z=(-1.0, 0.05))
+N_RINGS = 32
+
+
+def read_scan(path: str):
+    """(xyz float64 (N, 3), ring int64 (N,), firing int64 (N,)) of the scene points of one LIDAR_TOP .pcd.bin. The file
+    holds every firing of every ring, firing-major (rings 0-31 per firing); firing = the index of the point within its
+    ring in file order (the firing index of the sensor), kept for the points that remain after the ego box is removed."""
+    raw = np.fromfile(path, dtype=np.float32).reshape(-1, 5)
+    xyz = raw[:, :3].astype(np.float64)
+    ring = raw[:, 4].astype(np.int64)
+    firing = np.zeros(len(ring), dtype=np.int64)
+    for k in range(N_RINGS):
+        idx = np.where(ring == k)[0]
+        firing[idx] = np.arange(len(idx))
+    b = EGO_BOX
+    ego = ((xyz[:, 0] >= b["x"][0]) & (xyz[:, 0] <= b["x"][1]) & (xyz[:, 1] >= b["y"][0]) & (xyz[:, 1] <= b["y"][1])
+           & (xyz[:, 2] >= b["z"][0]) & (xyz[:, 2] <= b["z"][1]))
+    keep = ~ego
+    return xyz[keep], ring[keep], firing[keep]
+
+
+def firings_per_ring(path: str) -> int:
+    raw = np.fromfile(path, dtype=np.float32).reshape(-1, 5)
+    return int(np.bincount(raw[:, 4].astype(np.int64), minlength=N_RINGS).max())

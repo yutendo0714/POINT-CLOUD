@@ -103,3 +103,27 @@ def fit_sensor(p: np.ndarray, laser: np.ndarray, sub: int = 12, K: int | None = 
         res = np.abs(cone_residual(q, ls, a, c))
         a, c = cone_fit(rho, q[:, 2], ls, K, w=np.minimum(1.0, 1e-4 / np.maximum(res, 1e-12)))
     return m, a, c
+
+
+def fit_sensor_times(p: np.ndarray, laser: np.ndarray, t: np.ndarray, K: int, sub: int = 3):
+    """fit_sensor with explicit per-point times t (fractions of the sweep; nuScenes, ADR-0016: from the firing index,
+    reference at the sweep end, t = firing / n_firings - 1 in [-1, 0)). Returns m (6,), a (K,), c (K,) with
+    p_file = R(t w) p_sensor + t v (yaw rate left at 0, as fit_sensor)."""
+    from scipy.optimize import least_squares
+
+    ps, ls, ts = p[::sub], laser[::sub], t[::sub]
+
+    def fun(m5):
+        q = undo_motion(np.r_[m5, 0.0], ps, ts)
+        a, c = cone_fit(np.hypot(q[:, 0], q[:, 1]), q[:, 2], ls, K)
+        return cone_residual(q, ls, a, c)
+
+    r = least_squares(fun, np.zeros(5), loss="soft_l1", f_scale=2e-4, x_scale=0.1, diff_step=1e-6, max_nfev=200)
+    m = np.r_[r.x, 0.0]
+    q = undo_motion(m, p, t)
+    rho = np.hypot(q[:, 0], q[:, 1])
+    a, c = cone_fit(rho, q[:, 2], laser, K)
+    for _ in range(3):                                   # robust refit of the cones (IRLS, Huber at 0.1 mrad)
+        res = np.abs(cone_residual(q, laser, a, c))
+        a, c = cone_fit(rho, q[:, 2], laser, K, w=np.minimum(1.0, 1e-4 / np.maximum(res, 1e-12)))
+    return m, a, c
