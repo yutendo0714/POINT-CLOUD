@@ -120,3 +120,58 @@ def cue_voxels(sensor: dict, posq: float, device, mode: str = "render") -> torch
     vm = _unpack(torch.unique(_pack(vm))) if len(vm) else vm
     cache[key] = vm
     return vm
+
+
+def render_prev_torch(prev_dec: torch.Tensor, pm: torch.Tensor, pa: torch.Tensor, pc: torch.Tensor, T: torch.Tensor,
+                      m: torch.Tensor, a: torch.Tensor, c: torch.Tensor, nbins: int = 2048, rel_gap: float = 0.3,
+                      abs_gap: float = 0.6, max_dr: int = 3) -> torch.Tensor:
+    """render_prev on torch tensors (float64, any device; for the lattice's temporal slots inside build_context, where
+    the previous scan is decoded at the step's posQ). Same points as render_prev (order may differ)."""
+    from pcc.lattice.context import tproxy as tproxy_t, undo_motion as undo_motion_t
+    dev = prev_dec.device
+    if len(prev_dec) < 2:
+        return torch.zeros(0, 3, dtype=torch.float64, device=dev)
+    qp = undo_motion_t(pm[None].expand(len(prev_dec), -1), prev_dec)            # previous sensor frame
+    okp = torch.isfinite(pa) & torch.isfinite(pc)
+    ap, cp = pa[okp], pc[okp]
+    K = len(ap)
+    rho_p = torch.hypot(qp[:, 0], qp[:, 1])
+    lp = (qp[:, 2:3] - (ap[None] * rho_p[:, None] + cp[None])).abs().argmin(1)
+    rank = torch.empty(K, dtype=torch.int64, device=dev)
+    rank[torch.argsort(ap)] = torch.arange(K, device=dev)
+    col = torch.floor((torch.atan2(qp[:, 1], qp[:, 0]) + math.pi) / (2 * math.pi) * nbins).long() % nbins
+    cell = rank[lp] * nbins + col
+    o = torch.argsort(rho_p, stable=True)
+    o = o[torch.argsort(cell[o], stable=True)]                                     # by cell, front-most first
+    cs = cell[o]
+    first = torch.ones(len(o), dtype=torch.bool, device=dev)
+    first[1:] = cs[1:] != cs[:-1]
+    keep = o[first]
+    grid = torch.full((K * nbins,), -1, dtype=torch.int64, device=dev)
+    grid[cell[keep]] = keep
+    r0, b0 = cell[keep] // nbins, cell[keep] % nbins
+    i2 = torch.full((len(keep),), -1, dtype=torch.int64, device=dev)
+    for dr in range(1, max_dr + 1):
+        for db in (0, -1, 1):
+            rr, bb = r0 + dr, (b0 + db) % nbins
+            cand = torch.where(rr < K, grid[rr.clamp(max=K - 1) * nbins + bb], torch.full_like(rr, -1))
+            take = (i2 < 0) & (cand >= 0)
+            i2 = torch.where(take, cand, i2)
+    ok = i2 >= 0
+    i1, i2 = keep[ok], i2[ok]
+    r1, r2 = rho_p[i1], rho_p[i2]
+    ok = (r1 - r2).abs() <= torch.clamp(rel_gap * torch.minimum(r1, r2), min=abs_gap)
+    i1, i2 = i1[ok], i2[ok]
+    x = prev_dec @ T[:3, :3].T + T[:3, 3]
+    x1, x2 = x[i1], x[i2]
+    okc = torch.isfinite(a) & torch.isfinite(c)
+    a_, c_ = a[okc], c[okc]
+
+    def height(y):
+        qy = undo_motion_t(m[None].expand(len(y), -1), y)
+        return qy[:, 2:3] - (a_[None] * torch.hypot(qy[:, 0], qy[:, 1])[:, None] + c_[None])
+
+    g1, g2 = height(x1), height(x2)
+    e, k = torch.nonzero((g1 > 0) != (g2 > 0), as_tuple=True)
+    lam = g1[e, k] / (g1[e, k] - g2[e, k])
+    return x1[e] + lam[:, None] * (x2[e] - x1[e])

@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0193_lattice_test_inter_center.yaml
+exp_id: EXP-0194
+description: "HB-143 on the inter lattice: EXP-0193 (0177 + the voxel-centre split) with the previous-scan slots taken from the previous scan rendered from this scan's sensor (its acquisition graph's vertical edges cut by this scan's cones) instead of the raw moved points. First pass (08): the rendered points are closer to this scan's returns (median 48 vs 64 mm; where a crude intra prediction misses by > 0.3 m, 140 vs 211 mm); valid slots 0.81 vs 0.86 (no rendering where no edge crosses the cone). Everything else as 0193; final evaluation on 11-21 every 10th scan (ICP poses)."
+tags: [HB-143, HB-145, HB-119, lattice, inter, test-protocol]
+model:
+  temporal_render: true

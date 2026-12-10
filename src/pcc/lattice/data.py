@@ -12,7 +12,7 @@ from pcc.lattice.sensor import read_lattice, tproxy, undo_motion
 
 CACHE = Path(__file__).resolve().parents[3] / "outputs" / "cache" / "kitti_sensor"
 REPO = Path(__file__).resolve().parents[3]
-FRAME_KEYS = ("T", "mF", "ca", "cc", "th0F")       # per-frame entries (stacked by collate, not concatenated)
+FRAME_KEYS = ("T", "mF", "ca", "cc", "th0F", "pmF", "paF", "pcF", "caF", "ccF")   # per-frame entries (stacked)
 
 
 def est_rel_pose(seq: str, i: int) -> np.ndarray | None:
@@ -134,6 +134,17 @@ class LatticeFrames(torch.utils.data.Dataset):
                     th0F[k] = d["th0"][sel[0]]
             d.update(T=T, mF=np.asarray(m, dtype=np.float64), ca=np.nan_to_num(np.asarray(a[:K], dtype=np.float64)),
                      cc=np.nan_to_num(np.asarray(c[:K], dtype=np.float64)), th0F=th0F)
+            # the previous scan's own side information (sent with it): motion and cones, for the rendered temporal slots
+            # (HB-143, build_context(temporal_render=True)); NaN cones = unusable (the slots fall back to the raw points)
+            j = int(Path(f).stem) - 1
+            if len(d["pp"]) and j >= 0:
+                pm, pa, pc = self.sensor(str(prev))
+                pa = np.asarray(pa[:K], dtype=np.float64)
+                pc = np.asarray(pc[:K], dtype=np.float64)
+            else:
+                pm, pa, pc = np.zeros(6), np.full(K, np.nan), np.full(K, np.nan)
+            d.update(pmF=np.asarray(pm, dtype=np.float64), paF=pa, pcF=pc,
+                     caF=np.asarray(a[:K], dtype=np.float64), ccF=np.asarray(c[:K], dtype=np.float64))
         return {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in d.items()}
 
 

@@ -51,7 +51,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8,
                   order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins",
                   selfsim: bool = False, hyp: bool = False, temporal: int = 0, lateral: bool = False,
-                  azpred: str = "median", return_internal: bool = False, split: str = "point") -> dict:
+                  azpred: str = "median", return_internal: bool = False, split: str = "point",
+                  temporal_render: bool = False) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -226,6 +227,25 @@ def build_context(b: dict, posq: float, prev: int = 4,
             cpp = (vpp * posq - OFF_MM) / 1000.0                         # decoded previous scan, its own frame
             Tm = b["T"][fpp]
             xpp = torch.einsum("nij,nj->ni", Tm[:, :3, :3], cpp) + Tm[:, :3, 3]
+            if temporal_render and "paF" in b:
+                # HB-143 (2026-12-10): the slots come from the previous scan rendered from this scan's sensor (its
+                # acquisition graph's vertical edges cut by this scan's cones: points where this scan's lasers meet the
+                # previous surface) instead of the raw moved points; frames without usable cones keep the raw points
+                from pcc.models.context.render import render_prev_torch
+                xs, fs = [], []
+                for f_ in range(b["T"].shape[0]):
+                    sel = fpp == f_
+                    rend = None
+                    if bool(sel.any()) and int(torch.isfinite(b["paF"][f_]).sum()) >= 2 \
+                            and int(torch.isfinite(b["caF"][f_]).sum()) >= 2:
+                        rend = render_prev_torch(cpp[sel], b["pmF"][f_], b["paF"][f_], b["pcF"][f_], b["T"][f_],
+                                                 b["mF"][f_], b["caF"][f_], b["ccF"][f_])
+                    if rend is None or len(rend) == 0:
+                        rend = xpp[sel]
+                    xs.append(rend)
+                    fs.append(torch.full((len(rend),), f_, dtype=torch.int64, device=rend.device))
+                xpp, fpp = torch.cat(xs), torch.cat(fs)
+                Np = xpp.shape[0]
             qpp = undo_motion(b["mF"][fpp], xpp)                         # this scan's sensor frame
             rpp = torch.hypot(qpp[:, 0], qpp[:, 1])
             gpp = (qpp[:, 2:3] - (b["ca"][fpp] * rpp[:, None] + b["cc"][fpp])).abs()

@@ -68,3 +68,20 @@ def test_cue_does_not_read_this_scan():
     s2["prev_q"] = 32.0                          # the default (posq) made explicit: same cue
     b = _keys(cue_voxels(s2, 32.0, "cpu", "render"))
     assert len(a) == len(b) and bool((a == b).all())
+
+
+def test_torch_render_matches_numpy():
+    """render_prev_torch (the lattice's temporal slots) gives the same points as render_prev."""
+    from pcc.models.context.render import OFF_MM, render_prev, render_prev_torch
+    s = _sensor()
+    q = 16.0
+    v = np.unique(np.round((s["prev"] * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
+    dec = (v * q - OFF_MM) / 1000.0
+    P = render_prev(dec, s["prev_m"], s["prev_a"], s["prev_c"], s["T"], s["m"], s["a"], s["c"])
+    t = lambda x: torch.as_tensor(np.asarray(x, dtype=np.float64))  # noqa: E731
+    Q = render_prev_torch(t(dec), t(s["prev_m"]), t(s["prev_a"]), t(s["prev_c"]), t(s["T"]), t(s["m"]), t(s["a"]),
+                          t(s["c"])).numpy()
+    assert len(P) == len(Q)
+    kp = np.lexsort(np.round(P * 1e6).T)
+    kq = np.lexsort(np.round(Q * 1e6).T)
+    assert np.abs(P[kp] - Q[kq]).max() < 1e-6
