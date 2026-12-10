@@ -67,6 +67,7 @@ def main():
     ap.add_argument("--stride", type=int, default=50)
     ap.add_argument("--posq", type=int, nargs="+", default=[4, 8, 16, 32, 64])
     ap.add_argument("--check", type=int, default=5)
+    ap.add_argument("--cone-max-mm", type=float, default=128.0)
     args = ap.parse_args()
     sd = torch.load(ROOT / args.weights, map_location="cpu")
     coder = AnyPcc_CoderIntra(model_path=str(CKPT), device="cuda:0", channels=64, kernel_size=5, posQ=1,
@@ -76,7 +77,7 @@ def main():
     hidden = sd["cone_mlp.0.weight"].shape[0]
     cone_mlp = nn.Sequential(nn.Linear(18, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, 64))
     cone_mlp.load_state_dict({k[len("cone_mlp."):]: v for k, v in sd.items() if k.startswith("cone_mlp.")})
-    wrap = ConeTarget(coder.model.target_resnet, cone_mlp.cuda().eval()).cuda()
+    wrap = ConeTarget(coder.model.target_resnet, cone_mlp.cuda().eval(), max_node_mm=args.cone_max_mm).cuda()
     coder.model.target_resnet = wrap
     coder.model.eval()
     coder._model_path = None                 # never reload the upstream weights inside compress()

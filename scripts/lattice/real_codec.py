@@ -5,6 +5,8 @@ voxel set equals the input's, and compare the bytes with the model's estimate (d
   python scripts/lattice/real_codec.py --run EXP-0161 --posq 64 16 4 --frames 2 --out outputs/runs/EXP-0167/real.json
   # test protocol: the 00-10 model on one frame per test sequence
   python scripts/lattice/real_codec.py --run EXP-0169 --seqs 11 12 --frames 1 --offset 250 --posq 4 8 16 32 64 --out ...
+  # HB-144: the encoder's symbol choices (the decoder is the same)
+  python scripts/lattice/real_codec.py --run EXP-0169 --seqs 11 --frames 1 --offset 250 --posq 64 --free --out ...
 """
 from __future__ import annotations
 
@@ -37,6 +39,9 @@ def main():
     ap.add_argument("--seqs", nargs="+", default=["08"], help="sequences; --frames per sequence")
     ap.add_argument("--offset", type=int, default=0, help="first frame index in each sequence")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--free", action="store_true", help="the encoder's symbol choices (HB-144; same decoder)")
+    ap.add_argument("--decode-first", type=int, default=None,
+                    help="decode (and check losslessness) only the first N frames of each rate (encode-only after)")
     args = ap.parse_args()
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{args.run}_*.yaml"))))
     model, kw = make_model(cfg["model"])
@@ -52,7 +57,7 @@ def main():
                   [args.offset:: args.stride][: args.frames]]
     rows = []
     for q in args.posq:
-        for f in files:
+        for fi, f in enumerate(files):
             b = collate([LatticeFrames([f])[0]])
             with torch.no_grad():                                   # the model's estimate on the whole frame
                 ctx_e = build_context(b, q, **kw)
@@ -60,11 +65,14 @@ def main():
                     ctx_e = with_feedback(ctx_e, fb, b, q, kw)
                 est = model(ctx_e).double()
                 est_range, est_lat = (x.sum().item() for x in model.last_parts)
-            stream, se = codec.encode(model, kw, b, q, fb)
-            vox, sd = codec.decode(model, kw, stream, fb)
-            vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
-            vout = np.unique(vox, axis=0)
-            lossless = vin.shape == vout.shape and bool((vin == vout).all())
+            stream, se = codec.encode(model, kw, b, q, fb, free=args.free)
+            if args.decode_first is None or fi < args.decode_first:
+                vox, sd = codec.decode(model, kw, stream, fb)
+                vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
+                vout = np.unique(vox, axis=0)
+                lossless = vin.shape == vout.shape and bool((vin == vout).all())
+            else:
+                sd, lossless = {"dec_s": None}, None
             n = se["n"]
             r = dict(frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n, lossless=lossless, bpp=8.0 * se["bytes"] / n,
                      lat3=se.get("lat3"), escapes=se.get("escapes", 0),
@@ -72,7 +80,8 @@ def main():
                      steps_bpp=se["est_bits"].get("steps", 0.0) / n, range_bpp=se["est_bits"].get("range", 0.0) / n,
                      lateral_bpp=se["est_bits"].get("lateral", 0.0) / n,
                      est_range_bpp=est_range / n, est_lateral_bpp=est_lat / n,
-                     wavefront_steps=se["steps"], enc_s=se["enc_s"], dec_s=sd["dec_s"],
+                     wavefront_steps=se["steps"], enc_s=se["enc_s"], dec_s=sd["dec_s"], free=args.free,
+                     moved=se.get("moved"), resplit=se.get("resplit"),
                      peak_rss_mb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0)
             rows.append(r)
             print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}), flush=True)

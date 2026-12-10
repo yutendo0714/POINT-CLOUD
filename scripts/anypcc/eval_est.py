@@ -35,9 +35,10 @@ def main():
     ap.add_argument("--prev", choices=["raw", "render", "both"], default=None,
                     help="previous-scan prior (inter; ICP poses on 11-21; the first scan of a sequence has none)")
     ap.add_argument("--stride", type=int, default=50)
+    ap.add_argument("--cone-max-mm", type=float, default=128.0)
     ap.add_argument("--posq", type=float, nargs="+", default=[4, 8, 16, 32, 64])
     args = ap.parse_args()
-    model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev)
+    model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev, max_node_mm=args.cone_max_mm)
     if args.weights:
         model.load_state_dict(torch.load(ROOT / args.weights, map_location="cpu"))
     else:

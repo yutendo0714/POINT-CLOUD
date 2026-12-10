@@ -97,6 +97,7 @@ def main():
     ap.add_argument("--amp", action="store_true", help="fp16 autocast for the forward (bits in fp32)")
     ap.add_argument("--prev", choices=["raw", "render", "both"], default=None)
     ap.add_argument("--prev-q", default="4,8,16,32,64", help="posQ of the previous scan's decode, drawn per step")
+    ap.add_argument("--cone-max-mm", type=float, default=128.0, help="largest node (mm) that gets the cone features")
     args = ap.parse_args()
     out = ROOT / "outputs/runs" / args.exp_id
     out.mkdir(parents=True, exist_ok=True)
@@ -104,7 +105,8 @@ def main():
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
 
-    model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev).load_upstream(str(CKPT))
+    model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev,
+                    max_node_mm=args.cone_max_mm).load_upstream(str(CKPT))
     model.eval()
     model.cone, model.prev = False, None     # the check runs the upstream path (no sensor)
     check_port(model)

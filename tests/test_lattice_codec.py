@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
 
 @pytest.mark.parametrize("run", ["EXP-0161", "EXP-0173"])
 @pytest.mark.parametrize("posq", [64.0, 4.0])
-def test_roundtrip_crop(posq, run="EXP-0161"):
+def test_roundtrip_crop(posq, run):
     """EXP-0173 (2026-12-10): physical-hypothesis components and the neighbour-surprise feature (the base model's bits
     of each decoded point, stored as it is decoded)."""
     from pcc.lattice import codec
@@ -40,3 +40,33 @@ def test_roundtrip_crop(posq, run="EXP-0161"):
     vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
     assert vox.shape == vin.shape
     assert (vox == vin).all()          # same order (laser by laser, native order) and same voxels
+
+
+@pytest.mark.parametrize("posq", [64.0, 16.0])
+def test_roundtrip_crop_free(posq, run="EXP-0161"):
+    """HB-144 (2026-12-10): with the encoder's symbol choices the same decoder returns the same voxel set (returns may
+    land in other voxels of the set; every voxel keeps one) and the stream is not longer."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f])[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 300)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    s0, _ = codec.encode(model, kw, b, posq)
+    s1, st = codec.encode(model, kw, b, posq, free=True)
+    vox, _ = codec.decode(model, kw, s1)
+    vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64), axis=0)
+    vout = np.unique(vox, axis=0)
+    assert vout.shape == vin.shape and (vout == vin).all()
+    assert len(s1) <= len(s0)
+    assert st["moved"] + st["resplit"] > 0

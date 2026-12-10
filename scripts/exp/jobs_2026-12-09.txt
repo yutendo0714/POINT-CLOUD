@@ -21,3 +21,4 @@ EXP-0185 cmd scripts/exp/jobs/EXP-0185_anypcc_cone_20k.sh
 EXP-0186 cmd scripts/exp/jobs/EXP-0186_anypcc_cone_prev_render.sh
 EXP-0187 cmd scripts/exp/jobs/EXP-0187_anypcc_cone_prev_raw.sh
 EXP-0188 cmd scripts/exp/jobs/EXP-0188_anypcc_cone_prev_both.sh
+EXP-0190 cmd scripts/exp/jobs/EXP-0190_anypcc_cone512.sh

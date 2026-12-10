@@ -24,6 +24,12 @@ Bitstream:
        - the lateral correction (true voxel - ray voxel) per axis, x then y then z: 15 classes (-7..7) from the model,
          symbol 15 = escape (|correction| > 7, then the sign and the magnitude). Since 2026-12-10 the escape has an
          adaptive probability and the magnitude an adaptive distribution (LatState; earlier streams do not decode).
+Encoder choices (2026-12-10, HB-144; the decoder is unchanged - any symbols it can decode are a valid stream): the
+decoder needs only the voxel set, so with free=True the encoder (a) picks, for every return, the cheapest split of its
+voxel into (voxel along the ray, lateral correction) among the ray's voxels near the true projection, and (b) for a
+return whose voxel is also covered by another return (coarse rates: many returns per voxel), may instead send any voxel
+of the frame's set that its ray passes (lateral 0), if that is cheaper under the model - while every voxel keeps at least
+one return. The decoded voxel set is unchanged (real_codec.py checks it).
 The context of each point is build_context on a small local array: its laser's previous HIST returns and, for each
 of the three lasers above, the window around the predicted azimuth. Decoded points enter as their voxel centres; the
 point being coded enters as zeros (its context does not read it; tests/test_lattice_causality.py). The side
@@ -572,12 +578,141 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int],
     return b, torch.tensor(tpos, dtype=torch.int64)
 
 
-def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] | None, stats: dict, fb=None):
+# ------------------------------------------------------------------------------------ encoder choices (HB-144)
+def ray_segments(o_f: torch.Tensor, d_f: torch.Tensor, lo: torch.Tensor, hi: torch.Tensor, posq: float):
+    """The ray's voxel segments [a, b) between depths lo and hi (B,): (a, b, valid), as code_range's last stage."""
+    pts = []
+    for ax in range(3):
+        da = d_f[:, ax]
+        xa, xb = o_f[:, ax] + lo * da, o_f[:, ax] + hi * da
+        ga = (torch.minimum(xa, xb) * 1000.0 + OFF_MM) / posq - 0.5
+        k0 = torch.floor(ga) - 1
+        kk = k0[:, None] + torch.arange(P_AX, dtype=torch.float64)[None]
+        plane = ((kk + 0.5) * posq - OFF_MM) / 1000.0
+        dd = torch.where(da.abs() < 1e-12, torch.full_like(da, 1e-12), da)
+        sp = (plane - o_f[:, ax:ax + 1]) / dd[:, None]
+        eps = 1e-12 * hi[:, None].clamp_min(1.0)
+        ok = (sp > lo[:, None] + eps) & (sp < hi[:, None] - eps) & (da.abs() >= 1e-12)[:, None]
+        pts.append(torch.where(ok, sp, torch.full_like(sp, float("inf"))))
+    cr = torch.sort(torch.cat(pts, 1), 1).values
+    n_cr = torch.isfinite(cr).sum(1)
+    a_ = torch.cat([lo[:, None], cr], 1)
+    b_ = torch.cat([cr, hi[:, None]], 1)
+    b_ = torch.where(torch.isfinite(b_), b_, hi[:, None].expand_as(b_))
+    a_ = torch.minimum(a_, b_)
+    valid = (torch.arange(a_.shape[1])[None] <= n_cr[:, None]) & (b_ - a_ > 1e-12 * hi[:, None].clamp_min(1.0))
+    return a_, b_, valid
+
+
+def lat_logp(model, z: torch.Tensor, lat_f: torch.Tensor, dv: torch.Tensor, st_lat: LatState | None) -> torch.Tensor:
+    """log2 probability of the lateral corrections dv (R, 3) as code_lateral codes them (an escape: its adaptive
+    probability, the sign and ~4 bits of magnitude)."""
+    hz = model.lat_trunk(torch.cat([z, lat_f.float()], 1))
+    out = torch.zeros(len(dv), dtype=torch.float64)
+    prev = []
+    for a_ in range(3):
+        inp = torch.cat([hz] + [F.one_hot(c, 15).to(hz.dtype) for c in prev], 1)
+        lp = F.log_softmax(model.lat_heads[a_](inp).double(), 1)
+        v = dv[:, a_]
+        cls = v.clamp(-7, 7) + 7
+        pe = st_lat.p_esc(a_) if st_lat is not None else 1.0 / 4096
+        inr = v.abs() <= 7
+        out = out + torch.where(inr, lp.gather(1, cls[:, None])[:, 0] + math.log1p(-pe),
+                                torch.full_like(lp[:, 0], math.log(pe) - 5.0 * math.log(2.0)))
+        prev.append(cls)
+    return out / math.log(2.0)
+
+
+class FreeState:
+    """The encoder's view of the frame's voxel set: how many returns currently land in each voxel."""
+
+    def __init__(self, p_true: list[np.ndarray], posq: float):
+        v = np.concatenate([np.round((p * 1000.0 + OFF_MM) / posq).astype(np.int64) for p in p_true if len(p)])
+        keys, cnt = np.unique(self.pack(v), return_counts=True)
+        self.count = dict(zip(keys.tolist(), cnt.tolist()))
+        self.moved = 0
+        self.resplit = 0
+
+    @staticmethod
+    def pack(v: np.ndarray) -> np.ndarray:
+        v = np.asarray(v, dtype=np.int64)
+        return (v[..., 0] << 42) | (v[..., 1] << 21) | v[..., 2]
+
+
+def choose_symbols(model, fs: FreeState, mix, z, o_f, d_f, lat_base, s_f, vt_true, vp_t, mid_true, ne, posq,
+                   lat_state, win: float = 8.0):
+    """Encoder only (HB-144): rewrite (vp_t, vt_true, mid_true) of the targets ne in place - the cheapest split of each
+    return's voxel into (ray voxel, lateral correction) near the true projection, or, when another return also covers
+    its voxel, any voxel of the frame's set on its ray with lateral 0. Costs: the model's range mass (log2; the
+    normaliser is the same for all options of a return) + the lateral log2 probability."""
+    if len(ne) == 0:
+        return
+    lw, mu, sc = (x[ne] for x in mix)
+    of, df = o_f[ne], d_f[ne]
+    w = win * posq / 1000.0
+    lo = (s_f[ne] - w).clamp(min=S0)
+    hi = (s_f[ne] + w).clamp(max=S1)
+    a_, b_, valid = ray_segments(of, df, lo, hi, posq)
+    B, C = a_.shape
+    mid = 0.5 * (a_ + b_)
+    r = vox_at(mid, of, df, posq)                                          # (B, C, 3) candidate ray voxels
+    lm = log_mass(lw, mu, sc, a_, b_) / math.log(2.0)
+    lm = torch.where(valid, lm, torch.full_like(lm, -float("inf")))
+    vt = vt_true[ne]
+    rk = FreeState.pack(r.to(torch.int64).numpy())
+    in_set = np.array([k in fs.count for k in rk.reshape(-1).tolist()], dtype=bool).reshape(B, C)
+    # lateral features of each candidate, as code_geometry: the segment middle's position in its voxel, its depth
+    pos = of[:, None, :] + mid[..., None] * df[:, None, :]
+    frac = ((pos * 1000.0 + OFF_MM) / posq - r).clamp(-1, 1)
+    smid = mid.clamp_min(0.5)
+    base = lat_base[ne]                                                    # (B, 12): frac 3 | |d| 3 | log smid | rest 5
+    lf = torch.cat([frac, base[:, None, 3:6].expand(B, C, 3), (torch.log(smid) / 4.0)[..., None],
+                    base[:, None, 7:].expand(B, C, base.shape[1] - 7)], 2)
+    zz = z[ne][:, None, :].expand(B, C, z.shape[1]).reshape(B * C, -1)
+    lf = lf.reshape(B * C, -1)
+    dv_keep = (vt[:, None, :] - r).to(torch.int64)                         # same voxel, another split
+    lp_keep = lat_logp(model, zz, lf, dv_keep.reshape(-1, 3), lat_state).view(B, C)
+    lp_zero = lat_logp(model, zz, lf, torch.zeros(B * C, 3, dtype=torch.int64), lat_state).view(B, C)
+    small = dv_keep.abs().max(2).values <= 7
+    inf = torch.full_like(lm, float("inf"))
+    cost_keep = torch.where(valid & small, -(lm + lp_keep), inf)
+    cost_move = torch.where(valid & torch.from_numpy(in_set), -(lm + lp_zero), inf)
+    vt_key = FreeState.pack(vt.to(torch.int64).numpy())
+    for j in range(B):
+        g = int(ne[j])
+        is_true = ((r[j] == vp_t[g][None]).all(1) & valid[j]).nonzero().flatten()
+        if len(is_true) == 0:
+            continue                                                       # keep the true split (not enumerated)
+        c_true = float(cost_keep[j, is_true[0]])
+        jk = int(cost_keep[j].argmin())
+        best, kind, c = float(cost_keep[j, jk]), "keep", jk
+        if fs.count.get(int(vt_key[j]), 0) >= 2:
+            jm = int(cost_move[j].argmin())
+            if float(cost_move[j, jm]) < best:
+                best, kind, c = float(cost_move[j, jm]), "move", jm
+        if not (np.isfinite(best) and best < c_true - 1e-9):
+            continue
+        rv = r[j, c]
+        if kind == "move" and int(rk[j, c]) != int(vt_key[j]):
+            fs.count[int(vt_key[j])] -= 1
+            fs.count[int(rk[j, c])] += 1
+            vt_true[g] = rv
+            fs.moved += 1
+        else:
+            fs.resplit += 1
+        vp_t[g] = rv
+        mid_true[g] = mid[j, c]
+
+
+def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] | None, stats: dict, fb=None,
+                  free: bool = False):
     """fb: (base model, its context kw) for the neighbour-surprise feature (HB-114, decodable form: the base model's bits
-    of every point from its decoded voxel centre, stored after the point is decoded)."""
+    of every point from its decoded voxel centre, stored after the point is decoded). free (encoder only, HB-144): the
+    encoder's choices of the module docstring."""
     rows = [o for o, _ in kw["rows_above"]]
     hist = 72 if (kw.get("hyp") or kw.get("selfsim")) else HIST
     lat_state = LatState()
+    fs = FreeState(p_true, st.posq) if (free and p_true is not None) else None
     posq = st.posq
     n_steps = 0
     t_start = time.perf_counter()
@@ -619,6 +754,17 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
             if p_true is not None:
                 esc_t = ~((s_f >= S0) & (s_f < S1) & (tout[:, 0] - tin[:, 0] > 1e-9) & torch.isfinite(mid_true))
                 esc_t = esc_t.to(torch.int64)
+            if fs is not None:
+                dprev0 = torch.zeros(B, 3, dtype=torch.float64)
+                okp0 = torch.zeros(B, dtype=torch.float64)
+                for j, (k, i) in enumerate(targets):
+                    if i > 0:
+                        dprev0[j] = torch.from_numpy((st.vt[k][i - 1] - st.vp[k][i - 1]).clip(-1, 1).astype(np.float64))
+                        okp0[j] = 1.0
+                z0 = torch.zeros(B, 1, dtype=torch.float64)
+                lat_base = torch.cat([z0, z0, z0, d_f.abs(), z0, dprev0, okp0[:, None], spread[:, None]], 1)
+                choose_symbols(model, fs, mix, z, o_f, d_f, lat_base, s_f, vt_true, vp_t, mid_true,
+                               (esc_t == 0).nonzero().flatten(), posq, lat_state)
             esc = cd.code(ESC_CDF.expand(B, -1), esc_t, "range").bool()
             ne = (~esc).nonzero().flatten()
             vp = torch.zeros(B, 3, dtype=torch.float64)
@@ -665,6 +811,8 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
         for (k, i) in targets:
             st.dec[k] += 1
     stats["steps"] = n_steps
+    if fs is not None:
+        stats["moved"], stats["resplit"] = fs.moved, fs.resplit
 
 
 # ------------------------------------------------------------------------------------------------- entry points
@@ -677,8 +825,9 @@ def header_bytes(st: FrameState, magic: bytes = MAGIC) -> bytes:
     return h
 
 
-def encode(model, kw: dict, b: dict, posq: float, fb=None) -> tuple[bytes, dict]:
-    """b: one frame from LatticeFrames (p, laser, u, th0, m, a, c). Returns the bitstream and statistics."""
+def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False) -> tuple[bytes, dict]:
+    """b: one frame from LatticeFrames (p, laser, u, th0, m, a, c). Returns the bitstream and statistics. free: the
+    encoder's choices (HB-144; same decoder)."""
     torch.set_num_threads(1)
     t0 = time.perf_counter()
     p = b["p"].numpy()
@@ -705,7 +854,7 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None) -> tuple[bytes, dict]
     else:
         code_steps(cd, u_list, counts)
     stats: dict = {"progress": "enc"}
-    code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb)
+    code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free)
     payload = cd.finish()
     head = header_bytes(st, b"LAT3" if lat3 else b"LAT2")
     stream = head + struct.pack("<I", len(payload)) + payload
