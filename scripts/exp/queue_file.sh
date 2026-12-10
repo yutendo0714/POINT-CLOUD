@@ -17,6 +17,10 @@ MAXJ=2
 WAIT_FOR=${WAIT_FOR:-pcc-queue}
 IDLE_EXIT=${IDLE_EXIT:-21600}
 gpu_ok() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits >/dev/null 2>&1; }
+gpu_free_mb() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' '; }
+# free memory a job needs before it starts (2026-12-10: 0181 / 0180, ~8.8 GB, ran out of memory next to the AnyPcc
+# fine-tuning, 6.8 GB)
+need_mb() { if [ "$1" = lattice ]; then echo 9500; else echo 6000; fi; }
 running() { tmux ls 2>/dev/null | grep -c '^pcc-exp-'; }
 # any lattice session (2026-12-10: the pattern missed "0173b-lat", so 0181 / 0180 started next to it and ran out of memory)
 lattice_running() { tmux ls 2>/dev/null | grep -q '^pcc-exp-[a-z0-9-]*-lat:\|^pcc-exp-exp-016[2369]:\|^pcc-exp-exp-0166:'; }
@@ -24,6 +28,7 @@ pick() {   # the first unstarted line that can start now
   grep -v '^\s*#' "$JOBS_FILE" | grep -v '^\s*$' | while read -r id kind cfg; do
     grep -qx "$id" "$STARTED" && continue
     if [ "$kind" = lattice ] && lattice_running; then continue; fi
+    if [ "$(running)" -gt 0 ] && [ "$(gpu_free_mb)" -lt "$(need_mb "$kind")" ]; then continue; fi
     echo "$id $kind $cfg"; break
   done
 }
