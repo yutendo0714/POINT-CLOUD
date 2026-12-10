@@ -29,6 +29,7 @@ from pcc.data import lidar  # noqa: E402
 from pcc.engine.train import resolve_seqs  # noqa: E402
 from pcc.lattice.data import sensor_for  # noqa: E402
 from pcc.models.context.cone import cone_features  # noqa: E402
+from pcc.models.context.prev import N_FEAT as PREV_FEAT, prev_features  # noqa: E402
 from pcc.utils.tracking import init_wandb  # noqa: E402
 
 OFF = 131072.0
@@ -37,12 +38,15 @@ SIDE_BYTES = 6 * 4 + 64 * 2 * 2          # motion (float32) + cones (int16 slope
 
 
 class ConeTarget(nn.Module):
-    """target_resnet followed by the cone prior (as UCMCone.forward)."""
+    """target_resnet followed by the cone prior and (optionally, EXP-0186..0188) the previous-scan prior, as
+    UCMCone.forward."""
 
-    def __init__(self, resnet: nn.Module, cone_mlp: nn.Module, n_cones: int = 2, max_node_mm: float = 128.0):
+    def __init__(self, resnet: nn.Module, cone_mlp: nn.Module, n_cones: int = 2, max_node_mm: float = 128.0,
+                 prev_mlp: nn.Module | None = None, prev: str | None = None, max_prev_mm: float = 512.0):
         super().__init__()
         self.resnet, self.cone_mlp = resnet, cone_mlp
         self.n_cones, self.max_node_mm = n_cones, max_node_mm
+        self.prev_mlp, self.prev, self.max_prev_mm = prev_mlp, prev, max_prev_mm
         self.posq, self.sensor = None, None
 
     def forward(self, x):
@@ -52,11 +56,17 @@ class ConeTarget(nn.Module):
         c = y.coords[:, 1:]
         med = float(torch.median(c[:, 0].float()))
         scale = 2 ** int(round(math.log2(OFF / (self.posq * max(med, 1.0)))))
-        if scale < 1 or scale * self.posq > self.max_node_mm:
+        if scale < 1:
             return y
         with torch.no_grad():
-            f = cone_features(c, scale, float(self.posq), self.sensor, self.n_cones)
-            y.feats = y.feats + self.cone_mlp(f.to(y.feats.dtype))
+            if scale * self.posq <= self.max_node_mm:
+                f = cone_features(c, scale, float(self.posq), self.sensor, self.n_cones)
+                y.feats = y.feats + self.cone_mlp(f.to(y.feats.dtype))
+            if (self.prev and self.sensor.get("prev") is not None
+                    and 2 * self.posq <= scale * self.posq <= self.max_prev_mm):
+                f = torch.cat([prev_features(c, scale, float(self.posq), self.sensor, cue=cue)
+                               for cue in (("raw", "render") if self.prev == "both" else (self.prev,))], 1)
+                y.feats = y.feats + self.prev_mlp(f.to(y.feats.dtype))
         return y
 
 
@@ -68,16 +78,26 @@ def main():
     ap.add_argument("--posq", type=int, nargs="+", default=[4, 8, 16, 32, 64])
     ap.add_argument("--check", type=int, default=5)
     ap.add_argument("--cone-max-mm", type=float, default=128.0)
+    ap.add_argument("--prev", choices=["raw", "render", "both"], default=None,
+                    help="previous-scan prior (inter; ICP poses on 11-21, +24 bytes of pose per scan that has one)")
     args = ap.parse_args()
     sd = torch.load(ROOT / args.weights, map_location="cpu")
     coder = AnyPcc_CoderIntra(model_path=str(CKPT), device="cuda:0", channels=64, kernel_size=5, posQ=1,
                               preprocess_scale=1.0, preprocess_shift=0.0, is_data_pre_quantized=True)
-    base_sd = {k: v for k, v in sd.items() if not k.startswith("cone_mlp.")}
+    base_sd = {k: v for k, v in sd.items() if not k.startswith(("cone_mlp.", "prev_mlp."))}
     coder.model.load_state_dict(base_sd)
     hidden = sd["cone_mlp.0.weight"].shape[0]
     cone_mlp = nn.Sequential(nn.Linear(18, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, 64))
     cone_mlp.load_state_dict({k[len("cone_mlp."):]: v for k, v in sd.items() if k.startswith("cone_mlp.")})
-    wrap = ConeTarget(coder.model.target_resnet, cone_mlp.cuda().eval(), max_node_mm=args.cone_max_mm).cuda()
+    prev_mlp = None
+    if args.prev:
+        d_prev = 2 * PREV_FEAT if args.prev == "both" else PREV_FEAT
+        prev_mlp = nn.Sequential(nn.Linear(d_prev, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(),
+                                 nn.Linear(hidden, 64))
+        prev_mlp.load_state_dict({k[len("prev_mlp."):]: v for k, v in sd.items() if k.startswith("prev_mlp.")})
+        prev_mlp = prev_mlp.cuda().eval()
+    wrap = ConeTarget(coder.model.target_resnet, cone_mlp.cuda().eval(), max_node_mm=args.cone_max_mm,
+                      prev_mlp=prev_mlp, prev=args.prev).cuda()
     coder.model.target_resnet = wrap
     coder.model.eval()
     coder._model_path = None                 # never reload the upstream weights inside compress()
@@ -91,7 +111,7 @@ def main():
         for i, f in enumerate(files):
             xyz = lidar.read_points(f).astype(np.float64)
             vox = np.unique(np.round((xyz * 1000.0 + OFF) / q).astype(np.int64), axis=0).astype(np.float32)
-            wrap.sensor = sensor_for(f, 0.0)
+            wrap.sensor = sensor_for(f, 0.0, with_prev=bool(args.prev))
             if i < args.check:
                 ok, _, _, st = coder.test(vox)
                 nbytes = st["compressed_size_bytes"]
@@ -99,6 +119,8 @@ def main():
                 bs, _ = coder.compress(vox, return_metadata=True)
                 nbytes, ok = len(bs), None
             side = SIDE_BYTES if wrap.sensor is not None and wrap.sensor.get("valid", True) else 0
+            if args.prev and wrap.sensor is not None and wrap.sensor.get("prev") is not None:
+                side += 24                                    # the relative pose (6 x float32)
             rows.append(dict(file=f, posq=q, n_points=len(xyz), bytes=nbytes, side_bytes=side,
                              bpp=8.0 * (nbytes + side) / len(xyz), lossless=ok))
         rr = [r for r in rows if r["posq"] == q]
