@@ -43,6 +43,9 @@ def main():
     ap.add_argument("--octree-json", default=None, help="per-frame json of an AnyPcc variant (eval_est.py) instead of --octree")
     ap.add_argument("--octree-real-scale", default="1.0027,1.0032,1.0042,1.0060,1.0096",
                     help="real / estimate of the official AnyPcc per rate (EXP-0170b / 0170e), applied to --octree-json")
+    ap.add_argument("--lattice-scale", default=None,
+                    help="per-rate factors on the lattice's bpp (posQ 4..64), e.g. the encoder's symbol choices (HB-144) "
+                         "measured on a sample of frames with the real encoder - an approximation, label it so")
     ap.add_argument("--octree-is-real", action="store_true",
                     help="--octree-json holds real bitstreams with side information (EXP-0184r): no scaling, no side added")
     args = ap.parse_args()
@@ -69,9 +72,10 @@ def main():
     octd = {(key(f), int(q)): b + side_oct for f, q, b in zip(oct_["file"], oct_["posq"], oct_["bpp"])}
     elicd = {(key(f), int(q)): b for f, q, b in zip(elic["file"], elic["posq"], elic["bpp"])}
     frames = sorted(side)
+    lsc = dict(zip(RATES, [float(x) for x in args.lattice_scale.split(",")])) if args.lattice_scale else {q: 1.0 for q in RATES}
     rows = []
     for q in RATES:
-        L = np.array([lat[(f, q)] + side[f][0] + side[f][1] + ESC[q] for f in frames])
+        L = lsc[q] * np.array([lat[(f, q)] + side[f][0] + side[f][1] + ESC[q] for f in frames])
         O = np.array([octd[(f, q)] for f in frames])
         E = np.array([elicd[(f, q)] for f in frames])
         AP = np.array([anyd[(f, q)] for f in frames])
