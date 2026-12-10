@@ -43,6 +43,8 @@ def main():
     ap.add_argument("--octree-json", default=None, help="per-frame json of an AnyPcc variant (eval_est.py) instead of --octree")
     ap.add_argument("--octree-real-scale", default="1.0027,1.0032,1.0042,1.0060,1.0096",
                     help="real / estimate of the official AnyPcc per rate (EXP-0170b / 0170e), applied to --octree-json")
+    ap.add_argument("--octree-is-real", action="store_true",
+                    help="--octree-json holds real bitstreams with side information (EXP-0184r): no scaling, no side added")
     args = ap.parse_args()
     files10 = lidar.semantickitti_files(ROOT / "data" / "semantickitti", resolve_seqs("test"), 10)
     ev = json.loads((ROOT / "outputs/runs" / args.lattice / "eval_final.json").read_text())["val"]
@@ -54,8 +56,9 @@ def main():
             lat[(key(f), q)] = v
     side = {key(r["file"]): (r["lat2"], r["header_bpp"])
             for r in json.loads((ROOT / "outputs/runs/ANA-steps-graph/lat2_test413.json").read_text())}
+    side_oct = 0.0 if args.octree_is_real else SIDE_OCT
     if args.octree_json:
-        sc = dict(zip(RATES, [float(x) for x in args.octree_real_scale.split(",")]))
+        sc = dict(zip(RATES, [1.0] * 5 if args.octree_is_real else [float(x) for x in args.octree_real_scale.split(",")]))
         js = json.loads((ROOT / args.octree_json).read_text())
         oct_ = pd.DataFrame([dict(file=r["file"], posq=int(r["posq"]), bpp=r["bpp"] * sc[int(r["posq"])]) for r in js])
     else:
@@ -63,7 +66,7 @@ def main():
     elic = pd.read_csv(ROOT / "outputs/runs/EXP-0009/per_frame.csv")
     anyp = json.loads((ROOT / "outputs/runs/EXP-0170/test413.json").read_text())
     anyd = {(key(r["file"]), int(r["posq"])): r["bpp"] for r in anyp}
-    octd = {(key(f), int(q)): b + SIDE_OCT for f, q, b in zip(oct_["file"], oct_["posq"], oct_["bpp"])}
+    octd = {(key(f), int(q)): b + side_oct for f, q, b in zip(oct_["file"], oct_["posq"], oct_["bpp"])}
     elicd = {(key(f), int(q)): b for f, q, b in zip(elic["file"], elic["posq"], elic["bpp"])}
     frames = sorted(side)
     rows = []

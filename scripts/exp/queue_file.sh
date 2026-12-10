@@ -18,7 +18,8 @@ WAIT_FOR=${WAIT_FOR:-pcc-queue}
 IDLE_EXIT=${IDLE_EXIT:-21600}
 gpu_ok() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits >/dev/null 2>&1; }
 running() { tmux ls 2>/dev/null | grep -c '^pcc-exp-'; }
-lattice_running() { tmux ls 2>/dev/null | grep -q '^pcc-exp-exp-01[0-9][0-9]-lat:\|^pcc-exp-exp-016[2369]:\|^pcc-exp-exp-0166:'; }
+# any lattice session (2026-12-10: the pattern missed "0173b-lat", so 0181 / 0180 started next to it and ran out of memory)
+lattice_running() { tmux ls 2>/dev/null | grep -q '^pcc-exp-[a-z0-9-]*-lat:\|^pcc-exp-exp-016[2369]:\|^pcc-exp-exp-0166:'; }
 pick() {   # the first unstarted line that can start now
   grep -v '^\s*#' "$JOBS_FILE" | grep -v '^\s*$' | while read -r id kind cfg; do
     grep -qx "$id" "$STARTED" && continue
