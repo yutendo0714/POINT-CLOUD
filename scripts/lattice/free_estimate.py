@@ -47,6 +47,8 @@ def frame_free(model, kw, b, q, fb, chunk: int, win: float = 8.0) -> dict:
     it = ctx["int"]
     o_f, d_f = it["o_f"].double(), it["d_f"].double()
     p = b["p"].double()
+    if kw.get("split", "point") == "center":      # the model's own split (HB-145): the voxel centre's projection
+        p = (torch.round((p * 1000.0 + OFF_MM) / q) * q - OFF_MM) / 1000.0
     s_f = ((p - o_f) * d_f).sum(1)
     vt = torch.round((p * 1000.0 + OFF_MM) / q)
     vp_t = codec.vox_at(s_f[:, None], o_f, d_f, q)[:, 0]
@@ -124,7 +126,34 @@ def frame_free(model, kw, b, q, fb, chunk: int, win: float = 8.0) -> dict:
             moved += 1
         else:
             resplit += 1
+    # HB-146 (bits-back) on top: for a return whose voxel an earlier return (laser-major order) already produced, the
+    # decoder knows the allowed set (already decoded voxels on the ray, lateral 0, and the true split); bits-back would
+    # pay -log2 of the allowed set's probability sum instead of the best member's: extra = log2(sum / max)
+    decoded = set()
+    bb_extra, n_dup = 0.0, 0
+    flag_dup, flag_new, n_new_flagged = 0.0, 0.0, 0                     # HB-150: the "already decoded" flag
+    cc_all = np.concatenate(cand_cost)
+    ck_all = np.concatenate(cand_key)
+    for i in range(N):
+        ki = int(keys_true[i])
+        m = np.fromiter((k in decoded for k in ck_all[i].tolist()), dtype=bool, count=ck_all.shape[1])
+        ca = cc_all[i][m & np.isfinite(cc_all[i])]                     # A: decoded voxels on the ray, lateral 0
+        pa = float(np.exp2(-ca).sum()) if len(ca) else 0.0              # P(A) (the costs are -log2 of the mass)
+        pa = min(pa, 1 - 1e-4)
+        if ki in decoded and np.isfinite(ct[i]):
+            c = np.r_[ca, ct[i]]
+            cmin = c.min()
+            bb_extra += np.log2(np.exp2(-(c - cmin)).sum())
+            n_dup += 1
+            if len(ca):                                                  # absorbed: -log2 P(A) instead of the true pair
+                flag_dup += ct[i] - (-np.log2(max(pa, 1e-12)))
+        elif len(ca) and np.isfinite(ct[i]):
+            flag_new += -np.log2(1 - pa)                                 # the flag's price for a new return
+            n_new_flagged += 1
+        decoded.add(ki)
     return dict(n=int(N), est_bits=float(bits.sum()), est_range=float(rb.sum()), est_lateral=float(lb.sum()),
+                bb_extra_bits=float(bb_extra), n_dup=n_dup, flag_dup_saving=float(flag_dup),
+                flag_new_cost=float(flag_new), n_new_flagged=n_new_flagged,
                 saved_bits=float(saved), moved=moved, resplit=resplit)
 
 
