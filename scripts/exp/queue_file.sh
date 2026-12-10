@@ -19,8 +19,9 @@ IDLE_EXIT=${IDLE_EXIT:-21600}
 gpu_ok() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits >/dev/null 2>&1; }
 gpu_free_mb() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' '; }
 # free memory a job needs before it starts (2026-12-10: 0181 / 0180, ~8.8 GB, ran out of memory next to the AnyPcc
-# fine-tuning, 6.8 GB)
-need_mb() { if [ "$1" = lattice ]; then echo 9500; else echo 6000; fi; }
+# fine-tuning, 6.8 GB; the other way round is as tight: a fine-tuning next to a lattice run leaves ~0.4 GB, so other jobs
+# need 7.5 GB - two fine-tunings still fit, ~9.1 GB free next to one)
+need_mb() { if [ "$1" = lattice ]; then echo 9500; else echo 7500; fi; }
 running() { tmux ls 2>/dev/null | grep -c '^pcc-exp-'; }
 # any lattice session (2026-12-10: the pattern missed "0173b-lat", so 0181 / 0180 started next to it and ran out of memory)
 lattice_running() { tmux ls 2>/dev/null | grep -q '^pcc-exp-[a-z0-9-]*-lat:\|^pcc-exp-exp-016[2369]:\|^pcc-exp-exp-0166:'; }
