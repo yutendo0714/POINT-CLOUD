@@ -13,6 +13,14 @@ each child centre, side information = the scan's motion + 64 cones) go through a
 (zero-initialised last layer: with the official weights the model starts exactly as upstream). Only nodes of at most
 `max_node_mm` (128 mm, as b >= 11 on ELiC). Without `sensor` (or cone=False) forward() equals upstream's.
 
+prev ("raw" / "render" / "both", HB-133 / HB-143, inter coding): the previous-scan prior's 17 features (pcc.models.context.prev,
+counts of the cue voxels in each child, in each child's 3^3 cells and in the node's 26 neighbours) through a second
+zero-initialised MLP, on nodes from twice the previous decode's voxel (sensor["prev_q"], default posq) up to
+`max_prev_mm` (512 mm). The cue: "raw" = the decoded previous scan moved by the pose (EXP-0178's cue), "render" = the
+previous scan's acquisition graph cut by this scan's cones (pcc.models.context.render), "both" = the two feature sets
+side by side (34; the first pass found them complementary: posQ 64, two finest levels, -4 / -11% each, -5.7 / -14.7%
+together, against a crude intra context).
+
 The forward below is adapted from upstream src/model.py, under its license:
 
   MIT License
@@ -44,6 +52,7 @@ from kit.op import z_order_sort  # noqa: E402  (upstream, unchanged)
 from model import UCM_Context_Model  # noqa: E402  (upstream, unchanged)
 
 from pcc.models.context.cone import cone_features  # noqa: E402
+from pcc.models.context.prev import N_FEAT as PREV_FEAT, prev_features  # noqa: E402
 
 
 def _bits(prob: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
@@ -52,7 +61,8 @@ def _bits(prob: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
 
 class UCMCone(UCM_Context_Model):
     def __init__(self, channels: int = 64, kernel_size: int = 5, device: str = "cuda", cone: bool = True,
-                 n_cones: int = 2, hidden: int = 64, max_node_mm: float = 128.0):
+                 n_cones: int = 2, hidden: int = 64, max_node_mm: float = 128.0, prev: str | None = None,
+                 max_prev_mm: float = 512.0):
         # as upstream's coder / compress / decompress / test (2026-12-10: with torchsparse's default
         # "hashmap_on_the_fly" the dyadic downscaling and the child expansion disagreed on our offset grid - 139 vs 135
         # nodes at one level; global setting)
@@ -71,6 +81,16 @@ class UCMCone(UCM_Context_Model):
                                               nn.GELU(), nn.Linear(hidden, channels))
             nn.init.zeros_(self.cone_mlp[-1].weight)
             nn.init.zeros_(self.cone_mlp[-1].bias)
+        self.prev = prev
+        self.max_prev_mm = max_prev_mm
+        if prev:
+            d_prev = 2 * PREV_FEAT if prev == "both" else PREV_FEAT
+            with torch.random.fork_rng(devices=[]):
+                torch.manual_seed(0x9EE7 + d_prev)
+                self.prev_mlp = nn.Sequential(nn.Linear(d_prev, hidden), nn.GELU(), nn.Linear(hidden, hidden),
+                                              nn.GELU(), nn.Linear(hidden, channels))
+            nn.init.zeros_(self.prev_mlp[-1].weight)
+            nn.init.zeros_(self.prev_mlp[-1].bias)
         self.device = device
         self.to(device)
 
@@ -79,7 +99,7 @@ class UCMCone(UCM_Context_Model):
         if isinstance(sd, dict) and "model_state_dict" in sd:
             sd = sd["model_state_dict"]
         missing, unexpected = self.load_state_dict(sd, strict=False)
-        bad = [k for k in missing if not k.startswith("cone_mlp.")]
+        bad = [k for k in missing if not k.startswith(("cone_mlp.", "prev_mlp."))]
         if bad or unexpected:
             raise RuntimeError(f"checkpoint mismatch: missing {bad[:5]}, unexpected {list(unexpected)[:5]}")
         return self
@@ -111,6 +131,8 @@ class UCMCone(UCM_Context_Model):
         data_ls = data_ls[::-1]
         L = len(data_ls)
         use_cone = self.cone and sensor is not None and sensor.get("valid", True) and posq is not None
+        use_prev = bool(self.prev) and sensor is not None and sensor.get("prev") is not None and posq is not None
+        q_prev = float(sensor.get("prev_q") or posq) if use_prev else 0.0
         total = torch.zeros((), device=self.device)
         for depth in range(L - 1):
             x_C, x_O = data_ls[depth]
@@ -128,6 +150,11 @@ class UCMCone(UCM_Context_Model):
                 with torch.no_grad():
                     f = cone_features(gt_C[:, 1:], scale, float(posq), sensor, self.n_cones)
                 feats = feats + self.cone_mlp(f.to(feats.dtype))
+            if use_prev and 2 * q_prev <= scale * posq <= self.max_prev_mm:
+                with torch.no_grad():
+                    f = torch.cat([prev_features(gt_C[:, 1:], scale, float(posq), sensor, cue=cue)
+                                   for cue in (("raw", "render") if self.prev == "both" else (self.prev,))], 1)
+                feats = feats + self.prev_mlp(f.to(feats.dtype))
             g1, g2 = self.get_3d_checkerboard_groups(gt_C)
             if g1.sum() > 0:
                 total = total + self._group(gt_C[g1], feats[g1], gt_O[g1], self.group1_spatial_conv_s0,

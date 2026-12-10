@@ -71,8 +71,10 @@ def _lookup(keys_sorted: torch.Tensor, counts: torch.Tensor, q: torch.Tensor) ->
 N_FEAT = 17
 
 
-def prev_features(coords: torch.Tensor, scale: int, posq: float, sensor: dict) -> torch.Tensor:
-    """(N, 17) float32 features of the nodes with integer coords `coords` at `scale` finest voxels."""
+def prev_features(coords: torch.Tensor, scale: int, posq: float, sensor: dict, cue: str | None = None) -> torch.Tensor:
+    """(N, 17) float32 features of the nodes with integer coords `coords` at `scale` finest voxels. cue None: the
+    previous scan's voxels (prev_voxels, EXP-0178); "raw" / "render": render.cue_voxels (the previous scan decoded at
+    sensor["prev_q"]; "render" = moved onto this scan's cones, HB-143)."""
     dev = coords.device
     N = len(coords)
     out = torch.zeros(N, N_FEAT, dtype=torch.float32, device=dev)
@@ -80,7 +82,13 @@ def prev_features(coords: torch.Tensor, scale: int, posq: float, sensor: dict) -
     half = scale // 2
     if prev is None or T is None or len(prev) == 0 or half < 1:
         return out
-    vm = prev_voxels(sensor, posq, dev)
+    if cue is None:
+        vm = prev_voxels(sensor, posq, dev)
+    else:
+        from pcc.models.context.render import cue_voxels
+        vm = cue_voxels(sensor, posq, dev, cue)
+        if len(vm) == 0:
+            return out
     node = torch.div(vm, scale, rounding_mode="floor")
     child = torch.div(vm, half, rounding_mode="floor") - 2 * node
     cidx = child[:, 0] * 4 + child[:, 1] * 2 + child[:, 2]

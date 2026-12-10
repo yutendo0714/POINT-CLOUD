@@ -13,6 +13,13 @@ otherwise the run aborts (nothing is trained on a wrong port).
 
   python scripts/anypcc/finetune.py --exp-id EXP-0184 --cone        # with the cone prior
   python scripts/anypcc/finetune.py --exp-id EXP-0183                # the control (same fine-tuning, no cone)
+  python scripts/anypcc/finetune.py --exp-id EXP-0186 --cone --prev render   # + the rendered previous scan (HB-143)
+
+--prev (inter coding): the previous scan (ground-truth poses on 00-10) as a prior, "raw" (its voxels moved by the pose,
+EXP-0178's cue) or "render" (cut by this scan's cones). Training is at posQ 4 only, but at a coarse rate the previous
+scan is decoded coarsely: each step draws the previous decode's posQ from --prev-q (the features are used on nodes of at
+least twice that voxel, as at that rate). The draws come after the other random lists (same frames / rotations / crops
+as the runs without the prior).
 """
 from __future__ import annotations
 
@@ -57,7 +64,7 @@ def est_bits(model: UCMCone, path: str, posq: float, rot: float = 0.0) -> tuple[
         xyz = rotate(xyz, rot)
     C = voxels(xyz, posq)
     x = SparseTensor(coords=C.cuda(), feats=torch.ones(len(C), 1, device="cuda"))
-    sensor = sensor_for(path, rot) if model.cone else None
+    sensor = sensor_for(path, rot, with_prev=bool(model.prev)) if (model.cone or model.prev) else None
     bits = model(x, sensor=sensor, posq=posq, return_bits=True)
     return float(bits), len(xyz)
 
@@ -88,6 +95,8 @@ def main():
     ap.add_argument("--crop", type=float, default=0.5, help="train on a random azimuth sector of this fraction of the "
                     "scan (the full scan at 64 channels / kernel 5 needed > 11 GB, OOM next to another job)")
     ap.add_argument("--amp", action="store_true", help="fp16 autocast for the forward (bits in fp32)")
+    ap.add_argument("--prev", choices=["raw", "render", "both"], default=None)
+    ap.add_argument("--prev-q", default="4,8,16,32,64", help="posQ of the previous scan's decode, drawn per step")
     args = ap.parse_args()
     out = ROOT / "outputs/runs" / args.exp_id
     out.mkdir(parents=True, exist_ok=True)
@@ -95,11 +104,11 @@ def main():
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
 
-    model = UCMCone(64, 5, device="cuda", cone=args.cone).load_upstream(str(CKPT))
+    model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev).load_upstream(str(CKPT))
     model.eval()
-    model.cone = False                       # the check runs the upstream path (no sensor)
+    model.cone, model.prev = False, None     # the check runs the upstream path (no sensor)
     check_port(model)
-    model.cone = args.cone
+    model.cone, model.prev = args.cone, args.prev
     if args.check_only:
         return
     files = lidar.semantickitti_files(ROOT / "data/semantickitti", resolve_seqs("train"), 1)
@@ -107,8 +116,11 @@ def main():
     order = [rng.randrange(len(files)) for _ in range(args.steps)]
     rots = [rng.random() * 2 * math.pi for _ in range(args.steps)]
     crops = [rng.random() * 2 * math.pi for _ in range(args.steps)]
-    new = [p for n, p in model.named_parameters() if n.startswith("cone_mlp.")]
-    old = [p for n, p in model.named_parameters() if not n.startswith("cone_mlp.")]
+    pq = [float(v) for v in args.prev_q.split(",")]
+    prev_qs = [pq[rng.randrange(len(pq))] for _ in range(args.steps)]      # drawn last: the lists above are unchanged
+    is_new = lambda n: n.startswith(("cone_mlp.", "prev_mlp."))  # noqa: E731
+    new = [p for n, p in model.named_parameters() if is_new(n)]
+    old = [p for n, p in model.named_parameters() if not is_new(n)]
     groups = [{"params": old, "lr": args.lr}] + ([{"params": new, "lr": args.lr_new}] if new else [])
     opt = torch.optim.Adam(groups)
     base_lrs = [g["lr"] for g in opt.param_groups]
@@ -130,7 +142,9 @@ def main():
         xyz = rotate(xyz0, rots[step])
         C = voxels(xyz, args.posq)
         x = SparseTensor(coords=C.cuda(), feats=torch.ones(len(C), 1, device="cuda"))
-        sensor = sensor_for(f, rots[step]) if args.cone else None
+        sensor = sensor_for(f, rots[step], with_prev=bool(args.prev)) if (args.cone or args.prev) else None
+        if args.prev and sensor is not None:
+            sensor["prev_q"] = prev_qs[step]
         with torch.autocast("cuda", dtype=torch.float16, enabled=args.amp):
             bits = model(x, sensor=sensor, posq=args.posq, return_bits=True)
         loss = bits.float() / max(len(xyz), 1)    # bits per input point of the trained part (as the evaluation)

@@ -32,10 +32,12 @@ def main():
     ap.add_argument("--exp-id", required=True)
     ap.add_argument("--weights", default=None, help="state dict of a fine-tuned run (default: the official weights)")
     ap.add_argument("--cone", action="store_true")
+    ap.add_argument("--prev", choices=["raw", "render", "both"], default=None,
+                    help="previous-scan prior (inter; ICP poses on 11-21; the first scan of a sequence has none)")
     ap.add_argument("--stride", type=int, default=50)
     ap.add_argument("--posq", type=float, nargs="+", default=[4, 8, 16, 32, 64])
     args = ap.parse_args()
-    model = UCMCone(64, 5, device="cuda", cone=args.cone)
+    model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev)
     if args.weights:
         model.load_state_dict(torch.load(ROOT / args.weights, map_location="cpu"))
     else:
@@ -56,6 +58,7 @@ def main():
     print(f"done in {time.time() - t0:.0f} s", flush=True)
     run = init_wandb(args.exp_id, job_type="eval", group="eval-rate",
                      config=dict(codec="AnyPcc (ported UCM, estimated)", weights=args.weights or "official", cone=args.cone,
+                                 prev=args.prev,
                                  stride=args.stride, posq=args.posq, n_frames=len(files)))
     if run is not None:
         for q in args.posq:

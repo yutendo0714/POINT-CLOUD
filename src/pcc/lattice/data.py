@@ -204,6 +204,12 @@ def sensor_for(path: str, rot: float = 0.0, with_fire: bool = False, with_prev: 
         if T is not None and prev.exists():
             out["prev"] = np.fromfile(prev, dtype=np.float32).reshape(-1, 4)[:, :3].astype(np.float64)
             out["T"] = T
+            # the previous scan's own side information (sent with it): its motion and cones, for the rendering
+            # prior (HB-143, pcc.models.context.render); None if that scan's lattice was incomplete
+            ok = bool(cc["n"][i - 1] == 64)
+            out["prev_m"] = cc["m"][i - 1] if ok else None
+            out["prev_a"] = cc["a"][i - 1] if ok else None
+            out["prev_c"] = cc["c"][i - 1] if ok else None
         else:
             out["prev"], out["T"] = None, None
     return out
