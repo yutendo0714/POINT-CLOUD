@@ -51,7 +51,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8,
                   order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins",
                   selfsim: bool = False, hyp: bool = False, temporal: int = 0, lateral: bool = False,
-                  azpred: str = "median", return_internal: bool = False) -> dict:
+                  azpred: str = "median", return_internal: bool = False, split: str = "point") -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -398,7 +398,12 @@ def build_context(b: dict, posq: float, prev: int = 4,
         rv_ = t_ * b["m"][:, 3:6]
         o_f = rot_apply(rv_, o) + t_ * b["m"][:, 0:3]
         d_f = rot_apply(rv_, d)
-        s_f = ((p - o_f) * d_f).sum(1)
+        # split (HB-145, 2026-12-10): which ray voxel carries the point. "point": the true point's projection on the ray
+        # (EXP-0161 - 0182) - it depends on the point's position inside its voxel, which the decoder never sees, so the
+        # (ray voxel, lateral correction) pair of one voxel varies with sub-voxel noise; "center": the voxel centre's
+        # projection - one pair per voxel
+        pt = p if split == "point" else (torch.round((p * 1000.0 + OFF_MM) / posq) * posq - OFF_MM) / 1000.0
+        s_f = ((pt - o_f) * d_f).sum(1)
         vp = torch.round(((o_f + s_f[:, None] * d_f) * 1000.0 + OFF_MM) / posq)
         vlo = (vp * posq - posq / 2 - OFF_MM) / 1000.0
         dd = torch.where(d_f.abs() < 1e-12, torch.full_like(d_f, 1e-12), d_f)

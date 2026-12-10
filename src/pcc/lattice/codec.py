@@ -741,7 +741,10 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
             mid_true = vt_true = None
             if p_true is not None:
                 pt = torch.from_numpy(np.stack([p_true[k][i] for k, i in targets]))
-                s_f = ((pt - o_f) * d_f).sum(1)
+                if kw.get("split", "point") == "center":      # HB-145: the voxel centre's projection (as training)
+                    s_f = (((torch.round((pt * 1000.0 + OFF_MM) / posq) * posq - OFF_MM) / 1000.0 - o_f) * d_f).sum(1)
+                else:
+                    s_f = ((pt - o_f) * d_f).sum(1)
                 vp_t = vox_at(s_f[:, None], o_f, d_f, posq)[:, 0]
                 tin, tout = seg_of(vp_t[:, None], o_f, d_f, posq)
                 mid_true = 0.5 * (tin[:, 0] + tout[:, 0])

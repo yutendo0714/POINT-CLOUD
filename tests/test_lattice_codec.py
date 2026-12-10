@@ -70,3 +70,30 @@ def test_roundtrip_crop_free(posq, run="EXP-0161"):
     assert vout.shape == vin.shape and (vout == vin).all()
     assert len(s1) <= len(s0)
     assert st["moved"] + st["resplit"] > 0
+
+
+@pytest.mark.parametrize("posq", [64.0, 4.0])
+def test_roundtrip_crop_center_split(posq, run="EXP-0161"):
+    """HB-145 (2026-12-10): the voxel-centre split (one (ray voxel, lateral) pair per voxel) decodes every return to its
+    voxel, in order (here with a model trained on the point split - the stream is valid either way)."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    kw = dict(kw, split="center")
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f])[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 300)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    stream, _ = codec.encode(model, kw, b, posq)
+    vox, _ = codec.decode(model, kw, stream)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()

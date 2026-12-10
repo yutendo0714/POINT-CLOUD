@@ -79,6 +79,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["azpred"] = str(mcfg["azpred"])
     if mcfg.get("target", "bins") != "bins":
         ctx_kw["target"] = str(mcfg["target"])
+    if mcfg.get("split", "point") != "point":
+        ctx_kw["split"] = str(mcfg["split"])
     return model, ctx_kw
 
 

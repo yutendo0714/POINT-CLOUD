@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0169_lattice_test_protocol.yaml
+exp_id: EXP-0191
+description: "HB-145 (2026-12-10): EXP-0169 with the voxel-centre split. The (ray voxel, lateral correction) pair that carries a point came from the true point's projection on the predicted ray, so for one voxel it varies with the point's position inside the voxel - noise the decoder never sees, which the model has to spread probability over. The encoder's re-split (EXP-0189, HB-144) recovered 5-8% on a 0169 test frame. Here the pair comes from the voxel centre's projection (one pair per voxel, decodable); everything else as 0169 (same seed, data order, budget; final evaluation on 11-21, every 10th scan)."
+tags: [HB-145, HB-144, lattice, acquisition-graph, test-protocol]
+model:
+  split: center
