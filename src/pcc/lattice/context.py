@@ -192,7 +192,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
             den = den + Wt[:, t_]
         kal = num / den.clamp_min(1e-30)
         med = torch.where(den > 0, kal, med)
-    th_pred = torch.where(torch.stack(oks, 1).any(1), med + UNIT * u, b["th0"])
+    # without a decoded earlier return of the laser: the nominal azimuth (side information). Before 2026-12-11 this was
+    # th0, the laser's start azimuth - the same value for the first return (u = 0), the only such return without
+    # sectors; at a sector's first returns (HB-151) th0 pointed the ray to the wrong azimuth (+7 bits per point)
+    th_pred = torch.where(torch.stack(oks, 1).any(1), med + UNIT * u, nom)
 
     # target ray (sensor frame) and the symbol
     a, c = b["a"], b["c"]
