@@ -485,8 +485,10 @@ def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None, st_lat: La
 class FrameState:
     """Per-laser arrays of one frame (side information in its float32 form)."""
 
-    def __init__(self, posq, counts, th0_q, a_q, c_q, m, u_list):
-        """th0_q / a_q / c_q: int16 codes (quant_side); both sides use their dequantised values."""
+    def __init__(self, posq, counts, th0_q, a_q, c_q, m, u_list, unit: float | None = None):
+        """th0_q / a_q / c_q: int16 codes (quant_side); both sides use their dequantised values. unit (nuScenes, ADR-0016,
+        stream "LATN"): the azimuth per firing (float32 side information); u is then in firings and the time of every
+        return comes from th0 and u (pcc.lattice.data_nuscenes.sweep_time). None: KITTI (0.09-deg units, file azimuth)."""
         self.posq = float(posq)
         self.K = len(counts)
         self.n = np.asarray(counts, dtype=np.int64)
@@ -496,7 +498,14 @@ class FrameState:
         self.c = self.codes[2].astype(np.float64) * Q_C
         self.m = m.astype(np.float32).astype(np.float64)
         self.u = [np.asarray(x, dtype=np.int64) for x in u_list]
-        self.nom = [self.th0[k] + UNIT * self.u[k] for k in range(self.K)]
+        self.unit = None if unit is None else float(np.float32(unit))
+        un = UNIT if self.unit is None else self.unit
+        self.nom = [self.th0[k] + un * self.u[k] for k in range(self.K)]
+        self.tt = None
+        if self.unit is not None:
+            from pcc.lattice.data_nuscenes import sweep_time
+            self.tt = [sweep_time(np.full(len(self.u[k]), self.th0[k]), self.u[k].astype(np.float64), self.unit)
+                       for k in range(self.K)]
         self.vt = [np.zeros((n, 3), dtype=np.int64) for n in self.n]
         self.vp = [np.zeros((n, 3), dtype=np.int64) for n in self.n]
         self.thd = [np.zeros(n) for n in self.n]
@@ -509,7 +518,8 @@ class FrameState:
     def est_azimuth(self, k: int, i: int) -> float:
         if i == 0:
             return float(self.th0[k])
-        return float(self.thd[k][i - 1] + UNIT * (self.u[k][i] - self.u[k][i - 1]))
+        un = UNIT if self.unit is None else self.unit
+        return float(self.thd[k][i - 1] + un * (self.u[k][i] - self.u[k][i - 1]))
 
     def row_window(self, k: int, i: int, o: int) -> tuple[int, int]:
         r = k - o
@@ -529,7 +539,8 @@ class FrameState:
 
     def set_thd(self, k: int, i: int):
         """Decoded azimuth of point i on its laser's branch (as build_context: nominal + wrapped difference)."""
-        q = undo_motion(torch.from_numpy(self.m[None]), torch.from_numpy(self.cen(self.vt[k][i:i + 1])))
+        tt = None if self.tt is None else torch.tensor([self.tt[k][i]], dtype=torch.float64)
+        q = undo_motion(torch.from_numpy(self.m[None]), torch.from_numpy(self.cen(self.vt[k][i:i + 1])), tt=tt)
         nom = self.nom[k][i]
         self.thd[k][i] = nom + float(wrap_pi(torch.atan2(q[:, 1], q[:, 0]) - nom)[0])
 
@@ -540,7 +551,7 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int],
     (72 for models with the physical hypotheses: the self-similar copy looks 64 firings back). target_decoded: the target
     enters as its decoded voxel centre (for the base model's bits after decoding, HB-114). with_ids: also the (laser,
     index) of every local row."""
-    P, L, U, T0, A, C, FID, tpos, GL, GI = [], [], [], [], [], [], [], [], [], []
+    P, L, U, T0, A, C, FID, tpos, GL, GI, TT = [], [], [], [], [], [], [], [], [], [], []
     pos = 0
     for f, (k, i) in enumerate(targets):
         parts = []
@@ -565,6 +576,8 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int],
             A.append(np.full(nn, st.a[r]))
             C.append(np.full(nn, st.c[r]))
             FID.append(np.full(nn, f))
+            if st.tt is not None:
+                TT.append(st.tt[r][lo:hi])
             pos += nn
         tpos.append(pos - 1)
     M = pos
@@ -573,6 +586,9 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int],
              a=torch.from_numpy(np.concatenate(A)), c=torch.from_numpy(np.concatenate(C)),
              fid=torch.from_numpy(np.concatenate(FID).astype(np.int64)),
              m=torch.from_numpy(np.broadcast_to(st.m, (M, 6)).copy()))
+    if st.unit is not None:                                  # nuScenes: firing units and side-information times
+        b["unit"] = torch.full((M,), st.unit, dtype=torch.float64)
+        b["tt"] = torch.from_numpy(np.concatenate(TT))
     if with_ids:
         return b, torch.tensor(tpos, dtype=torch.int64), (np.concatenate(GL), np.concatenate(GI))
     return b, torch.tensor(tpos, dtype=torch.int64)
@@ -825,6 +841,8 @@ def header_bytes(st: FrameState, magic: bytes = MAGIC) -> bytes:
     for arr in st.codes:
         h += np.asarray(arr, dtype="<i2").tobytes()
     h += np.asarray(st.m, dtype=np.float32).tobytes()
+    if st.unit is not None:                                  # LATN: the azimuth per firing
+        h += struct.pack("<f", st.unit)
     return h
 
 
@@ -843,14 +861,16 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False) -
     c = np.array([b["c"].numpy()[ix[0]] if len(ix) else 0.0 for ix in idx])
     m = b["m"].numpy()[0]
     u_list = [b["u"].numpy()[ix].astype(np.int64) for ix in idx]
-    st = FrameState(posq, counts, *quant_side(th0, a, c), m, u_list)
+    unit = float(b["unit"].numpy()[0]) if "unit" in b else None       # nuScenes (ADR-0016): stream LATN
+    st = FrameState(posq, counts, *quant_side(th0, a, c), m, u_list, unit=unit)
     # step classes: LAT3 (cross-laser beat) unless LAT2's contexts are cheaper on this frame (2 of 20 dev frames, many
-    # gaps); the magic tells the decoder which - no extra bits
+    # gaps); the magic tells the decoder which - no extra bits. nuScenes: firing units, no beat - LAT2 only
     a0 = start_units(st.codes[0])
     trial2, trial3 = Enc(), Enc()
     code_steps(trial2, u_list, counts)
-    code_steps_xl(trial3, u_list, counts, a0)
-    lat3 = trial3.bits["steps"] < trial2.bits["steps"]
+    if unit is None:
+        code_steps_xl(trial3, u_list, counts, a0)
+    lat3 = unit is None and trial3.bits["steps"] < trial2.bits["steps"]
     cd = Enc()
     if lat3:
         code_steps_xl(cd, u_list, counts, a0)
@@ -859,10 +879,10 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False) -
     stats: dict = {"progress": "enc"}
     code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free)
     payload = cd.finish()
-    head = header_bytes(st, b"LAT3" if lat3 else b"LAT2")
+    head = header_bytes(st, b"LATN" if unit is not None else (b"LAT3" if lat3 else b"LAT2"))
     stream = head + struct.pack("<I", len(payload)) + payload
     stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=len(p), lat3=lat3,
-                 steps_lat2_bits=trial2.bits["steps"], steps_lat3_bits=trial3.bits["steps"],
+                 steps_lat2_bits=trial2.bits["steps"], steps_lat3_bits=trial3.bits.get("steps"),
                  est_bits=dict(cd.bits), enc_s=time.perf_counter() - t0)
     return stream, stats
 
@@ -871,8 +891,9 @@ def decode(model, kw: dict, stream: bytes, fb=None) -> tuple[np.ndarray, dict]:
     """-> decoded voxels (N, 3) int64 in coding order (laser by laser), statistics."""
     torch.set_num_threads(1)
     t0 = time.perf_counter()
-    assert stream[:4] in (b"LAT2", b"LAT3")
+    assert stream[:4] in (b"LAT2", b"LAT3", b"LATN")
     lat3 = stream[:4] == b"LAT3"
+    latn = stream[:4] == b"LATN"
     posq, K = struct.unpack_from("<HB", stream, 4)
     off = 7
     counts = list(struct.unpack_from(f"<{K}H", stream, off))
@@ -883,11 +904,15 @@ def decode(model, kw: dict, stream: bytes, fb=None) -> tuple[np.ndarray, dict]:
         off += 2 * K
     m = np.frombuffer(stream, dtype=np.float32, count=6, offset=off).astype(np.float64)
     off += 24
+    unit = None
+    if latn:
+        (unit,) = struct.unpack_from("<f", stream, off)
+        off += 4
     (n_pay,) = struct.unpack_from("<I", stream, off)
     off += 4
     cd = Dec(stream[off:off + n_pay])
     u_list = code_steps_xl(cd, None, counts, start_units(arrs[0])) if lat3 else code_steps(cd, None, counts)
-    st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list)
+    st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit)
     stats: dict = {"progress": "dec"}
     code_geometry(cd, model, kw, st, None, stats, fb)
     vox = np.concatenate([st.vt[k] for k in range(K)])

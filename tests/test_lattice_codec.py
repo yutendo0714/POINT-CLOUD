@@ -97,3 +97,40 @@ def test_roundtrip_crop_center_split(posq, run="EXP-0161"):
     vox, _ = codec.decode(model, kw, stream)
     vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
     assert vox.shape == vin.shape and (vox == vin).all()
+
+
+NUSC = ROOT / "data/nuscenes/samples/LIDAR_TOP"
+
+
+@pytest.mark.skipif(not NUSC.exists(), reason="nuScenes not available")
+@pytest.mark.parametrize("posq", [64.0, 4.0])
+def test_roundtrip_crop_nuscenes(posq, run="EXP-0191"):
+    """ADR-0016 (2026-12-11): the nuScenes stream (LATN: firing units, side-information times, mirrored scan) decodes
+    every return to its voxel, in order (with a KITTI-trained model - the stream is valid whatever the model)."""
+    from pcc.data import nuscenes
+    from pcc.lattice import codec
+    from pcc.lattice.data import collate
+    from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    f = nuscenes.split_files(ROOT / "data/nuscenes", "val", True, 500)[0]
+    ds = NuScenesLatticeFrames([f])
+    if len(ds) == 0:
+        pytest.skip("no nuScenes sensor cache")
+    b = collate([ds[0]])
+    keep = (b["laser"] >= 20) & (b["laser"] < 26) & (b["u"] < 120)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    b["laser"] = b["laser"] - 20
+    stream, st = codec.encode(model, kw, b, posq)
+    assert stream[:4] == b"LATN"
+    vox, _ = codec.decode(model, kw, stream)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
