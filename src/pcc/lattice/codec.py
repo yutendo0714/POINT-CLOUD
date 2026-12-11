@@ -181,6 +181,62 @@ def code_steps(cd, u_list: list[np.ndarray] | None, counts: list[int]) -> list[n
     return out
 
 
+def mask_offsets(th0: np.ndarray, unit: float, guard: float = 0.05) -> np.ndarray:
+    """nuScenes (HB-152): each laser's first scene return as an absolute firing index from the sweep start (azimuth pi),
+    from the dequantised start azimuths and the azimuth per firing (side information; the 32 lasers fire at the same
+    azimuths to 0.01-0.05 deg, a firing is 0.33 deg)."""
+    st = np.remainder(np.asarray(th0, dtype=np.float64) - np.pi + guard, 2 * np.pi) - guard
+    return np.round(st / unit).astype(np.int64)
+
+
+def code_steps_mask(cd, u_list: list[np.ndarray] | None, counts: list[int], f0: np.ndarray) -> list[np.ndarray]:
+    """nuScenes (LATN, HB-152, 2026-12-11): per laser the return mask over its firings from the first scene return
+    until counts[k] returns; context = (the laser's two previous bits, the laser above's bit at the same firing and at
+    the next one - the acquisition graph's vertical edges, aligned by f0 - and the laser group). Adaptive counts."""
+    cnt: dict = {}
+    out, masks = [], []
+    for k, n_k in enumerate(counts):
+        if n_k == 0:
+            out.append(np.zeros(0, dtype=np.int64))
+            masks.append(None)
+            continue
+        bt = None
+        if u_list is not None:
+            bt = np.zeros(int(u_list[k][-1]) + 1, dtype=np.int64)
+            bt[u_list[k]] = 1
+        bits = [1]
+        ones = 1
+        up = masks[k - 1] if k > 0 else None
+        j = 0
+        while ones < n_k:
+            j += 1
+            p1 = bits[j - 1]
+            p2 = bits[j - 2] if j >= 2 else 1
+            if up is None:
+                uu = un = 2
+            else:
+                idx = int(f0[k]) + j - up[0]
+                uu = int(up[1][idx]) if 0 <= idx < len(up[1]) else 2
+                un = int(up[1][idx + 1]) if 0 <= idx + 1 < len(up[1]) else 2
+            ctx = (p1, p2, uu, un, min(k // 8, 3))
+            c = cnt.get(ctx)
+            if c is None:
+                c = np.ones(16, dtype=np.int64)
+                c[0] = c[1] = 32
+                cnt[ctx] = c
+            st_ = None if bt is None else torch.tensor([int(bt[j])])
+            sym = int(cd.code(cdf_from_counts(c), st_, "steps")[0])
+            c[sym] += 24
+            if c.sum() > 60000:
+                np.maximum(c // 2, 1, out=c)
+            bits.append(sym)
+            ones += sym
+        b_ = np.asarray(bits, dtype=np.int64)
+        out.append(np.nonzero(b_)[0].astype(np.int64))
+        masks.append((int(f0[k]), b_))
+    return out
+
+
 class _Aligner:
     """LAT3 (HB-137, ANA-0018): tracks the offset between a laser's odd-step events and those of a laser decoded
     earlier (same rotor and firing clock: the 11 / 13-unit beat is shared up to an offset). Integer arithmetic only."""
@@ -918,22 +974,25 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
     # gaps); the magic tells the decoder which - no extra bits. nuScenes: firing units, no beat - LAT2 only
     a0 = start_units(st.codes[0])
     trial2, trial3 = Enc(), Enc()
-    code_steps(trial2, u_list, counts)
-    if unit is None:
-        code_steps_xl(trial3, u_list, counts, a0)
-    lat3 = unit is None and trial3.bits["steps"] < trial2.bits["steps"]
     cd = Enc()
-    if lat3:
-        code_steps_xl(cd, u_list, counts, a0)
+    if unit is not None:                       # nuScenes: the return mask with the vertical edges (HB-152)
+        code_steps_mask(cd, u_list, counts, mask_offsets(st.th0, st.unit))
+        lat3 = False
     else:
-        code_steps(cd, u_list, counts)
+        code_steps(trial2, u_list, counts)
+        code_steps_xl(trial3, u_list, counts, a0)
+        lat3 = trial3.bits["steps"] < trial2.bits["steps"]
+        if lat3:
+            code_steps_xl(cd, u_list, counts, a0)
+        else:
+            code_steps(cd, u_list, counts)
     stats: dict = {"progress": "enc"}
     code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free)
     payload = cd.finish()
     head = header_bytes(st, b"LATN" if unit is not None else (b"LAT3" if lat3 else b"LAT2"))
     stream = head + struct.pack("<I", len(payload)) + payload
     stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=len(p), lat3=lat3,
-                 steps_lat2_bits=trial2.bits["steps"], steps_lat3_bits=trial3.bits.get("steps"),
+                 steps_lat2_bits=trial2.bits.get("steps"), steps_lat3_bits=trial3.bits.get("steps"),
                  est_bits=dict(cd.bits), enc_s=time.perf_counter() - t0)
     return stream, stats
 
@@ -962,7 +1021,11 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None) -> 
     (n_pay,) = struct.unpack_from("<I", stream, off)
     off += 4
     cd = Dec(stream[off:off + n_pay])
-    u_list = code_steps_xl(cd, None, counts, start_units(arrs[0])) if lat3 else code_steps(cd, None, counts)
+    if latn:                                   # the return mask; th0 / unit as the encoder dequantised them
+        th0d = np.asarray(arrs[0], dtype=np.int16).astype(np.float64) * Q_TH0
+        u_list = code_steps_mask(cd, None, counts, mask_offsets(th0d, float(np.float32(unit))))
+    else:
+        u_list = code_steps_xl(cd, None, counts, start_units(arrs[0])) if lat3 else code_steps(cd, None, counts)
     st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit, lead=lead)
     stats: dict = {"progress": "dec"}
     code_geometry(cd, model, kw, st, None, stats, fb)
