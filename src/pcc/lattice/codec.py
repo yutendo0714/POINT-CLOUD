@@ -485,7 +485,7 @@ def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None, st_lat: La
 class FrameState:
     """Per-laser arrays of one frame (side information in its float32 form)."""
 
-    def __init__(self, posq, counts, th0_q, a_q, c_q, m, u_list, unit: float | None = None):
+    def __init__(self, posq, counts, th0_q, a_q, c_q, m, u_list, unit: float | None = None, lead: int | None = None):
         """th0_q / a_q / c_q: int16 codes (quant_side); both sides use their dequantised values. unit (nuScenes, ADR-0016,
         stream "LATN"): the azimuth per firing (float32 side information); u is then in firings and the time of every
         return comes from th0 and u (pcc.lattice.data_nuscenes.sweep_time). None: KITTI (0.09-deg units, file azimuth)."""
@@ -498,6 +498,10 @@ class FrameState:
         self.c = self.codes[2].astype(np.float64) * Q_C
         self.m = m.astype(np.float32).astype(np.float64)
         self.u = [np.asarray(x, dtype=np.int64) for x in u_list]
+        # lead (2026-12-11): how far past the predicted index the rows above must be decoded (and the local window's
+        # end). WIN (18) keeps the original behaviour; the context reads offsets up to +2 around its own prediction,
+        # and every laser waits `lead` returns for the one above - 64 x 18 steps of the ~4,000
+        self.lead = WIN if lead is None else int(lead)
         self.unit = None if unit is None else float(np.float32(unit))
         un = UNIT if self.unit is None else self.unit
         self.nom = [self.th0[k] + un * self.u[k] for k in range(self.K)]
@@ -537,7 +541,7 @@ class FrameState:
     def row_window(self, k: int, i: int, o: int) -> tuple[int, int]:
         r = k - o
         c0 = int(np.searchsorted(self.nom[r], self.est_azimuth(k, i)))
-        return max(0, c0 - WIN), min(int(self.n[r]), c0 + WIN)
+        return max(0, c0 - WIN), min(int(self.n[r]), c0 + self.lead)
 
     def ready(self, k: int, rows: list[int]) -> bool:
         i = int(self.dec[k])
@@ -893,7 +897,7 @@ def header_bytes(st: FrameState, magic: bytes = MAGIC) -> bytes:
     return h
 
 
-def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False) -> tuple[bytes, dict]:
+def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, lead: int | None = None) -> tuple[bytes, dict]:
     """b: one frame from LatticeFrames (p, laser, u, th0, m, a, c). Returns the bitstream and statistics. free: the
     encoder's choices (HB-144; same decoder)."""
     torch.set_num_threads(1)
@@ -909,7 +913,7 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False) -
     m = b["m"].numpy()[0]
     u_list = [b["u"].numpy()[ix].astype(np.int64) for ix in idx]
     unit = float(b["unit"].numpy()[0]) if "unit" in b else None       # nuScenes (ADR-0016): stream LATN
-    st = FrameState(posq, counts, *quant_side(th0, a, c), m, u_list, unit=unit)
+    st = FrameState(posq, counts, *quant_side(th0, a, c), m, u_list, unit=unit, lead=lead)
     # step classes: LAT3 (cross-laser beat) unless LAT2's contexts are cheaper on this frame (2 of 20 dev frames, many
     # gaps); the magic tells the decoder which - no extra bits. nuScenes: firing units, no beat - LAT2 only
     a0 = start_units(st.codes[0])
@@ -934,7 +938,7 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False) -
     return stream, stats
 
 
-def decode(model, kw: dict, stream: bytes, fb=None) -> tuple[np.ndarray, dict]:
+def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None) -> tuple[np.ndarray, dict]:
     """-> decoded voxels (N, 3) int64 in coding order (laser by laser), statistics."""
     torch.set_num_threads(1)
     t0 = time.perf_counter()
@@ -959,7 +963,7 @@ def decode(model, kw: dict, stream: bytes, fb=None) -> tuple[np.ndarray, dict]:
     off += 4
     cd = Dec(stream[off:off + n_pay])
     u_list = code_steps_xl(cd, None, counts, start_units(arrs[0])) if lat3 else code_steps(cd, None, counts)
-    st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit)
+    st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit, lead=lead)
     stats: dict = {"progress": "dec"}
     code_geometry(cd, model, kw, st, None, stats, fb)
     vox = np.concatenate([st.vt[k] for k in range(K)])

@@ -40,6 +40,8 @@ def main():
     ap.add_argument("--offset", type=int, default=0, help="first frame index in each sequence")
     ap.add_argument("--out", default=None)
     ap.add_argument("--free", action="store_true", help="the encoder's symbol choices (HB-144; same decoder)")
+    ap.add_argument("--sectors", type=int, default=0, help="HB-151: decode S azimuth sectors in parallel (override)")
+    ap.add_argument("--lead", type=int, default=None, help="rows-above lead of the wavefront (default WIN = 18)")
     ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti",
                     help="nuscenes (ADR-0016): --seqs is the split (val / test), --stride over its keyframes")
     ap.add_argument("--decode-first", type=int, default=None,
@@ -47,6 +49,8 @@ def main():
     args = ap.parse_args()
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{args.run}_*.yaml"))))
     model, kw = make_model(cfg["model"])
+    if args.sectors > 1:
+        kw = dict(kw, sectors=args.sectors)
     model.load_state_dict(torch.load(ROOT / "outputs/runs" / args.run / "ckpt_final.pt", map_location="cpu")["model"])
     model.eval()
     fb = None
@@ -77,16 +81,17 @@ def main():
                     ctx_e = with_feedback(ctx_e, fb, b, q, kw)
                 est = model(ctx_e).double()
                 est_range, est_lat = (x.sum().item() for x in model.last_parts)
-            stream, se = codec.encode(model, kw, b, q, fb, free=args.free)
+            stream, se = codec.encode(model, kw, b, q, fb, free=args.free, lead=args.lead)
             if args.decode_first is None or fi < args.decode_first:
-                vox, sd = codec.decode(model, kw, stream, fb)
+                vox, sd = codec.decode(model, kw, stream, fb, lead=args.lead)
                 vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
                 vout = np.unique(vox, axis=0)
                 lossless = vin.shape == vout.shape and bool((vin == vout).all())
             else:
                 sd, lossless = {"dec_s": None}, None
             n = se["n"]
-            r = dict(run=args.run, frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n, lossless=lossless,
+            r = dict(run=args.run, sectors=args.sectors, lead=args.lead, frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n,
+                     lossless=lossless,
                      bpp=8.0 * se["bytes"] / n,
                      lat3=se.get("lat3"), escapes=se.get("escapes", 0),
                      header_bpp=8.0 * se["header_bytes"] / n,
