@@ -979,6 +979,56 @@ def choose_symbols(model, fs: FreeState, mix, z, o_f, d_f, lat_base, s_f, vt_tru
         mid_true[g] = mid[j, c]
 
 
+
+_DV27 = torch.tensor([[a, b, c] for a in (-1, 0, 1) for b in (-1, 0, 1) for c in (-1, 0, 1)], dtype=torch.int64)
+
+
+def choose_symbols_tol(model, mix, z, o_f, d_f, lat_base, s_f, p_pts, vt_true, vp_t, mid_true, ne, posq, lat_state,
+                       tol: float):
+    """Encoder only (HB-122, 2026-12-11, Spindle's condition): every decoded point within tol (m) of its original. For
+    each return of ne, among the voxels (ray voxel r, lateral correction dv in {-1, 0, 1}^3) whose centre is within
+    tol of the point, send the pair the model finds cheapest (range mass + lateral probability, as choose_symbols);
+    rewrite (vp_t, vt_true, mid_true) in place. The true voxel stays admissible for posQ <= 2 tol / sqrt(3); a return
+    with no enumerated admissible pair keeps its default. Returns the number of returns whose voxel changed."""
+    if len(ne) == 0:
+        return 0
+    of, df = o_f[ne], d_f[ne]
+    w = tol + posq / 1000.0
+    lo = (s_f[ne] - w).clamp(min=S0)
+    hi = (s_f[ne] + w).clamp(max=S1)
+    a_, b_, valid = ray_segments(of, df, lo, hi, posq)
+    B, C = a_.shape
+    mid = 0.5 * (a_ + b_)
+    r = vox_at(mid, of, df, posq)                                          # (B, C, 3)
+    lm = _lm(mix, ne, a_, b_) / math.log(2.0)
+    lm = torch.where(valid, lm, torch.full_like(lm, -float("inf")))
+    cand = r[:, :, None, :] + _DV27[None, None].double()                    # (B, C, 27, 3)
+    cen = (cand * posq - OFF_MM) / 1000.0
+    dist = (cen - p_pts[ne][:, None, None, :]).norm(dim=3)
+    adm = (dist <= tol) & valid[..., None] & torch.isfinite(lm)[..., None]
+    bi, ci, ji = adm.nonzero(as_tuple=True)
+    if len(bi) == 0:
+        return 0
+    pos = of[bi] + mid[bi, ci, None] * df[bi]
+    frac = ((pos * 1000.0 + OFF_MM) / posq - r[bi, ci]).clamp(-1, 1)
+    smid = mid[bi, ci].clamp_min(0.5)
+    base = lat_base[ne][bi]
+    lf = torch.cat([frac, base[:, 3:6], (torch.log(smid) / 4.0)[:, None], base[:, 7:]], 1)
+    lp = lat_logp(model, z[ne][bi], lf, _DV27[ji], lat_state)
+    cost = torch.full((B, C * 27), float("inf"), dtype=torch.float64)
+    cost[bi, ci * 27 + ji] = -(lm[bi, ci] + lp)
+    best = cost.argmin(1)
+    ok = torch.isfinite(cost.gather(1, best[:, None])[:, 0])
+    cb, jb = best // 27, best % 27
+    rows = ok.nonzero().flatten()
+    g = ne[rows]
+    newv = r[rows, cb[rows]] + _DV27[jb[rows]].double()
+    changed = int((newv != vt_true[g]).any(1).sum())
+    vp_t[g] = r[rows, cb[rows]]
+    vt_true[g] = newv
+    mid_true[g] = mid[rows, cb[rows]]
+    return changed
+
 _DEV_MODELS: dict = {}
 
 
@@ -993,7 +1043,7 @@ def on_device(model, device):
 
 
 def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] | None, stats: dict, fb=None,
-                  free: bool = False, device=None):
+                  free: bool = False, device=None, tol: float | None = None):
     """fb: (base model, its context kw) for the neighbour-surprise feature (HB-114, decodable form: the base model's bits
     of every point from its decoded voxel centre, stored after the point is decoded). free (encoder only, HB-144): the
     encoder's choices of the module docstring. device (2026-12-11): where the context, the trunk and the mixture are
@@ -1063,12 +1113,17 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
             if p_true is not None:
                 esc_t = ~((s_f >= S0) & (s_f < S1) & (tout[:, 0] - tin[:, 0] > 1e-9) & torch.isfinite(mid_true))
                 esc_t = esc_t.to(torch.int64)
-            if fs is not None:
+            if fs is not None or (tol is not None and p_true is not None):
                 dprev0, okp0 = st.dprev_flat(tg, ti)
                 z0 = torch.zeros(B, 1, dtype=torch.float64)
                 lat_base = torch.cat([z0, z0, z0, d_f.abs(), z0, dprev0, okp0[:, None], spread[:, None]], 1)
-                choose_symbols(model, fs, mix, z, o_f, d_f, lat_base, s_f, vt_true, vp_t, mid_true,
-                               (esc_t == 0).nonzero().flatten(), posq, lat_state)
+                if tol is not None:                # HB-122: any voxel within tol of the point (Spindle's condition)
+                    stats["tol_changed"] = stats.get("tol_changed", 0) + choose_symbols_tol(
+                        model, mix, z, o_f, d_f, lat_base, s_f, pt, vt_true, vp_t, mid_true,
+                        (esc_t == 0).nonzero().flatten(), posq, lat_state, tol)
+                else:
+                    choose_symbols(model, fs, mix, z, o_f, d_f, lat_base, s_f, vt_true, vp_t, mid_true,
+                                   (esc_t == 0).nonzero().flatten(), posq, lat_state)
             esc = cd.code(ESC_CDF.expand(B, -1), esc_t, "range").bool()
             ne = (~esc).nonzero().flatten()
             vp = torch.zeros(B, 3, dtype=torch.float64)
@@ -1135,9 +1190,10 @@ def header_bytes(st: FrameState, magic: bytes = MAGIC) -> bytes:
 
 
 def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, lead: int | None = None,
-           device=None) -> tuple[bytes, dict]:
+           device=None, tol: float | None = None) -> tuple[bytes, dict]:
     """b: one frame from LatticeFrames (p, laser, u, th0, m, a, c). Returns the bitstream and statistics. free: the
-    encoder's choices (HB-144; same decoder). device: see code_geometry (decode with the same device type)."""
+    encoder's choices (HB-144; same decoder). device: see code_geometry (decode with the same device type). tol (m,
+    HB-122): the encoder may send any voxel within tol of each point (Spindle's condition; same decoder)."""
     torch.set_num_threads(1)
     t0 = time.perf_counter()
     p = b["p"].numpy()
@@ -1169,7 +1225,7 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
         else:
             code_steps(cd, u_list, counts)
     stats: dict = {"progress": "enc"}
-    code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free, device=device)
+    code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free, device=device, tol=tol)
     payload = cd.finish()
     head = header_bytes(st, b"LATN" if unit is not None else (b"LAT3" if lat3 else b"LAT2"))
     stream = head + struct.pack("<I", len(payload)) + payload

@@ -196,3 +196,35 @@ def test_steps_cpp_identical():
         assert abs(ep.bits["steps"] - ec.bits["steps"]) < 1e-6 * ep.bits["steps"]
         back = cpp(codec.Dec(bp), None, cn, *extra)
         assert all(np.array_equal(x, y) for x, y in zip(ul, back))
+
+
+@pytest.mark.parametrize("posq", [16.0, 8.0])
+def test_roundtrip_crop_tol(posq, run="EXP-0192"):
+    """HB-122 (2026-12-11): with tol the encoder may send any voxel within tol of each point; the same decoder returns
+    every point, in order, within tol of its original, and the stream is not longer."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, load_fb_base, make_model
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f])[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 300)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    s0, _ = codec.encode(model, kw, b, posq, fb)
+    s1, st = codec.encode(model, kw, b, posq, fb, tol=0.02)
+    vox, _ = codec.decode(model, kw, s1, fb)
+    p = b["p"].numpy()
+    assert vox.shape == p.shape
+    err = np.linalg.norm((vox * posq - OFF_MM) / 1000.0 - p, axis=1)
+    assert err.max() <= 0.02 + 1e-9
+    assert len(s1) <= len(s0)
+    assert st.get("tol_changed", 0) > 0
