@@ -257,3 +257,30 @@ def test_roundtrip_crop_ray(run, nusc):
     assert pts.shape == p.shape
     assert np.linalg.norm(pts - p, axis=1).max() <= 0.02 + 1e-9
     assert st["cells"] > 0.99 * len(p)
+
+
+def test_roundtrip_nusc_ray(run="EXP-0191"):
+    """HB-122 ray mode on nuScenes (LATR with the return masks; a KITTI model - the bits do not matter here): every
+    decoded point within 2 cm, in the coding order."""
+    from pcc.data import nuscenes
+    from pcc.lattice import codec
+    from pcc.lattice.data import collate
+    from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
+    from train_lattice import load_config, make_model
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    files = nuscenes.split_files(ROOT / "data/nuscenes", "val", True, 20) if (ROOT / "data/nuscenes").exists() else []
+    if not ck.exists() or not files:
+        pytest.skip("no checkpoint or no nuScenes")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    b = collate([NuScenesLatticeFrames([files[3]])[0]])
+    keep = b["laser"] < 6
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    s, _ = codec.encode(model, kw, b, 16.0, None, ray_tau=0.02)
+    pts, _ = codec.decode(model, kw, s, None)
+    p = b["p"].numpy()
+    assert pts.shape == p.shape
+    assert np.linalg.norm(pts - p, axis=1).max() <= 0.02 + 1e-9
