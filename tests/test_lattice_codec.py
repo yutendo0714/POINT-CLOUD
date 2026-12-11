@@ -233,7 +233,7 @@ def test_roundtrip_crop_tol(posq, run="EXP-0192"):
 @pytest.mark.parametrize("run,nusc", [("EXP-0192", False), ("EXP-0161", False)])
 def test_roundtrip_crop_ray(run, nusc):
     """HB-122 ray mode (2026-12-11, stream LATR): every decoded point within 2 cm of its original, in order; most are
-    placed on their predicted ray (depth cells), the rest keep the voxel symbols at posQ 16."""
+    placed near their predicted ray (a depth cell and lateral steps); unreachable rays keep the raw voxel."""
     from pcc.lattice import codec
     from pcc.lattice.data import LatticeFrames, collate
     from train_lattice import load_config, load_fb_base, make_model
@@ -256,4 +256,4 @@ def test_roundtrip_crop_ray(run, nusc):
     p = b["p"].numpy()
     assert pts.shape == p.shape
     assert np.linalg.norm(pts - p, axis=1).max() <= 0.02 + 1e-9
-    assert st["cells"] > 0.8 * len(p)
+    assert st["cells"] > 0.99 * len(p)

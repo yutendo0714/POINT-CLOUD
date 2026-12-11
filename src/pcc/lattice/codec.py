@@ -642,6 +642,7 @@ class FrameState:
         self.fbb_flat = np.zeros(N, dtype=np.float32)                   # base model's bits per decoded point (HB-114)
         self.done_flat = np.zeros(N, dtype=bool)                        # decoded flags (sector order, HB-151)
         self.pf_flat = np.zeros((N, 3))                                 # decoded positions (ray mode, HB-122)
+        self.jl_flat = np.zeros((N, 2), dtype=np.int64)                 # decoded lateral steps (ray mode)
         sl = [slice(int(self.off[k]), int(self.off[k + 1])) for k in range(self.K)]
         self.vt = [self.vt_flat[s] for s in sl]
         self.vp = [self.vp_flat[s] for s in sl]
@@ -984,20 +985,50 @@ def choose_symbols(model, fs: FreeState, mix, z, o_f, d_f, lat_base, s_f, vt_tru
 
 # ------------------------------------------------------------------- the ray mode (HB-122, Spindle's condition)
 class RayState:
-    """Adaptive probability of the per-return mode (0: a depth cell on the predicted ray, 1: the voxel symbols), shared
-    by encoder and decoder (integer counts, updated after each wavefront step)."""
+    """Adaptive statistics of the ray mode's lateral steps (HB-122), shared by encoder and decoder: per axis (across the
+    ray horizontally, then vertically) a 16-ary signed class (j + 7, 15 = escape) with integer counts per context (the
+    decoded depth's octave x the azimuth spread's bin x the laser's previous return's step on that axis), updated after
+    each wavefront step."""
+
+    NCTX = 8 * 3 * 4
 
     def __init__(self):
-        self.c = np.ones(16, dtype=np.int64)
-        self.c[0], self.c[1] = 960, 32
+        self.c = np.ones((2, self.NCTX, 16), dtype=np.int64)
+        self.c[:, :, 7] = 2000                       # j = 0
 
-    def cdf(self) -> torch.Tensor:
-        return cdf_from_counts(self.c)
+    @staticmethod
+    def ctx(depth: torch.Tensor, spread: torch.Tensor, pj: np.ndarray) -> np.ndarray:
+        """pj: the previous return's |step| class on the axis (0, 1, 2: >= 2, 3: none)."""
+        db = torch.clamp(torch.floor(torch.log2(depth.clamp_min(1.0))), 0, 7).to(torch.int64).numpy()
+        sb = torch.clamp(torch.floor(spread), 0, 2).to(torch.int64).numpy()
+        return (db * 3 + sb) * 4 + pj
 
-    def update(self, sym: torch.Tensor):
-        self.c += 8 * np.bincount(sym.numpy(), minlength=16)
-        if self.c.sum() > 60000:
-            np.maximum(self.c // 2, 1, out=self.c)
+    def cdfs(self, axis: int, ctx: np.ndarray) -> torch.Tensor:
+        return torch.cat([cdf_from_counts(self.c[axis, k]) for k in ctx], 0) if len(ctx) else UNIFORM16[:0]
+
+    def bits(self, axis: int, ctx: np.ndarray, j: torch.Tensor) -> torch.Tensor:
+        """-log2 of the coded probability of steps j (|j| <= 7) in contexts ctx, as cdf_from_counts quantises it."""
+        c = self.c[axis, ctx]                                                # (B, 16)
+        cum = np.concatenate([np.zeros((len(ctx), 1), dtype=np.int64), np.cumsum(c, 1)], 1)
+        full = (cum * (65536 - 16)) // cum[:, -1:] + np.arange(17)
+        full[:, 16] = 65536
+        sym = (j.clamp(-7, 7) + 7).numpy()
+        wdt = full[np.arange(len(ctx)), sym + 1] - full[np.arange(len(ctx)), sym]
+        return torch.from_numpy(16.0 - np.log2(wdt.astype(np.float64)))
+
+    def update(self, axis: int, ctx: np.ndarray, sym: np.ndarray):
+        np.add.at(self.c[axis], (ctx, sym), 16)
+        for k in np.unique(ctx):
+            if self.c[axis, k].sum() > 60000:
+                np.maximum(self.c[axis, k] // 2, 1, out=self.c[axis, k])
+
+
+def ray_frame(d_f: torch.Tensor):
+    """Unit vectors across the ray: horizontal (e_h) and the third axis (e_v = d x e_h)."""
+    eh = torch.stack([-d_f[:, 1], d_f[:, 0], torch.zeros_like(d_f[:, 0])], 1)
+    eh = eh / eh.norm(dim=1, keepdim=True).clamp_min(1e-12)
+    ev = torch.cross(d_f, eh, dim=1)
+    return eh, ev
 
 
 def code_cells(cd, mix, w: float, k_true: torch.Tensor | None) -> torch.Tensor:
@@ -1235,43 +1266,92 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                 vp, dv = voxel_symbols(torch.arange(B))
                 vt = vp.to(torch.int64) + dv
             else:
-                # HB-122 ray mode: a return within tau of its predicted ray is placed ON it at the centre of a depth
-                # cell (width w); the others (and rays that cannot reach) keep the voxel symbols at posq (<= 23 for
-                # the voxel centre to be within tau). Mode flag per return, adaptive.
-                tau, w = ray
+                # HB-122 ray mode (stream LATR): every return is placed near its predicted ray: a depth cell (width w)
+                # along the ray and a lateral step (ql) across it on two axes - Spindle's (range + two small angle
+                # corrections) with the learned mixture for the depth. w = 2 sqrt(tau^2 - 2 (ql / 2)^2): every
+                # quantised lateral offset leaves a cell within tau. Rays that cannot reach keep the raw voxel (posq).
+                tau, w, ql = ray
                 KC = int((S1 - S0) / w)
-                mode_t = k_t = None
+                eh, ev = ray_frame(d_f)
+                k_t = jh_t = jv_t = None
+                escR_t = None
+                # the laser's previous return's steps (decoded; 3 = none: first return or another sector)
+                has = ti > 0
+                if st.sec is not None:
+                    has[has] = st.sec_flat[tg[has] - 1] == st.sec_flat[tg[has]]
+                pjl = np.full((B, 2), 3, dtype=np.int64)
+                pjl[has] = np.minimum(np.abs(st.jl_flat[tg[has] - 1]), 2)
                 if p_true is not None:
+                    # the encoder's choice (RDO): lateral steps in {0, the rounded offset} per axis x the 3 cells
+                    # around the projection, the cheapest within tau (cell mass + the lateral steps' coded bits)
                     s_t = ((pt - o_f) * d_f).sum(1)
-                    perp = (pt - o_f - s_t[:, None] * d_f).norm(dim=1)
-                    a_t = torch.sqrt((tau ** 2 - perp ** 2).clamp_min(0.0))
-                    k0 = torch.ceil((s_t - a_t - S0) / w - 0.5).clamp(0, KC - 1).to(torch.int64)
-                    cands = torch.stack([k0, (k0 + 1).clamp(max=KC - 1)], 1)
-                    cen_d = S0 + (cands.double() + 0.5) * w
-                    pc = o_f[:, None, :] + cen_d[..., None] * d_f[:, None, :]       # the decoder's reconstructions
-                    okc = ((pc - pt[:, None, :]).norm(dim=2) <= tau * (1.0 - 1e-9)) & (perp < tau)[:, None]
-                    lmc = _lm(mix, None, cen_d - 0.5 * w, cen_d + 0.5 * w)
-                    lmc = torch.where(okc, lmc, torch.full_like(lmc, -float("inf")))
-                    k_t = cands.gather(1, lmc.argmax(1, keepdim=True))[:, 0]
-                    mode_t = (~(okc.any(1) & torch.isfinite(lmc.max(1).values))).to(torch.int64)
-                mode = cd.code(ray_state.cdf().expand(B, -1), mode_t, "mode")
-                ray_state.update(mode)
-                C = (mode == 0).nonzero().flatten()
-                V = (mode == 1).nonzero().flatten()
+                    r = pt - o_f - s_t[:, None] * d_f
+                    jr = torch.stack([torch.round((r * eh).sum(1) / ql), torch.round((r * ev).sum(1) / ql)], 1).to(torch.int64)
+                    kc = torch.floor((s_t - S0) / w).to(torch.int64)
+                    cands_k = torch.stack([kc - 1, kc, kc + 1], 1).clamp(0, KC - 1)                       # (B, 3)
+                    cen_d = S0 + (cands_k.double() + 0.5) * w
+                    lmc = _lm(mix, None, cen_d - 0.5 * w, cen_d + 0.5 * w) / math.log(2.0)              # (B, 3)
+                    best_cost = torch.full((B,), float("inf"), dtype=torch.float64)
+                    k_t = cands_k[:, 1].clone()
+                    jh_t = jr[:, 0].clone()
+                    jv_t = jr[:, 1].clone()
+                    for jh_c in (jr[:, 0], torch.zeros_like(jr[:, 0])):
+                        for jv_c in (jr[:, 1], torch.zeros_like(jr[:, 1])):
+                            lat = ql * (jh_c.double()[:, None] * eh + jv_c.double()[:, None] * ev)
+                            for ci in range(3):
+                                dep = cen_d[:, ci]
+                                pc = o_f + dep[:, None] * d_f + lat
+                                ok = ((pc - pt).norm(dim=1) <= tau * (1.0 - 1e-9)) & torch.isfinite(lmc[:, ci])
+                                cx = RayState.ctx(dep, spread, pjl[:, 0]), RayState.ctx(dep, spread, pjl[:, 1])
+                                bl = ray_state.bits(0, cx[0], jh_c) + ray_state.bits(1, cx[1], jv_c)
+                                bl = bl + 20.0 * ((jh_c.abs() > 7) | (jv_c.abs() > 7)).double()
+                                cost = torch.where(ok, -lmc[:, ci] + bl, torch.full_like(bl, float("inf")))
+                                better = cost < best_cost
+                                best_cost = torch.where(better, cost, best_cost)
+                                k_t = torch.where(better, cands_k[:, ci], k_t)
+                                jh_t = torch.where(better, jh_c, jh_t)
+                                jv_t = torch.where(better, jv_c, jv_t)
+                    escR_t = (~(torch.isfinite(best_cost) & (s_t > S0) & (s_t < S1))).to(torch.int64)
+                escR = cd.code(ESC_CDF.expand(B, -1), escR_t, "range").bool()
+                C = (~escR).nonzero().flatten()
+                E = escR.nonzero().flatten()
                 kC = code_cells(cd, tuple(x_[C.to(x_.device)] for x_ in mix), w, None if k_t is None else k_t[C])
-                vpV, dvV = voxel_symbols(V)
+                depth = S0 + (kC.double() + 0.5) * w
+                Cn = C.numpy()
+                jj = []
+                for ax_, jt in ((0, jh_t), (1, jv_t)):
+                    cx = RayState.ctx(depth, spread[C], pjl[Cn, ax_])
+                    sym_t = None if jt is None else torch.where(jt[C].abs() <= 7, jt[C] + 7, torch.full_like(jt[C], 15))
+                    sym = cd.code(ray_state.cdfs(ax_, cx), sym_t, "lateral")
+                    j_ = sym - 7
+                    big = (sym == 15).nonzero().flatten()
+                    if len(big):
+                        vt_ = None if jt is None else jt[C][big]
+                        sg = cd.code(cdf_from_probs(torch.full((len(big), 2), 0.5, dtype=torch.float64)),
+                                     None if vt_ is None else (vt_ < 0).to(torch.int64), "lateral")
+                        mg = code_uint(cd, None if vt_ is None else vt_.abs() - 8, len(big), "lateral")
+                        j_[big] = torch.where(sg == 1, -(mg + 8), mg + 8)
+                    ray_state.update(ax_, cx, sym.numpy())
+                    jj.append(j_)
+                st.jl_flat[tg[Cn], 0] = jj[0].numpy()
+                st.jl_flat[tg[Cn], 1] = jj[1].numpy()
                 pf = torch.zeros(B, 3, dtype=torch.float64)
-                pf[C] = o_f[C] + (S0 + (kC.double() + 0.5) * w)[:, None] * d_f[C]
-                vC = torch.round((pf[C] * 1000.0 + OFF_MM) / posq)
+                pf[C] = (o_f[C] + depth[:, None] * d_f[C]
+                         + ql * (jj[0].double()[:, None] * eh[C] + jj[1].double()[:, None] * ev[C]))
                 vp = torch.zeros(B, 3, dtype=torch.float64)
-                vt = torch.zeros(B, 3, dtype=torch.int64)
-                vp[C], vt[C] = vC, vC.to(torch.int64)                              # contexts: the cell point's voxel
-                vp[V], vt[V] = vpV, vpV.to(torch.int64) + dvV
-                pf[V] = (vt[V].double() * posq - OFF_MM) / 1000.0
+                for ax in range(3):                       # unreachable rays: the raw voxel at posq
+                    if len(E):
+                        v = None if p_true is None else torch.round((pt[E, ax] * 1000.0 + OFF_MM) / posq).to(torch.int64)
+                        vp[E, ax] = code_uint(cd, v, len(E), "range").double()
+                pf[E] = (vp[E] * posq - OFF_MM) / 1000.0
+                vC = torch.round((pf[C] * 1000.0 + OFF_MM) / posq)
+                vp[C] = vC                                # contexts: the decoded point's voxel (lateral 0)
+                vt = vp.to(torch.int64)
                 if p_true is not None:
                     assert float((pf - pt).norm(dim=1).max()) <= tau + 1e-9, "ray mode: a point beyond tau"
                 st.pf_flat[tg] = pf.numpy()
                 stats["cells"] = stats.get("cells", 0) + len(C)
+                stats["ray_escapes"] = stats.get("ray_escapes", 0) + len(E)
         st.vp_flat[tg] = vp.to(torch.int64).numpy()
         st.vt_flat[tg] = vt.numpy()
         st.set_thd_flat(tg)
@@ -1312,12 +1392,12 @@ def header_bytes(st: FrameState, magic: bytes = MAGIC) -> bytes:
 
 def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, lead: int | None = None,
            device=None, tol: float | None = None, ray_tau: float | None = None,
-           ray_lat: float = 0.01) -> tuple[bytes, dict]:
+           ray_lat: float = 0.012) -> tuple[bytes, dict]:
     """b: one frame from LatticeFrames (p, laser, u, th0, m, a, c). Returns the bitstream and statistics. free: the
     encoder's choices (HB-144; same decoder). device: see code_geometry (decode with the same device type). tol (m,
     HB-122): the encoder may send any voxel within tol of each point (Spindle's condition; same decoder). ray_tau (m,
-    HB-122, stream LATR): the ray mode - every point within ray_tau of its original, most of them placed on their
-    predicted ray at the centre of a depth cell of width 2 sqrt(ray_tau^2 - ray_lat^2) (decode returns positions)."""
+    HB-122, stream LATR): the ray mode - every point within ray_tau of its original: a depth cell along its predicted ray
+    (width 2 sqrt(ray_tau^2 - 2 (ray_lat / 2)^2)) and lateral steps of ray_lat across it (decode returns positions)."""
     torch.set_num_threads(1)
     t0 = time.perf_counter()
     p = b["p"].numpy()
@@ -1350,17 +1430,16 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
             code_steps(cd, u_list, counts)
     stats: dict = {"progress": "enc"}
     ray = None
-    if ray_tau is not None:
-        tau32 = float(np.float32(ray_tau))
-        w32 = float(np.float32(2.0 * math.sqrt(ray_tau ** 2 - ray_lat ** 2)))
-        ray = (tau32, w32)
+    if ray_tau is not None:                    # (tau, cell width, lateral step) as float32 side information
+        ray = tuple(float(np.float32(v)) for v in (ray_tau, 2.0 * math.sqrt(ray_tau ** 2 - 2.0 * (ray_lat / 2.0) ** 2),
+                                                   ray_lat))
     code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free, device=device, tol=tol, ray=ray)
     payload = cd.finish()
     if ray is None:
         head = header_bytes(st, b"LATN" if unit is not None else (b"LAT3" if lat3 else b"LAT2"))
     else:                                      # LATR: flags (bit 0: nuScenes - unit and return masks; bit 1: LAT3)
         flags = (1 if unit is not None else 0) | (2 if lat3 else 0)
-        head = header_bytes(st, b"LATR" + struct.pack("<B", flags)) + struct.pack("<ff", *ray)
+        head = header_bytes(st, b"LATR" + struct.pack("<B", flags)) + struct.pack("<fff", *ray)
     stream = head + struct.pack("<I", len(payload)) + payload
     stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=len(p), lat3=lat3,
                  steps_lat2_bits=trial2.bits.get("steps"), steps_lat3_bits=trial3.bits.get("steps"),
@@ -1399,8 +1478,8 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
         off += 4
     ray = None
     if latr:
-        ray = tuple(float(v) for v in struct.unpack_from("<ff", stream, off))
-        off += 8
+        ray = tuple(float(v) for v in struct.unpack_from("<fff", stream, off))
+        off += 12
     (n_pay,) = struct.unpack_from("<I", stream, off)
     off += 4
     cd = Dec(stream[off:off + n_pay])
