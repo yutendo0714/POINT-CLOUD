@@ -260,8 +260,8 @@ def test_roundtrip_crop_ray(run, nusc):
 
 
 def test_roundtrip_nusc_ray(run="EXP-0191"):
-    """HB-122 ray mode on nuScenes (LATR with the return masks; a KITTI model - the bits do not matter here): every
-    decoded point within 2 cm, in the coding order."""
+    """HB-122 ray mode on nuScenes (LATR with the return masks; a KITTI model - the bits do not matter here): the decoder
+    returns the scene points in the file's order and frame (firing offsets in the header), each within 2 cm."""
     from pcc.data import nuscenes
     from pcc.lattice import codec
     from pcc.lattice.data import collate
@@ -280,7 +280,9 @@ def test_roundtrip_nusc_ray(run="EXP-0191"):
     keep = b["laser"] < 6
     b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
     s, _ = codec.encode(model, kw, b, 16.0, None, ray_tau=0.02)
-    pts, _ = codec.decode(model, kw, s, None)
-    p = b["p"].numpy()
-    assert pts.shape == p.shape
-    assert np.linalg.norm(pts - p, axis=1).max() <= 0.02 + 1e-9
+    pts, sd = codec.decode(model, kw, s, None)
+    # the decoder returns the file's order and frame: compare with the file's scene points of those rings, in order
+    xyz, ring, _ = nuscenes.read_scan(files[3])
+    ref = xyz[ring >= nuscenes.N_RINGS - 6]
+    assert sd.get("file_order") and pts.shape == ref.shape
+    assert np.linalg.norm(pts - ref, axis=1).max() <= 0.02 + 1e-9

@@ -53,12 +53,14 @@ def frame_inputs(path: str) -> dict:
     # KITTI step contexts paid 0.79 bpp for it on 31 val frames)
     u = np.zeros(len(xyz))
     th0 = np.zeros(len(xyz))
+    first = np.zeros(len(xyz), dtype=np.int64)           # the laser's first scene return's firing (the file order)
     starts = np.r_[0, np.where(np.diff(laser) != 0)[0] + 1]
     ends = np.r_[starts[1:], len(xyz)]
     slopes = []
     for s_, e_ in zip(starts, ends):
         u[s_:e_] = firing[s_:e_] - firing[s_]
         th0[s_:e_] = th[s_]
+        first[s_:e_] = firing[s_]
         if e_ - s_ > 100:
             tk = np.unwrap(th[s_:e_])
             slopes.append(np.polyfit(u[s_:e_], tk, 1)[0])
@@ -68,7 +70,7 @@ def frame_inputs(path: str) -> dict:
     unit = float(np.float32(np.median(slopes))) if slopes else 2 * np.pi / nf
     a_, c_ = np.nan_to_num(a[laser]), np.nan_to_num(c[laser])
     return dict(p=xyz, laser=laser, u=u, th0=th0, m=np.broadcast_to(m, (len(xyz), 6)).copy(), a=a_, c=c_,
-                tt=sweep_time(th0, u, unit), unit=np.full(len(xyz), unit))
+                tt=sweep_time(th0, u, unit), unit=np.full(len(xyz), unit), first=first)
 
 
 def sweep_time(th0, u, unit, guard: float = 0.05):

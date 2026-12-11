@@ -124,7 +124,7 @@ def main():
                 for q in a.posq:
                     stream, se = codec.encode(mcpu, kw, b, q, fbc, tol=a.tol, ray_tau=a.ray_tau)
                     p0 = b["p"].numpy()
-                    if a.dataset == "nuscenes":
+                    if a.dataset == "nuscenes" and a.ray_tau is None:
                         row["order_bpp"] = 4.0 * (int(b["laser"].max()) + 1) / n
                     if a.decode_first is not None and i >= a.decode_first:
                         row[f"real_q{q:g}"] = dict(bpp=8.0 * se["bytes"] / n, decoded=False, tol=a.tol, ray_tau=a.ray_tau,
@@ -139,13 +139,17 @@ def main():
                     vin = np.round((p0 * 1000.0 + OFF_MM) / q).astype(np.int64)
                     if a.ray_tau is not None:                       # LATR: decoded positions
                         same = False
-                        err = np.linalg.norm(vox - p0, axis=1).max() if vox.shape == p0.shape else float("nan")
+                        ref = p0
+                        if sd.get("file_order"):                    # nuScenes: the file's scene points, in order
+                            from pcc.data import nuscenes as ns_
+                            ref = ns_.read_scan(files[i])[0]
+                        err = np.linalg.norm(vox - ref, axis=1).max() if vox.shape == ref.shape else float("nan")
                     else:
                         same = vox.shape == vin.shape and bool((vox == vin).all())
                         err = (np.linalg.norm((vox * q - OFF_MM) / 1000.0 - p0, axis=1).max()
                                if vox.shape == p0.shape else float("nan"))
-                    if a.dataset == "nuscenes":                     # + the firing offsets for the file order (ANA-0021)
-                        row["order_bpp"] = 4.0 * (int(b["laser"].max()) + 1) / n
+                    if a.dataset == "nuscenes" and a.ray_tau is None:   # + the firing offsets for the file order
+                        row["order_bpp"] = 4.0 * (int(b["laser"].max()) + 1) / n    # (LATR carries them itself)
                     row[f"real_q{q:g}"] = dict(bpp=8.0 * se["bytes"] / n, same_order_and_voxels=same, tol=a.tol,
                                                count_ok=vox.shape == p0.shape, changed=se.get("tol_changed", 0),
                                                ray_tau=a.ray_tau, cells=se.get("cells", 0),

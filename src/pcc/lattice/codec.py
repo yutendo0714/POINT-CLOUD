@@ -1460,9 +1460,23 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
     payload = cd.finish()
     if ray is None:
         head = header_bytes(st, b"LATN" if unit is not None else (b"LAT3" if lat3 else b"LAT2"))
-    else:                                      # LATR: flags (bit 0: nuScenes - unit and return masks; bit 1: LAT3)
-        flags = (1 if unit is not None else 0) | (2 if lat3 else 0)
-        head = header_bytes(st, b"LATR" + struct.pack("<B", flags)) + struct.pack("<ffff", *ray)
+    else:                                      # LATR: flags (bit 0: nuScenes - unit and return masks; bit 1: LAT3;
+        flags = (1 if unit is not None else 0) | (2 if lat3 else 0)       # bit 2 / 3: firing offsets, 4 / 8 bits)
+        extra = b""
+        if unit is not None and "first" in b:  # nuScenes: the file order needs each laser's first firing (ANA-0021)
+            f0 = mask_offsets(st.th0, st.unit)
+            fk = np.array([int(b["first"].numpy()[ix[0]]) if len(ix) else int(f0[k]) for k, ix in enumerate(idx)])
+            corr = fk - f0
+            if np.all((corr >= -8) & (corr <= 7)):
+                flags |= 4
+                nib = (corr & 15).astype(np.uint8)
+                nib = np.concatenate([nib, np.zeros(len(nib) % 2, dtype=np.uint8)])
+                extra = (nib[0::2] | (nib[1::2] << 4)).astype(np.uint8).tobytes()
+            else:
+                assert np.all((corr >= -128) & (corr <= 127)), "firing offset beyond int8"
+                flags |= 8
+                extra = corr.astype(np.int8).tobytes()
+        head = header_bytes(st, b"LATR" + struct.pack("<B", flags)) + struct.pack("<ffff", *ray) + extra
     stream = head + struct.pack("<I", len(payload)) + payload
     stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=len(p), lat3=lat3,
                  steps_lat2_bits=trial2.bits.get("steps"), steps_lat3_bits=trial3.bits.get("steps"),
@@ -1500,9 +1514,19 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
         (unit,) = struct.unpack_from("<f", stream, off)
         off += 4
     ray = None
+    corr = None
     if latr:
         ray = tuple(float(v) for v in struct.unpack_from("<ffff", stream, off))
         off += 16
+        if flags & 4:
+            nb = (K + 1) // 2
+            raw = np.frombuffer(stream, dtype=np.uint8, count=nb, offset=off)
+            nib = np.stack([raw & 15, raw >> 4], 1).reshape(-1)[:K].astype(np.int64)
+            corr = np.where(nib >= 8, nib - 16, nib)
+            off += nb
+        elif flags & 8:
+            corr = np.frombuffer(stream, dtype=np.int8, count=K, offset=off).astype(np.int64)
+            off += K
     (n_pay,) = struct.unpack_from("<I", stream, off)
     off += 4
     cd = Dec(stream[off:off + n_pay])
@@ -1516,6 +1540,16 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
     code_geometry(cd, model, kw, st, None, stats, fb, device=device, ray=ray)
     if latr:
         vox = st.pf_flat.copy()                # laser by laser, as st.vt
+        if corr is not None:                   # nuScenes: the file's order and frame (firing-major, ring-minor, y back)
+            th0d = np.asarray(arrs[0], dtype=np.int16).astype(np.float64) * Q_TH0
+            f0 = mask_offsets(th0d, float(np.float32(unit)))
+            firing = np.concatenate([f0[k] + corr[k] + np.asarray(u_list[k], dtype=np.int64) for k in range(K)])
+            from pcc.data.nuscenes import N_RINGS
+            ring = np.concatenate([np.full(counts[k], N_RINGS - 1 - k, dtype=np.int64) for k in range(K)])
+            order = np.lexsort((ring, firing))
+            vox = vox[order]
+            vox[:, 1] = -vox[:, 1]
+            stats["file_order"] = True
     else:
         vox = np.concatenate([st.vt[k] for k in range(K)])
     stats["dec_s"] = time.perf_counter() - t0
