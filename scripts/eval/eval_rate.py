@@ -54,9 +54,16 @@ def main():
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--posq", type=float, nargs="+", default=[4, 8, 16, 32, 64])
     ap.add_argument("--no-wandb", action="store_true")
+    ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti",
+                    help="nuscenes (ADR-0016): --seqs is the split (val / test), keyframes, scene points")
     args = ap.parse_args()
 
-    files = lidar.semantickitti_files(args.root, resolve_seqs(args.seqs), args.stride)
+    if args.dataset == "nuscenes":
+        from pcc.data import nuscenes
+        files = nuscenes.split_files(ROOT / ("data/nuscenes_test" if args.seqs == "test" else "data/nuscenes"),
+                                     args.seqs, True, args.stride)
+    else:
+        files = lidar.semantickitti_files(args.root, resolve_seqs(args.seqs), args.stride)
     if args.max_frames:
         files = files[: args.max_frames]
     model, info = load_model(args)

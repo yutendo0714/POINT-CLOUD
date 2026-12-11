@@ -41,9 +41,16 @@ def tproxy(phi: torch.Tensor) -> torch.Tensor:
     return torch.remainder(phi - math.pi, TWO_PI) / TWO_PI - 0.5
 
 
-def undo_motion(m: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
-    """m (N, 6) per point (v, w per sweep); time from the file azimuth of p itself."""
-    t = tproxy(torch.atan2(p[:, 1], p[:, 0]))[:, None]
+def undo_motion(m: torch.Tensor, p: torch.Tensor, dt: torch.Tensor | None = None,
+                tt: torch.Tensor | None = None) -> torch.Tensor:
+    """m (N, 6) per point (v, w per sweep); time from the file azimuth of p itself (KITTI), shifted by dt (N,), or
+    given per point by tt (N,) (nuScenes, ADR-0016: the time from the side information, pcc.lattice.data_nuscenes)."""
+    if tt is not None:
+        t = tt[:, None]
+    else:
+        t = tproxy(torch.atan2(p[:, 1], p[:, 0]))[:, None]
+        if dt is not None:
+            t = t + dt[:, None]
     return rot_apply(t * m[:, 3:6], p - t * m[:, 0:3], inverse=True)
 
 
@@ -107,7 +114,9 @@ def build_context(b: dict, posq: float, prev: int = 4,
     # decoded points (voxel centres) in the sensor frame
     vox = torch.round((p * 1000.0 + OFF_MM) / posq)
     cen = (vox * posq - OFF_MM) / 1000.0
-    qd = undo_motion(b["m"], cen)
+    dtp = b.get("dt")                                          # per point time shift, None on KITTI
+    ttp = b.get("tt")                                          # per point time from side information (nuScenes)
+    qd = undo_motion(b["m"], cen, dtp, ttp)
     nom = b["th0"] + UNIT * u                                   # nominal azimuth (side info), unwrapped per laser
     thd = nom + wrap_pi(torch.atan2(qd[:, 1], qd[:, 0]) - nom)  # decoded azimuth on the laser's branch
     off = thd - UNIT * u
@@ -203,7 +212,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
     d = d / d.norm(dim=1, keepdim=True)
     o = torch.zeros_like(d)
     o[:, 2] = c
-    qt = undo_motion(b["m"], p)                                  # true point in the sensor frame (target only)
+    qt = undo_motion(b["m"], p, dtp, ttp)                        # true point in the sensor frame (target only)
     s_true = ((qt - o) * d).sum(1).clamp_min(0.05)
     dr = (posq / 1000.0) / d.abs().sum(1)
     e = torch.round(s_true / dr)
@@ -259,7 +268,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                     fs.append(torch.full((len(rend),), f_, dtype=torch.int64, device=rend.device))
                 xpp, fpp = torch.cat(xs), torch.cat(fs)
                 Np = xpp.shape[0]
-            qpp = undo_motion(b["mF"][fpp], xpp)                         # this scan's sensor frame
+            qpp = undo_motion(b["mF"][fpp], xpp, None if "dtF" not in b else b["dtF"][fpp])   # this scan's sensor frame
             rpp = torch.hypot(qpp[:, 0], qpp[:, 1])
             gpp = (qpp[:, 2:3] - (b["ca"][fpp] * rpp[:, None] + b["cc"][fpp])).abs()
             lpp = gpp.argmin(1)                                          # this scan's laser of each previous point
@@ -426,11 +435,13 @@ def build_context(b: dict, posq: float, prev: int = 4,
             # two differ by the lateral offset only; EXP-0151 / 0152 used the true point's azimuth - no effect on the
             # model's inputs, a negligible one on the segment boundaries)
             xs = o + shat[:, None] * d
-            t0 = tproxy(torch.atan2(xs[:, 1], xs[:, 0]))[:, None]
+            t0 = tproxy(torch.atan2(xs[:, 1], xs[:, 0]))[:, None] + (0.0 if dtp is None else dtp[:, None])
             xf0 = rot_apply(t0 * b["m"][:, 3:6], xs) + t0 * b["m"][:, 0:3]
-            t_ = tproxy(torch.atan2(xf0[:, 1], xf0[:, 0]))[:, None]
+            t_ = tproxy(torch.atan2(xf0[:, 1], xf0[:, 0]))[:, None] + (0.0 if dtp is None else dtp[:, None])
+            if ttp is not None:
+                t_ = ttp[:, None]
         else:
-            t_ = tproxy(torch.atan2(p[:, 1], p[:, 0]))[:, None]
+            t_ = tproxy(torch.atan2(p[:, 1], p[:, 0]))[:, None] + (0.0 if dtp is None else dtp[:, None])
         rv_ = t_ * b["m"][:, 3:6]
         o_f = rot_apply(rv_, o) + t_ * b["m"][:, 0:3]
         d_f = rot_apply(rv_, d)

@@ -126,12 +126,22 @@ def with_feedback(ctx: dict, fb, batch: dict | None = None, q: float | None = No
     return ctx
 
 
+def frames_for(files: list[str], ctx_kw: dict):
+    """The lattice dataset of the files: KITTI (LatticeFrames) or nuScenes keyframes (ADR-0016,
+    pcc.lattice.data_nuscenes: mirrored, laser 0 = the highest ring, side-information times)."""
+    if files and files[0].endswith(".pcd.bin"):
+        from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
+        assert not ctx_kw.get("temporal"), "nuScenes: intra only so far"
+        return NuScenesLatticeFrames(files)
+    return LatticeFrames(files, temporal=ctx_kw.get("temporal", 0) > 0)
+
+
 @torch.no_grad()
 def evaluate(model, ctx_kw, files, posqs, device, fb=None) -> dict:
     """Mean bits per point at each posQ. Frames are read one at a time (all rates per frame; 2026-12-09: holding the
     2,045 test frames at once took 29.6 GB of RAM in EXP-0169); results are identical to the earlier per-rate loop."""
     model.eval()
-    ds = LatticeFrames(files, temporal=ctx_kw.get("temporal", 0) > 0)
+    ds = frames_for(files, ctx_kw)
     per = {q: [] for q in posqs}
     parts = {q: [] for q in posqs}
     with torch.no_grad():
@@ -177,13 +187,23 @@ def main():
     device = "cuda"
     dcfg, tcfg = cfg["data"], cfg["train"]
     root = ROOT / dcfg.get("root", "data/semantickitti")
-    train_files = lidar.semantickitti_files(root, SEQS[dcfg["train_seqs"]], int(dcfg.get("train_stride", 1)))
-    n_all = len(train_files)
-    train_files = full_lattice_only(train_files)
-    print(f"[lattice] training scans with all 64 lasers recovered: {len(train_files)} of {n_all}", flush=True)
-    val_files = lidar.semantickitti_files(root, SEQS[dcfg["val_seqs"]], int(dcfg.get("val_stride", 10)))
-    val_files = val_files[: int(dcfg.get("val_max_frames", 200))]
-    ana_files = lidar.semantickitti_files(root, ["08"], 400)[:10]          # the 10 frames of ANA-0009 / ANA-0010
+    if dcfg.get("dataset", "semantickitti") == "nuscenes":            # ADR-0016: keyframes of the official splits
+        from pcc.data import nuscenes
+        train_files = nuscenes.split_files(ROOT / "data/nuscenes", dcfg.get("train_split", "train"), True,
+                                           int(dcfg.get("train_stride", 1)))
+        vs = dcfg.get("val_split", "val")
+        val_files = nuscenes.split_files(ROOT / ("data/nuscenes_test" if vs == "test" else "data/nuscenes"), vs, True,
+                                         int(dcfg.get("val_stride", 20)))
+        val_files = val_files[: int(dcfg.get("val_max_frames", 100000))]
+        ana_files = val_files[:10]
+    else:
+        train_files = lidar.semantickitti_files(root, SEQS[dcfg["train_seqs"]], int(dcfg.get("train_stride", 1)))
+        n_all = len(train_files)
+        train_files = full_lattice_only(train_files)
+        print(f"[lattice] training scans with all 64 lasers recovered: {len(train_files)} of {n_all}", flush=True)
+        val_files = lidar.semantickitti_files(root, SEQS[dcfg["val_seqs"]], int(dcfg.get("val_stride", 10)))
+        val_files = val_files[: int(dcfg.get("val_max_frames", 200))]
+        ana_files = lidar.semantickitti_files(root, ["08"], 400)[:10]      # the 10 frames of ANA-0009 / ANA-0010
     model, ctx_kw = make_model(cfg["model"])
     model.to(device)
     fb = None
@@ -206,7 +226,7 @@ def main():
                      notes=cfg.get("description"), config=dict(cfg, n_params=n_params), enabled=not args.no_wandb)
     g = torch.Generator()
     g.manual_seed(seed)
-    loader = torch.utils.data.DataLoader(LatticeFrames(train_files, temporal=ctx_kw.get("temporal", 0) > 0),
+    loader = torch.utils.data.DataLoader(frames_for(train_files, ctx_kw),
                                          batch_size=int(tcfg.get("batch_frames", 4)),
                                          shuffle=True, generator=g, num_workers=int(dcfg.get("num_workers", 4)),
                                          collate_fn=collate, drop_last=True, persistent_workers=True)

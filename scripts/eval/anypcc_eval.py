@@ -50,11 +50,19 @@ def main():
     ap.add_argument("--check", type=int, default=5, help="decode and compare the first N frames of every rate")
     ap.add_argument("--tag", default="test413")
     ap.add_argument("--impl", default="src", choices=["src", "src_fast"], help="use --impl=src_fast (one token)")
+    ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti",
+                    help="nuscenes (ADR-0016): --seqs is the split (val / test), scene points (ego roof box excluded)")
     args = ap.parse_args()
     from coder.coder_intra import AnyPcc_CoderIntra   # noqa: E402 (needs src or src_fast on the path)
 
-    seqs = resolve_seqs(args.seqs[0]) if len(args.seqs) == 1 else resolve_seqs(args.seqs)
-    files = lidar.semantickitti_files(ROOT / "data" / "semantickitti", seqs, args.stride)
+    if args.dataset == "nuscenes":
+        from pcc.data import nuscenes
+        sp = args.seqs[0]
+        files = nuscenes.split_files(ROOT / ("data/nuscenes_test" if sp == "test" else "data/nuscenes"), sp, True,
+                                     args.stride)
+    else:
+        seqs = resolve_seqs(args.seqs[0]) if len(args.seqs) == 1 else resolve_seqs(args.seqs)
+        files = lidar.semantickitti_files(ROOT / "data" / "semantickitti", seqs, args.stride)
     if args.frames:
         files = files[: args.frames]
     out_dir = ROOT / "outputs" / "runs" / args.exp_id
@@ -66,7 +74,7 @@ def main():
     t_all = time.time()
     for q in args.posq:
         for i, f in enumerate(files):
-            xyz = np.fromfile(f, dtype=np.float32).reshape(-1, 4)[:, :3].astype(np.float64)
+            xyz = lidar.read_points(f).astype(np.float64)      # nuScenes: scene points (ADR-0016)
             vox = np.unique(np.round((xyz * 1000.0 + lidar.SENSOR_OFFSET_MM) / q).astype(np.int64), axis=0)
             vox = vox.astype(np.float32)
             if i < args.check:

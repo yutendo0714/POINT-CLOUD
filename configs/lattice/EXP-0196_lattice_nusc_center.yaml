@@ -1,0 +1,14 @@
+base: configs/lattice/EXP-0191_lattice_test_center_split.yaml
+exp_id: EXP-0196
+description: "ADR-0016 (generalization to another sensor): the lattice coder of EXP-0191 (anchored mixture, voxel symbol, learned lateral correction, Kalman azimuth, voxel-centre split) trained on nuScenes train keyframes (HDL-32E, scene points; mirrored so the azimuth increases, laser 0 = the highest ring, side-information times - pcc.lattice.data_nuscenes). 10 frames per step (~255k points, as 0191's 2 KITTI frames); evaluated at the end on nuScenes val every 20th keyframe (decisions), test once later."
+tags: [ADR-0016, nuscenes, lattice, HB-145]
+data:
+  dataset: nuscenes
+  train_split: train
+  train_stride: 1
+  val_split: val
+  val_stride: 20
+  val_max_frames: 100000
+  num_workers: 4
+train:
+  batch_frames: 10

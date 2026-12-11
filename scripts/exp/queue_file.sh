@@ -21,7 +21,8 @@ gpu_free_mb() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits
 # free memory a job needs before it starts (2026-12-10: 0181 / 0180, ~8.8 GB, ran out of memory next to the AnyPcc
 # fine-tuning, 6.8 GB; the other way round is as tight: a fine-tuning next to a lattice run leaves ~0.4 GB, so other jobs
 # need 8 GB (a lattice run leaves 7.5-7.9 GB) - two fine-tunings still fit, ~9.1 GB free next to one)
-need_mb() { if [ "$1" = lattice ]; then echo 9500; else echo 8000; fi; }
+# small: training runs that need little memory (ELiC on nuScenes: 0.8 GB, 2026-12-11) - they may run next to a lattice run
+need_mb() { case "$1" in lattice) echo 9500;; small) echo 2000;; *) echo 8000;; esac; }
 running() { tmux ls 2>/dev/null | grep -c '^pcc-exp-'; }
 # any lattice session (2026-12-10: the pattern missed "0173b-lat", so 0181 / 0180 started next to it and ran out of memory)
 lattice_running() { tmux ls 2>/dev/null | grep -q '^pcc-exp-[a-z0-9-]*-lat:\|^pcc-exp-exp-016[2369]:\|^pcc-exp-exp-0166:'; }

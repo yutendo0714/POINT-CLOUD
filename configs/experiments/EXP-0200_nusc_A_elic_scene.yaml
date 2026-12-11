@@ -1,0 +1,4 @@
+base: configs/experiments/_nusc_dev_base.yaml
+exp_id: EXP-0200
+description: "ADR-0016 baseline: plain ELiC (A) retrained from scratch on nuScenes train keyframes with the scene points (ego roof box excluded; pcc.data.lidar.read_points). Same model and schedule as EXP-0064 (A on nuScenes with all points, GLIC era). BOE centers of BOE-nusc (all points) reused. Evaluated afterwards on the nuScenes val (decisions) and test (once) splits every 20th keyframe."
+tags: [ADR-0016, nuscenes, baseline, elic, A]
