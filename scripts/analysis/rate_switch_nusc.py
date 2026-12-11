@@ -1,0 +1,113 @@
+"""nuScenes comparison table (ADR-0016, 2026-12-11): our coders and the baselines on the same keyframes (val for
+decisions, test once), every 20th keyframe, scene points, the five rates.
+
+  lattice  = the lattice model's estimate (eval_<tag>.json of the run, per frame, range + lateral) + the coded steps
+             (return mask, HB-152) + header (outputs/runs/ANA-nusc/steps_<split>301.json)
+  octree   = AnyPcc + cone (eval_est per_frame.json, or real_cone per_frame.json with --octree-is-real)
+  per frame = the cheaper of the two per frame (+1 bit / frame)
+  baselines: any per_frame.json (eval_est / anypcc_eval: bpp per (file, posq)) or per_frame.csv (eval_rate)
+BD = geometric mean of the bpp ratios over the rates (identical distortion: lossless at each posQ).
+
+  python scripts/analysis/rate_switch_nusc.py --split val --lattice EXP-0196 --lattice-tag final \
+      --octree outputs/runs/EXP-0199v/per_frame.json \
+      --base "AnyPcc official=outputs/runs/EXP-0197v/per_frame.json" "AnyPcc retrained=outputs/runs/EXP-0198v/per_frame.json" \
+             "ELiC official=outputs/runs/EXP-0201ov/per_frame.csv" "ELiC retrained=outputs/runs/EXP-0201av/per_frame.csv"
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+from pcc.data import nuscenes  # noqa: E402
+
+RATES = [4, 8, 16, 32, 64]
+
+
+def key(f: str) -> str:
+    return Path(f).name
+
+
+def load_table(path: str) -> dict:
+    p = ROOT / path
+    if p.suffix == ".csv":
+        df = pd.read_csv(p)
+        return {(key(f), int(q)): b for f, q, b in zip(df["file"], df["posq"], df["bpp"])}
+    js = json.loads(p.read_text())
+    return {(key(r["file"]), int(r["posq"])): r["bpp"] for r in js}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--split", default="val")
+    ap.add_argument("--stride", type=int, default=20)
+    ap.add_argument("--lattice", default=None, help="lattice run (outputs/runs/<run>/eval_<tag>.json)")
+    ap.add_argument("--lattice-tag", default="final")
+    ap.add_argument("--octree", default=None, help="per-frame json of AnyPcc + cone")
+    ap.add_argument("--octree-is-real", action="store_true", help="real bitstreams with side info (no side added)")
+    ap.add_argument("--octree-side-bpp", type=float, default=None,
+                    help="side info added to an estimated octree (default: 152 bytes per scan / its points)")
+    ap.add_argument("--base", nargs="*", default=[], help='"name=path" per baseline')
+    args = ap.parse_args()
+    root = ROOT / ("data/nuscenes_test" if args.split == "test" else "data/nuscenes")
+    files = nuscenes.split_files(root, args.split, True, args.stride)
+    keys = [key(f) for f in files]
+    cols = {}
+    if args.lattice:
+        ev = json.loads((ROOT / "outputs/runs" / args.lattice / f"eval_{args.lattice_tag}.json").read_text())["val"]
+        side = {key(r["file"]): (r["steps"], r["header_bpp"])
+                for r in json.loads((ROOT / f"outputs/runs/ANA-nusc/steps_{args.split}301.json").read_text())}
+        lat = {}
+        for q in RATES:
+            pf = ev[f"{q:g}"]["per_frame"]
+            assert len(pf) == len(keys), (len(pf), len(keys))
+            for k, v in zip(keys, pf):
+                lat[(k, q)] = v + side[k][0] + side[k][1]
+        cols["lattice"] = lat
+    if args.octree:
+        o = load_table(args.octree)
+        if not args.octree_is_real:
+            npts = {key(f): len(nuscenes.read_scan(f)[0]) for f in files} if args.octree_side_bpp is None else None
+            o = {kq: v + (args.octree_side_bpp if npts is None else 8.0 * 152 / npts[kq[0]]) for kq, v in o.items()}
+        cols["octree"] = o
+    for spec in args.base:
+        name, path = spec.split("=", 1)
+        cols[name] = load_table(path)
+    rows = []
+    for q in RATES:
+        r = dict(posq=q)
+        for name, d in cols.items():
+            v = [d.get((k, q)) for k in keys]
+            r[name] = float(np.mean(v)) if all(x is not None for x in v) else float("nan")
+        if "lattice" in cols and "octree" in cols:
+            L = np.array([cols["lattice"][(k, q)] for k in keys])
+            O = np.array([cols["octree"][(k, q)] for k in keys])
+            r["per_frame"] = float(np.minimum(L, O).mean() + 1.0 / 25000)
+            r["lattice_share"] = float((L < O).mean())
+        rows.append(r)
+    df = pd.DataFrame(rows)
+    names = [c for c in df.columns if c not in ("posq", "lattice_share")]
+    print(f"nuScenes {args.split}, {len(keys)} keyframes")
+    print("bpp: " + "  ".join(f"{n}: " + " / ".join(f"{v:.3f}" for v in df[n]) for n in names))
+    ours = [n for n in ("per_frame", "lattice", "octree") if n in df.columns]
+    bases = [n for n in names if n not in ("per_frame", "lattice", "octree")]
+    for o in ours:
+        for b in bases:
+            rr = df[o] / df[b]
+            if rr.isna().any():
+                continue
+            bd = 100 * (math.exp(np.log(rr).mean()) - 1)
+            print(f"{o:10s} vs {b:18s}: " + " / ".join(f"{100 * (x - 1):+.1f}%" for x in rr) + f"   BD {bd:+.1f}%")
+    if "lattice_share" in df.columns:
+        print("frames where the lattice is smaller: " + " / ".join(f"{v:.2f}" for v in df["lattice_share"]))
+
+
+if __name__ == "__main__":
+    main()
