@@ -48,35 +48,37 @@ def frame_inputs(path: str) -> dict:
     m, a, c = mirrored_sensor(path)
     q = undo_motion(m, xyz, firing / nf - 1.0)                       # the exact firing times (encoder side)
     th = np.mod(np.arctan2(q[:, 1], q[:, 0]), 2 * np.pi)
+    # u: the firing index relative to the laser's first scene return - the unit is one firing (360 deg / nf): the steps
+    # are 1 except across missing returns (KITTI's 0.09-deg units would make a 3 / 4 beat of 0.333-deg firings, and the
+    # KITTI step contexts paid 0.79 bpp for it on 31 val frames)
     u = np.zeros(len(xyz))
     th0 = np.zeros(len(xyz))
     starts = np.r_[0, np.where(np.diff(laser) != 0)[0] + 1]
     ends = np.r_[starts[1:], len(xyz)]
+    slopes = []
     for s_, e_ in zip(starts, ends):
-        # the units counted absolutely from the laser's first return (as fire_keys): the 0.333-deg firings are 3.7 units
-        # of 0.09 deg, so rounding each step (KITTI's frame_inputs, exact there) would make them all 4 and the nominal
-        # azimuth would drift 27 deg over a sweep; absolutely the steps are 3 or 4 (a beat, like KITTI's 1 / 2)
-        tk = np.unwrap(th[s_:e_])
-        uk = np.round((tk - tk[0]) / UNIT)
-        uk = np.maximum.accumulate(np.maximum(uk, np.arange(len(uk)) * 0 + uk))   # monotone (steps of 0.33 deg)
-        for j in range(1, len(uk)):                                    # strictly increasing (never needed in practice)
-            if uk[j] <= uk[j - 1]:
-                uk[j] = uk[j - 1] + 1
-        u[s_:e_] = uk
-        th0[s_:e_] = np.angle(np.exp(1j * tk[0]))
+        u[s_:e_] = firing[s_:e_] - firing[s_]
+        th0[s_:e_] = th[s_]
+        if e_ - s_ > 100:
+            tk = np.unwrap(th[s_:e_])
+            slopes.append(np.polyfit(u[s_:e_], tk, 1)[0])
+    th0 = np.angle(np.exp(1j * th0))
+    # the azimuth per firing, measured (side information, float32): a sweep is not exactly 360 deg (360 / nf left the
+    # nominal azimuth up to 0.25 deg off by the end of the sweep)
+    unit = float(np.float32(np.median(slopes))) if slopes else 2 * np.pi / nf
     a_, c_ = np.nan_to_num(a[laser]), np.nan_to_num(c[laser])
     return dict(p=xyz, laser=laser, u=u, th0=th0, m=np.broadcast_to(m, (len(xyz), 6)).copy(), a=a_, c=c_,
-                tt=sweep_time(th0, u))
+                tt=sweep_time(th0, u, unit), unit=np.full(len(xyz), unit))
 
 
-def sweep_time(th0, u, guard: float = 0.05):
+def sweep_time(th0, u, unit, guard: float = 0.05):
     """Time of each return within the sweep, from side information only (decodable: each laser's start azimuth and
     the step units): the mirrored sweep starts near azimuth pi and turns once counter-clockwise; points are compensated
     to the sweep end, so t runs from -1 to 0. From the file azimuth (KITTI's way) the close points near the cut got the
     wrong end of the sweep (0.4 m of motion: up to 180 deg off at 3 m, 0.7% of the points)."""
     lib = torch if torch.is_tensor(th0) else np
     start = lib.remainder(th0 - np.pi + guard, 2 * np.pi) - guard
-    return (start + UNIT * u) / (2 * np.pi) - 1.0
+    return (start + unit * u) / (2 * np.pi) - 1.0
 
 
 class NuScenesLatticeFrames(torch.utils.data.Dataset):

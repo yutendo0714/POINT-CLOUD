@@ -117,9 +117,12 @@ def build_context(b: dict, posq: float, prev: int = 4,
     dtp = b.get("dt")                                          # per point time shift, None on KITTI
     ttp = b.get("tt")                                          # per point time from side information (nuScenes)
     qd = undo_motion(b["m"], cen, dtp, ttp)
-    nom = b["th0"] + UNIT * u                                   # nominal azimuth (side info), unwrapped per laser
+    # the azimuth unit of u: KITTI 0.09 deg (UNIT); nuScenes (ADR-0016) one firing, 360 deg / firings per sweep, per
+    # point in b["unit"] (pcc.lattice.data_nuscenes)
+    unit = b["unit"] if "unit" in b else UNIT
+    nom = b["th0"] + unit * u                                   # nominal azimuth (side info), unwrapped per laser
     thd = nom + wrap_pi(torch.atan2(qd[:, 1], qd[:, 0]) - nom)  # decoded azimuth on the laser's branch
-    off = thd - UNIT * u
+    off = thd - unit * u
 
     # decoding order: pass, then laser, then firing index
     newseg = torch.ones(N, dtype=torch.bool, device=dev)
@@ -204,7 +207,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
     # without a decoded earlier return of the laser: the nominal azimuth (side information). Before 2026-12-11 this was
     # th0, the laser's start azimuth - the same value for the first return (u = 0), the only such return without
     # sectors; at a sector's first returns (HB-151) th0 pointed the ray to the wrong azimuth (+7 bits per point)
-    th_pred = torch.where(torch.stack(oks, 1).any(1), med + UNIT * u, nom)
+    th_pred = torch.where(torch.stack(oks, 1).any(1), med + unit * u, nom)
 
     # target ray (sensor frame) and the symbol
     a, c = b["a"], b["c"]
@@ -471,7 +474,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
             okp = same(ar - 1) & before(j1)
             dprev = torch.where(okp[:, None], dvox[j1].clamp(-1, 1), torch.zeros_like(dvox))
             spread = torch.nanmedian((vstack - med[:, None]).abs(), dim=1).values
-            spread = torch.nan_to_num(spread / UNIT, nan=1.0).clamp(0, 4)
+            spread = torch.nan_to_num(spread / UNIT, nan=1.0).clamp(0, 4)   # in 0.09-deg units on both datasets
             smid = (0.5 * (tin_v + tout_v)).clamp_min(0.5)                # the decoded voxel's segment (not s_f)
             lat_f = torch.cat([frac, d_f.abs(), torch.log(smid)[:, None] / 4.0, dprev,
                                okp.double()[:, None], spread[:, None]], 1)
