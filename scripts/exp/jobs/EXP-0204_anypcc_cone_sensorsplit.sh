@@ -4,5 +4,5 @@
 # official weights, 5,000 steps, half scans, fp16, seed 0). Estimate on the 413 test frames.
 set -e
 python scripts/anypcc/finetune.py --exp-id EXP-0183c --check-only
-python scripts/anypcc/finetune.py --exp-id EXP-0204 --cone --split sensor --crop 0.5 --amp --steps 5000
-python scripts/anypcc/eval_est.py --exp-id EXP-0204e --weights outputs/runs/EXP-0204/model_final.pt --cone --split sensor
+python scripts/anypcc/finetune.py --exp-id EXP-0204 --cone --child-split sensor --crop 0.5 --amp --steps 5000
+python scripts/anypcc/eval_est.py --exp-id EXP-0204e --weights outputs/runs/EXP-0204/model_final.pt --cone --child-split sensor
