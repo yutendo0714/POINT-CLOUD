@@ -228,3 +228,32 @@ def test_roundtrip_crop_tol(posq, run="EXP-0192"):
     assert err.max() <= 0.02 + 1e-9
     assert len(s1) <= len(s0)
     assert st.get("tol_changed", 0) > 0
+
+
+@pytest.mark.parametrize("run,nusc", [("EXP-0192", False), ("EXP-0161", False)])
+def test_roundtrip_crop_ray(run, nusc):
+    """HB-122 ray mode (2026-12-11, stream LATR): every decoded point within 2 cm of its original, in order; most are
+    placed on their predicted ray (depth cells), the rest keep the voxel symbols at posQ 16."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate
+    from train_lattice import load_config, load_fb_base, make_model
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f])[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 300)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    s, st = codec.encode(model, kw, b, 16.0, fb, ray_tau=0.02)
+    assert s[:4] == b"LATR"
+    pts, _ = codec.decode(model, kw, s, fb)
+    p = b["p"].numpy()
+    assert pts.shape == p.shape
+    assert np.linalg.norm(pts - p, axis=1).max() <= 0.02 + 1e-9
+    assert st["cells"] > 0.8 * len(p)

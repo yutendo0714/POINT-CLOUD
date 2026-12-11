@@ -83,6 +83,7 @@ def main():
     ap.add_argument("--seqs", nargs="+", default=None, help="kitti: these sequences (with --offset) instead of the split")
     ap.add_argument("--offset", type=int, default=0)
     ap.add_argument("--tol", type=float, default=None, help="HB-122: the real encoder's tolerance (m), e.g. 0.02")
+    ap.add_argument("--ray-tau", type=float, default=None, help="HB-122 ray mode (stream LATR): points on their rays")
     ap.add_argument("--skip-est", action="store_true", help="only the real coder (with --roundtrip)")
     ap.add_argument("--roundtrip", type=int, default=0,
                     help="also encode and decode the first N frames with the real coder (CPU): the decoded voxels in "
@@ -120,15 +121,22 @@ def main():
             p = b["p"].numpy() if "p_orig" not in b else b["p_orig"].numpy()
             if i < a.roundtrip:
                 for q in a.posq:
-                    stream, se = codec.encode(mcpu, kw, b, q, fbc, tol=a.tol)
+                    stream, se = codec.encode(mcpu, kw, b, q, fbc, tol=a.tol, ray_tau=a.ray_tau)
                     vox, sd = codec.decode(mcpu, kw, stream, fbc)
                     p0 = b["p"].numpy()
                     vin = np.round((p0 * 1000.0 + OFF_MM) / q).astype(np.int64)
-                    same = vox.shape == vin.shape and bool((vox == vin).all())
-                    err = (np.linalg.norm((vox * q - OFF_MM) / 1000.0 - p0, axis=1).max() if vox.shape == p0.shape
-                           else float("nan"))
+                    if a.ray_tau is not None:                       # LATR: decoded positions
+                        same = False
+                        err = np.linalg.norm(vox - p0, axis=1).max() if vox.shape == p0.shape else float("nan")
+                    else:
+                        same = vox.shape == vin.shape and bool((vox == vin).all())
+                        err = (np.linalg.norm((vox * q - OFF_MM) / 1000.0 - p0, axis=1).max()
+                               if vox.shape == p0.shape else float("nan"))
                     row[f"real_q{q:g}"] = dict(bpp=8.0 * se["bytes"] / n, same_order_and_voxels=same, tol=a.tol,
                                                count_ok=vox.shape == p0.shape, changed=se.get("tol_changed", 0),
+                                               ray_tau=a.ray_tau, cells=se.get("cells", 0),
+                                               cells_bpp=se["est_bits"].get("cells", 0.0) / n,
+                                               mode_bpp=se["est_bits"].get("mode", 0.0) / n,
                                                max_err_mm=float(err * 1000.0), enc_s=se["enc_s"], dec_s=sd["dec_s"],
                                                steps_bpp=se["est_bits"].get("steps", 0.0) / n,
                                                range_bpp=se["est_bits"].get("range", 0.0) / n,
