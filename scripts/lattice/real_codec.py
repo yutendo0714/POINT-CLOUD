@@ -40,6 +40,8 @@ def main():
     ap.add_argument("--offset", type=int, default=0, help="first frame index in each sequence")
     ap.add_argument("--out", default=None)
     ap.add_argument("--free", action="store_true", help="the encoder's symbol choices (HB-144; same decoder)")
+    ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti",
+                    help="nuscenes (ADR-0016): --seqs is the split (val / test), --stride over its keyframes")
     ap.add_argument("--decode-first", type=int, default=None,
                     help="decode (and check losslessness) only the first N frames of each rate (encode-only after)")
     args = ap.parse_args()
@@ -52,13 +54,23 @@ def main():
         from train_lattice import load_fb_base, with_feedback
         fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu")
     files = []
-    for sq in args.seqs:
-        files += [str(f) for f in sorted((ROOT / "data/semantickitti/sequences" / sq / "velodyne").glob("*.bin"))
-                  [args.offset:: args.stride][: args.frames]]
+    if args.dataset == "nuscenes":
+        from pcc.data import nuscenes
+        sp = args.seqs[0]
+        files = nuscenes.split_files(ROOT / ("data/nuscenes_test" if sp == "test" else "data/nuscenes"), sp, True,
+                                     args.stride)[args.offset:][: args.frames]
+    else:
+        for sq in args.seqs:
+            files += [str(f) for f in sorted((ROOT / "data/semantickitti/sequences" / sq / "velodyne").glob("*.bin"))
+                      [args.offset:: args.stride][: args.frames]]
     rows = []
     for q in args.posq:
         for fi, f in enumerate(files):
-            b = collate([LatticeFrames([f])[0]])
+            if f.endswith(".pcd.bin"):
+                from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
+                b = collate([NuScenesLatticeFrames([f])[0]])
+            else:
+                b = collate([LatticeFrames([f])[0]])
             with torch.no_grad():                                   # the model's estimate on the whole frame
                 ctx_e = build_context(b, q, **kw)
                 if fb is not None:
