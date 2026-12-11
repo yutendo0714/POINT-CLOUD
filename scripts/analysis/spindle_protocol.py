@@ -124,6 +124,8 @@ def main():
                 for q in a.posq:
                     stream, se = codec.encode(mcpu, kw, b, q, fbc, tol=a.tol, ray_tau=a.ray_tau)
                     p0 = b["p"].numpy()
+                    if a.dataset == "nuscenes":
+                        row["order_bpp"] = 4.0 * (int(b["laser"].max()) + 1) / n
                     if a.decode_first is not None and i >= a.decode_first:
                         row[f"real_q{q:g}"] = dict(bpp=8.0 * se["bytes"] / n, decoded=False, tol=a.tol, ray_tau=a.ray_tau,
                                                    cells=se.get("cells", 0), enc_s=se["enc_s"],
@@ -142,6 +144,8 @@ def main():
                         same = vox.shape == vin.shape and bool((vox == vin).all())
                         err = (np.linalg.norm((vox * q - OFF_MM) / 1000.0 - p0, axis=1).max()
                                if vox.shape == p0.shape else float("nan"))
+                    if a.dataset == "nuscenes":                     # + the firing offsets for the file order (ANA-0021)
+                        row["order_bpp"] = 4.0 * (int(b["laser"].max()) + 1) / n
                     row[f"real_q{q:g}"] = dict(bpp=8.0 * se["bytes"] / n, same_order_and_voxels=same, tol=a.tol,
                                                count_ok=vox.shape == p0.shape, changed=se.get("tol_changed", 0),
                                                ray_tau=a.ray_tau, cells=se.get("cells", 0),
