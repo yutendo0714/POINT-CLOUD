@@ -78,6 +78,8 @@ def main():
     ap.add_argument("--posq", type=int, nargs="+", default=[4, 8, 16, 32, 64])
     ap.add_argument("--check", type=int, default=5)
     ap.add_argument("--cone-max-mm", type=float, default=128.0)
+    ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti")
+    ap.add_argument("--split", default="test")
     ap.add_argument("--prev", choices=["raw", "render", "both"], default=None,
                     help="previous-scan prior (inter; ICP poses on 11-21, +24 bytes of pose per scan that has one)")
     args = ap.parse_args()
@@ -101,7 +103,9 @@ def main():
     coder.model.target_resnet = wrap
     coder.model.eval()
     coder._model_path = None                 # never reload the upstream weights inside compress()
-    files = lidar.semantickitti_files(ROOT / "data/semantickitti", resolve_seqs("test"), args.stride)
+    sys.path.insert(0, str(ROOT / "scripts" / "anypcc"))
+    from finetune import dataset_files, sensor_any
+    files = dataset_files(args.dataset, args.split, args.stride)
     out = ROOT / "outputs/runs" / args.exp_id
     out.mkdir(parents=True, exist_ok=True)
     rows = []
@@ -111,14 +115,16 @@ def main():
         for i, f in enumerate(files):
             xyz = lidar.read_points(f).astype(np.float64)
             vox = np.unique(np.round((xyz * 1000.0 + OFF) / q).astype(np.int64), axis=0).astype(np.float32)
-            wrap.sensor = sensor_for(f, 0.0, with_prev=bool(args.prev))
+            wrap.sensor = sensor_any(f, 0.0, with_prev=bool(args.prev))
             if i < args.check:
                 ok, _, _, st = coder.test(vox)
                 nbytes = st["compressed_size_bytes"]
             else:
                 bs, _ = coder.compress(vox, return_metadata=True)
                 nbytes, ok = len(bs), None
-            side = SIDE_BYTES if wrap.sensor is not None and wrap.sensor.get("valid", True) else 0
+            side = 0
+            if wrap.sensor is not None and wrap.sensor.get("valid", True):     # motion + the scan's cones (64 / 32)
+                side = 6 * 4 + int(np.isfinite(np.asarray(wrap.sensor["a"])).sum()) * 2 * 2
             if args.prev and wrap.sensor is not None and wrap.sensor.get("prev") is not None:
                 side += 24                                    # the relative pose (6 x float32)
             rows.append(dict(file=f, posq=q, n_points=len(xyz), bytes=nbytes, side_bytes=side,

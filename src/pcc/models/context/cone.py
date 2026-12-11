@@ -51,7 +51,11 @@ def cone_features(coords: torch.Tensor, scale: int, posq: float, sensor: dict, n
         R = torch.tensor([[cr, sr, 0.0], [-sr, cr, 0.0], [0.0, 0.0, 1.0]], dtype=torch.float64, device=dev)  # R(-rot)
         ch = ch @ R.T
         cen = cen @ R.T
-    t = (torch.remainder(torch.atan2(cen[:, 1], cen[:, 0]) - math.pi, TWO_PI) / TWO_PI - 0.5)[:, None]
+    # the time of the node's returns within the sweep from its azimuth: KITTI (default) sweeps counter-clockwise from
+    # azimuth pi with the reference in the middle (s = +1, t0 = -0.5); nuScenes (ADR-0016) clockwise from pi with the
+    # reference at the end (s = -1, t0 = -1); sensor["time"] = (s, t0)
+    s_dir, t0 = sensor.get("time", (1.0, -0.5))
+    t = (torch.remainder(s_dir * (torch.atan2(cen[:, 1], cen[:, 0]) - math.pi), TWO_PI) / TWO_PI + t0)[:, None]
     rv = t * m[3:6][None]
     cen_s = _rot_apply(rv, cen - t * m[0:3][None], inverse=True)
     ch_s = _rot_apply(rv[:, None, :], ch - (t * m[0:3][None])[:, None, :], inverse=True)

@@ -47,6 +47,24 @@ CKPT = ROOT / "outputs/weights/anypcc/AnyPcc/checkpoint/best_model_UCM_kitti.pt"
 OFF = 131072.0
 
 
+def sensor_any(path: str, rot: float = 0.0, with_prev: bool = False):
+    """Side information of a scan: KITTI (pcc.lattice.data.sensor_for) or nuScenes (pcc.data.nuscenes.sensor_for,
+    ADR-0016: its own time model; no previous-scan prior yet)."""
+    if path.endswith(".pcd.bin"):
+        from pcc.data import nuscenes
+        return nuscenes.sensor_for(path, rot)
+    return sensor_for(path, rot, with_prev=with_prev)
+
+
+def dataset_files(dataset: str, split: str, stride: int) -> list[str]:
+    """KITTI: train = 00-10, test = 11-21. nuScenes (ADR-0016): the official splits' keyframes, scene points."""
+    if dataset == "nuscenes":
+        from pcc.data import nuscenes
+        root = ROOT / ("data/nuscenes_test" if split == "test" else "data/nuscenes")
+        return nuscenes.split_files(root, split, keyframes_only=True, stride=stride)
+    return lidar.semantickitti_files(ROOT / "data/semantickitti", resolve_seqs(split), stride)
+
+
 def voxels(xyz_m: np.ndarray, posq: float) -> torch.Tensor:
     v = np.unique(np.round((xyz_m.astype(np.float64) * 1000.0 + OFF) / posq).astype(np.int64), axis=0)
     c = np.concatenate([np.zeros((len(v), 1), dtype=np.int64), v], 1)
@@ -64,7 +82,7 @@ def est_bits(model: UCMCone, path: str, posq: float, rot: float = 0.0) -> tuple[
         xyz = rotate(xyz, rot)
     C = voxels(xyz, posq)
     x = SparseTensor(coords=C.cuda(), feats=torch.ones(len(C), 1, device="cuda"))
-    sensor = sensor_for(path, rot, with_prev=bool(model.prev)) if (model.cone or model.prev) else None
+    sensor = sensor_any(path, rot, with_prev=bool(model.prev)) if (model.cone or model.prev) else None
     bits = model(x, sensor=sensor, posq=posq, return_bits=True)
     return float(bits), len(xyz)
 
@@ -98,6 +116,8 @@ def main():
     ap.add_argument("--prev", choices=["raw", "render", "both"], default=None)
     ap.add_argument("--prev-q", default="4,8,16,32,64", help="posQ of the previous scan's decode, drawn per step")
     ap.add_argument("--cone-max-mm", type=float, default=128.0, help="largest node (mm) that gets the cone features")
+    ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti",
+                    help="nuscenes (ADR-0016): train split keyframes, scene points, nuScenes side information")
     args = ap.parse_args()
     out = ROOT / "outputs/runs" / args.exp_id
     out.mkdir(parents=True, exist_ok=True)
@@ -113,7 +133,7 @@ def main():
     model.cone, model.prev = args.cone, args.prev
     if args.check_only:
         return
-    files = lidar.semantickitti_files(ROOT / "data/semantickitti", resolve_seqs("train"), 1)
+    files = dataset_files(args.dataset, "train", 1)
     rng = random.Random(args.seed)
     order = [rng.randrange(len(files)) for _ in range(args.steps)]
     rots = [rng.random() * 2 * math.pi for _ in range(args.steps)]
@@ -144,7 +164,7 @@ def main():
         xyz = rotate(xyz0, rots[step])
         C = voxels(xyz, args.posq)
         x = SparseTensor(coords=C.cuda(), feats=torch.ones(len(C), 1, device="cuda"))
-        sensor = sensor_for(f, rots[step], with_prev=bool(args.prev)) if (args.cone or args.prev) else None
+        sensor = sensor_any(f, rots[step], with_prev=bool(args.prev)) if (args.cone or args.prev) else None
         if args.prev and sensor is not None:
             sensor["prev_q"] = prev_qs[step]
         with torch.autocast("cuda", dtype=torch.float16, enabled=args.amp):

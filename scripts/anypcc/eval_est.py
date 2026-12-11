@@ -20,7 +20,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts" / "anypcc"))
-from finetune import CKPT, est_bits  # noqa: E402
+from finetune import CKPT, dataset_files, est_bits  # noqa: E402
 from pcc.anypcc.model import UCMCone  # noqa: E402
 from pcc.data import lidar  # noqa: E402
 from pcc.engine.train import resolve_seqs  # noqa: E402
@@ -36,6 +36,8 @@ def main():
                     help="previous-scan prior (inter; ICP poses on 11-21; the first scan of a sequence has none)")
     ap.add_argument("--stride", type=int, default=50)
     ap.add_argument("--cone-max-mm", type=float, default=128.0)
+    ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti")
+    ap.add_argument("--split", default="test", help="kitti: test (11-21); nuscenes (ADR-0016): val for decisions, test once")
     ap.add_argument("--posq", type=float, nargs="+", default=[4, 8, 16, 32, 64])
     args = ap.parse_args()
     model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev, max_node_mm=args.cone_max_mm)
@@ -44,7 +46,7 @@ def main():
     else:
         model.load_upstream(str(CKPT))
     model.eval()
-    files = lidar.semantickitti_files(ROOT / "data/semantickitti", resolve_seqs("test"), args.stride)
+    files = dataset_files(args.dataset, args.split, args.stride)
     out = ROOT / "outputs/runs" / args.exp_id
     out.mkdir(parents=True, exist_ok=True)
     rows = []
@@ -59,6 +61,7 @@ def main():
     print(f"done in {time.time() - t0:.0f} s", flush=True)
     run = init_wandb(args.exp_id, job_type="eval", group="eval-rate",
                      config=dict(codec="AnyPcc (ported UCM, estimated)", weights=args.weights or "official", cone=args.cone,
+                                 dataset=args.dataset, split=args.split,
                                  prev=args.prev,
                                  stride=args.stride, posq=args.posq, n_frames=len(files)))
     if run is not None:

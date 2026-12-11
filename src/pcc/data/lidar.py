@@ -39,11 +39,18 @@ def nuscenes_files(root: str | Path, kinds: tuple[str, ...] = ("samples", "sweep
     return files
 
 
-def read_points(path: str) -> np.ndarray:
+def read_points(path: str, all_points: bool = False) -> np.ndarray:
     """xyz of one frame: KITTI .bin (float32 x,y,z,i), nuScenes .pcd.bin (float32 x,y,z,i,ring) or ASCII .ply
-    (same parser semantics as upstream)."""
+    (same parser semantics as upstream). nuScenes: the scene points - the ego vehicle's roof box excluded (ADR-0016,
+    2026-12-11; all_points=True gives the whole file, as the closed GLIC-era runs EXP-0064 / 0065 read it)."""
     if path.endswith(".pcd.bin"):
-        return np.fromfile(path, dtype=np.float32).reshape(-1, 5)[:, :3]
+        xyz = np.fromfile(path, dtype=np.float32).reshape(-1, 5)[:, :3]
+        if all_points:
+            return xyz
+        from pcc.data.nuscenes import EGO_BOX as b
+        ego = ((xyz[:, 0] >= b["x"][0]) & (xyz[:, 0] <= b["x"][1]) & (xyz[:, 1] >= b["y"][0]) & (xyz[:, 1] <= b["y"][1])
+               & (xyz[:, 2] >= b["z"][0]) & (xyz[:, 2] <= b["z"][1]))
+        return xyz[~ego]
     if path.endswith(".bin"):
         return np.fromfile(path, dtype=np.float32).reshape(-1, 4)[:, :3]
     with open(path) as f:

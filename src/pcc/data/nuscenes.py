@@ -91,3 +91,28 @@ def read_scan(path: str):
 def firings_per_ring(path: str) -> int:
     raw = np.fromfile(path, dtype=np.float32).reshape(-1, 5)
     return int(np.bincount(raw[:, 4].astype(np.int64), minlength=N_RINGS).max())
+
+
+_SENSOR: dict[str, dict] = {}
+TIME_MODEL = (-1.0, -1.0)          # sweeps run clockwise from azimuth pi, points compensated to the sweep end (ADR-0016)
+
+
+def sensor_for(path: str, rot: float = 0.0) -> dict | None:
+    """Side information of a nuScenes keyframe for the octree's cone prior (as pcc.lattice.data.sensor_for on KITTI):
+    dict(m, a, c, rot, valid, time) from outputs/cache/nuscenes_sensor/<split>.npz (scripts/data/build_nuscenes_sensor.py);
+    None if the scan is not cached."""
+    p = Path(path)
+    rel = None
+    for split in ("train", "val", "test"):
+        if split not in _SENSOR:
+            f = ROOT / "outputs" / "cache" / "nuscenes_sensor" / f"{split}.npz"
+            if not f.exists():
+                continue
+            z = np.load(f)
+            _SENSOR[split] = dict(idx={n: i for i, n in enumerate(z["files"].tolist())}, m=z["m"], a=z["a"], c=z["c"])
+        rel = "/".join(p.parts[-3:])                                   # samples/LIDAR_TOP/<name>
+        i = _SENSOR[split]["idx"].get(rel)
+        if i is not None:
+            d = _SENSOR[split]
+            return dict(m=d["m"][i], a=d["a"][i], c=d["c"][i], rot=float(rot), valid=True, time=TIME_MODEL)
+    return None
