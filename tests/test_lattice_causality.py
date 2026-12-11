@@ -96,3 +96,36 @@ def test_dyadic_parallel_and_causal(K):
             assert torch.equal(ref[k][i], ctx[k][i]), f"{order}: feature {k} of point {i} (pass {int(pas[i])}) changed"
         okk = ref["ok"][i]
         assert torch.equal(ref["ls_nb"][i][okk], ctx["ls_nb"][i][okk]), f"{order}: ls_nb of point {i} changed"
+
+
+@pytest.mark.skipif(not FRAME.exists(), reason="SemanticKITTI not available")
+def test_sectors_are_independent():
+    """HB-151 (2026-12-11): with the scan cut into azimuth sectors decoded in parallel, a point's features must not
+    depend on the points of other sectors (scrambled here, side information kept) - in addition to the raster
+    causality within its sector. With the median azimuth predictor the features are bit-identical; the Kalman
+    predictor's weights come from a cumulative sum over the whole array, so other sectors change them by float rounding
+    (1e-16, amplified in the plane intersections at grazing angles) - the real codec works on local arrays."""
+    import math
+    torch.manual_seed(1)
+    b = collate([LatticeFrames([str(FRAME)])[0]])
+    S = 8
+    kw = dict(prev=4, rows_above=ROWS_RASTER, order="raster", planes=True, selfsim=True, hyp=True, sectors=S,
+              azpred="median", lateral=True, target="voxseg")
+    ref = build_context(b, 16.0, **kw)
+    nom = b["th0"] + math.radians(0.09) * b["u"]
+    sec = torch.floor(S * torch.remainder(nom - math.pi, 2 * math.pi) / (2 * math.pi)).long().clamp(0, S - 1)
+    for s_ in (0, 3, 7):
+        other = sec != s_
+        b2 = dict(b)
+        p = b["p"].clone()
+        p[other] = p[other] * (1.0 + 0.3 * torch.rand(int(other.sum()), 1, dtype=p.dtype)) \
+            + 0.5 * torch.randn(int(other.sum()), 3, dtype=p.dtype)
+        b2["p"] = p
+        ctx = build_context(b2, 16.0, **kw)
+        idx = torch.where(sec == s_)[0]
+        for k in ("f_slot", "f_glob", "lrhat", "ok", "ok_hyp", "lat_f"):
+            assert torch.equal(ref[k][idx], ctx[k][idx]), f"sector {s_}: feature {k} changed when other sectors moved"
+        okh = ref["ok_hyp"][idx]                                  # read only where valid
+        assert torch.equal(ref["ls_hyp"][idx][okh], ctx["ls_hyp"][idx][okh]), f"sector {s_}: ls_hyp changed"
+        oka = ref["ok"][idx]
+        assert torch.equal(ref["ls_nb"][idx][oka], ctx["ls_nb"][idx][oka]), f"sector {s_}: ls_nb changed"

@@ -52,7 +52,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins",
                   selfsim: bool = False, hyp: bool = False, temporal: int = 0, lateral: bool = False,
                   azpred: str = "median", return_internal: bool = False, split: str = "point",
-                  temporal_render: bool = False) -> dict:
+                  temporal_render: bool = False, sectors: int = 0) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -136,10 +136,19 @@ def build_context(b: dict, posq: float, prev: int = 4,
     else:
         raise ValueError(f"order {order!r}")
     seq_in_pass = (pas == 0) if order.startswith("dyadic") else torch.ones_like(laser, dtype=torch.bool)
+    # sectors (HB-151, 2026-12-11): the scan cut into S azimuth wedges (from the nominal azimuth, side information),
+    # decoded independently and in parallel (like video slices / tiles) - a neighbour in another wedge is not decoded
+    sec = None
+    if sectors and sectors > 1:
+        sec = torch.floor(sectors * torch.remainder(nom - math.pi, 2 * math.pi) / (2 * math.pi)).long().clamp(0, sectors - 1)
 
-    def before(jc):
+    def _before(jc):
         return (pas[jc] < pas) | ((pas[jc] == pas) & ((laser[jc] < laser) |
                                                      ((laser[jc] == laser) & (jc < ar) & seq_in_pass)))
+
+    def before(jc):
+        b_ = _before(jc)
+        return b_ if sec is None else b_ & (sec[jc] == sec)
 
     # (N, W) versions of same / before (2026-12-09: one call per slot block instead of one per slot; same values)
     def same2(J):
@@ -148,8 +157,9 @@ def build_context(b: dict, posq: float, prev: int = 4,
 
     def before2(JC):
         pc, lc = pas[:, None], laser[:, None]
-        return (pas[JC] < pc) | ((pas[JC] == pc) & ((laser[JC] < lc) |
-                                                    ((laser[JC] == lc) & (JC < ar[:, None]) & seq_in_pass[:, None])))
+        b_ = (pas[JC] < pc) | ((pas[JC] == pc) & ((laser[JC] < lc) |
+                                                  ((laser[JC] == lc) & (JC < ar[:, None]) & seq_in_pass[:, None])))
+        return b_ if sec is None else b_ & (sec[JC] == sec[:, None])
 
     # predicted azimuth of each firing from the M decoded points of the laser nearest in firing order
     shifts = list(range(1, M + 1)) if order == "raster" else [s_ for k in range(1, M + 1) for s_ in (k, -k)][: 2 * M]
@@ -346,7 +356,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
     if selfsim or hyp:
         D = 4
         rdd = qd.norm(dim=1)                                       # decoded distance from the sensor (decodable)
-        sm = lambda j: (j >= 0) & (j < N) & (fid[j.clamp(0, N - 1)] == fid) & (laser[j.clamp(0, N - 1)] == laser)  # noqa: E731
+        def sm(j):                                                 # an earlier return of the laser, same sector
+            jc_ = j.clamp(0, N - 1)
+            r_ = (j >= 0) & (j < N) & (fid[jc_] == fid) & (laser[jc_] == laser)
+            return r_ if sec is None else r_ & (sec[jc_] == sec)
         hist = torch.stack([rdd[(ar - 1 - t_).clamp_min(0)] for t_ in range(D)], 1)
         okh = torch.stack([sm(ar - 1 - t_) for t_ in range(D)], 1).all(1)
         tmpl = hist - hist[:, :1]
