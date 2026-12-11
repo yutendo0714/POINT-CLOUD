@@ -1307,8 +1307,10 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                     k_t = cands_k[:, 1].clone()
                     jh_t = jr[:, 0].clone()
                     jv_t = jr[:, 1].clone()
-                    for jh_c in (jr[:, 0], torch.zeros_like(jr[:, 0])):
-                        for jv_c in (jr[:, 1], torch.zeros_like(jr[:, 1])):
+                    lat_opts = (lambda j_: (j_,)) if os.environ.get("PCC_RAY_NO_LATRDO") else \
+                        (lambda j_: (j_, torch.zeros_like(j_)))
+                    for jh_c in lat_opts(jr[:, 0]):
+                        for jv_c in lat_opts(jr[:, 1]):
                             lat = ql_h * jh_c.double()[:, None] * eh + ql_v * jv_c.double()[:, None] * ev
                             for ci in range(3):
                                 dep = cen_d[:, ci]
