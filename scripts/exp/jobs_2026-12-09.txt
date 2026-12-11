@@ -37,5 +37,5 @@ EXP-0198 cmd scripts/exp/jobs/EXP-0198_nusc_anypcc_ft.sh
 EXP-0199 cmd scripts/exp/jobs/EXP-0199_nusc_anypcc_cone.sh
 EXP-0201 cmd scripts/exp/jobs/EXP-0201_nusc_elic_eval.sh
 EXP-0205 lattice configs/lattice/EXP-0205_lattice_nusc_combo.yaml
-EXP-0204 cmd scripts/exp/jobs/EXP-0204_anypcc_cone_sensorsplit.sh
 EXP-0206 lattice configs/lattice/EXP-0206_lattice_raymode_ft.yaml
+EXP-0204 cmd scripts/exp/jobs/EXP-0204_anypcc_cone_sensorsplit.sh
