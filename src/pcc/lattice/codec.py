@@ -987,7 +987,8 @@ def choose_symbols(model, fs: FreeState, mix, z, o_f, d_f, lat_base, s_f, vt_tru
 class RayState:
     """Adaptive statistics of the ray mode's lateral steps (HB-122), shared by encoder and decoder: per axis (across the
     ray horizontally, then vertically) a 16-ary signed class (j + 7, 15 = escape) with integer counts per context (the
-    decoded depth's octave x the azimuth spread's bin x the laser's previous return's step on that axis), updated after
+    decoded depth's octave x the azimuth spread's bin x the laser's previous return's step on that axis; five spread
+    bins were worse on a crop, 2026-12-11: the counts adapt more slowly), updated after
     each wavefront step."""
 
     NCTX = 8 * 3 * 4
@@ -1347,6 +1348,9 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                     jj.append(j_)
                 st.jl_flat[tg[Cn], 0] = jj[0].numpy()
                 st.jl_flat[tg[Cn], 1] = jj[1].numpy()
+                if "debug" in stats:                       # diagnostics: per coded return (depth, previous step, steps)
+                    stats["debug"].append(np.stack([depth.numpy(), pjl[Cn, 0].astype(np.float64), jj[0].numpy(),
+                                                    jj[1].numpy(), spread[C].numpy(), ti[Cn].astype(np.float64)], 1))
                 stats["lat_nz_h"] = stats.get("lat_nz_h", 0) + int((jj[0] != 0).sum())
                 stats["lat_nz_v"] = stats.get("lat_nz_v", 0) + int((jj[1] != 0).sum())
                 pf = torch.zeros(B, 3, dtype=torch.float64)
@@ -1443,6 +1447,8 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
         else:
             code_steps(cd, u_list, counts)
     stats: dict = {"progress": "enc"}
+    if os.environ.get("PCC_RAY_DEBUG"):
+        stats["debug"] = []
     ray = None
     if ray_tau is not None:                    # (tau, cell width, lateral steps h / v) as float32 side information
         lv = ray_lat if ray_lat_v is None else ray_lat_v
