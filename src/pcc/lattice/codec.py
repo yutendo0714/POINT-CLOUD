@@ -1031,14 +1031,24 @@ def ray_frame(d_f: torch.Tensor):
     return eh, ev
 
 
-def code_cells(cd, mix, w: float, k_true: torch.Tensor | None) -> torch.Tensor:
-    """The depth cell k along the frame ray (ray mode): cells [S0 + k w, S0 + (k + 1) w), k < (S1 - S0) / w; 16-ary
-    refinement of the cell range by the mixture's masses until <= FINE_N cells remain, then the group of 16 and the
-    cell (as code_range, with cells instead of voxel crossings). k_true: the encoder's cells, None: decode."""
+def cell_base(mix, w: float) -> torch.Tensor:
+    """The start of each row's cell grid (ray mode): the grid is shifted so that the mean of the mixture's heaviest
+    component falls at a cell centre (a sharp prediction then sits inside one cell), in [S0, S0 + w)."""
+    lw, mu, _ = mix
+    c0 = torch.exp(mu.gather(1, lw.argmax(1, keepdim=True))[:, 0]).cpu().double()
+    return S0 + torch.remainder(c0 - 0.5 * w - S0, w)
+
+
+def code_cells(cd, mix, w: float, k_true: torch.Tensor | None, base: torch.Tensor | None = None) -> torch.Tensor:
+    """The depth cell k along the frame ray (ray mode): cells [base + k w, base + (k + 1) w), k < KC (base: per row,
+    default S0); 16-ary refinement of the cell range by the mixture's masses until <= FINE_N cells remain, then the
+    group of 16 and the cell (as code_range, with cells instead of voxel crossings). k_true: the encoder's cells, None:
+    decode."""
     B = mix[0].shape[0]
     if B == 0:
         return torch.zeros(0, dtype=torch.int64)
-    KC = int((S1 - S0) / w)
+    KC = int((S1 - S0) / w) - 1
+    base = torch.full((B,), S0, dtype=torch.float64) if base is None else base
     lo = torch.zeros(B, dtype=torch.int64)
     hi = torch.full((B,), KC, dtype=torch.int64)
     jj = torch.arange(17, dtype=torch.int64)
@@ -1048,7 +1058,7 @@ def code_cells(cd, mix, w: float, k_true: torch.Tensor | None) -> torch.Tensor:
             break
         l_, h_ = lo[act], hi[act]
         bnd = l_[:, None] + ((h_ - l_)[:, None] * jj[None]) // 16
-        dep = S0 + bnd.double() * w
+        dep = base[act][:, None] + bnd.double() * w
         lm = _lm(mix, act, dep[:, :-1], dep[:, 1:])
         st = None if k_true is None else (bnd[:, 1:-1] <= k_true[act][:, None]).sum(1)
         s = cd.code(cdf_from_probs(probs_from_logmass(lm)), st, "cells")
@@ -1058,7 +1068,7 @@ def code_cells(cd, mix, w: float, k_true: torch.Tensor | None) -> torch.Tensor:
     J = max(int(n.max()), 1)
     kk = lo[:, None] + torch.arange(J)[None]
     valid = kk < hi[:, None]
-    da = S0 + kk.double() * w
+    da = base[:, None] + kk.double() * w
     lm = _lm(mix, None, da, da + w)
     lm = torch.where(valid, lm, torch.full_like(lm, -float("inf")))
     idx_true = None if k_true is None else k_true - lo
@@ -1271,7 +1281,8 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                 # corrections) with the learned mixture for the depth. w = 2 sqrt(tau^2 - 2 (ql / 2)^2): every
                 # quantised lateral offset leaves a cell within tau. Rays that cannot reach keep the raw voxel (posq).
                 tau, w, ql_h, ql_v = ray
-                KC = int((S1 - S0) / w)
+                KC = int((S1 - S0) / w) - 1
+                gbase = cell_base(mix, w)                 # each row's grid start (the mixture's main mode centred)
                 eh, ev = ray_frame(d_f)
                 k_t = jh_t = jv_t = None
                 escR_t = None
@@ -1287,9 +1298,9 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                     s_t = ((pt - o_f) * d_f).sum(1)
                     r = pt - o_f - s_t[:, None] * d_f
                     jr = torch.stack([torch.round((r * eh).sum(1) / ql_h), torch.round((r * ev).sum(1) / ql_v)], 1).to(torch.int64)
-                    kc = torch.floor((s_t - S0) / w).to(torch.int64)
+                    kc = torch.floor((s_t - gbase) / w).to(torch.int64)
                     cands_k = torch.stack([kc - 1, kc, kc + 1], 1).clamp(0, KC - 1)                       # (B, 3)
-                    cen_d = S0 + (cands_k.double() + 0.5) * w
+                    cen_d = gbase[:, None] + (cands_k.double() + 0.5) * w
                     lmc = _lm(mix, None, cen_d - 0.5 * w, cen_d + 0.5 * w) / math.log(2.0)              # (B, 3)
                     best_cost = torch.full((B,), float("inf"), dtype=torch.float64)
                     k_t = cands_k[:, 1].clone()
@@ -1311,12 +1322,13 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                                 k_t = torch.where(better, cands_k[:, ci], k_t)
                                 jh_t = torch.where(better, jh_c, jh_t)
                                 jv_t = torch.where(better, jv_c, jv_t)
-                    escR_t = (~(torch.isfinite(best_cost) & (s_t > S0) & (s_t < S1))).to(torch.int64)
+                    escR_t = (~(torch.isfinite(best_cost) & (s_t > gbase) & (s_t < S1 - w))).to(torch.int64)
                 escR = cd.code(ESC_CDF.expand(B, -1), escR_t, "range").bool()
                 C = (~escR).nonzero().flatten()
                 E = escR.nonzero().flatten()
-                kC = code_cells(cd, tuple(x_[C.to(x_.device)] for x_ in mix), w, None if k_t is None else k_t[C])
-                depth = S0 + (kC.double() + 0.5) * w
+                kC = code_cells(cd, tuple(x_[C.to(x_.device)] for x_ in mix), w, None if k_t is None else k_t[C],
+                                gbase[C])
+                depth = gbase[C] + (kC.double() + 0.5) * w
                 Cn = C.numpy()
                 jj = []
                 for ax_, jt in ((0, jh_t), (1, jv_t)):
