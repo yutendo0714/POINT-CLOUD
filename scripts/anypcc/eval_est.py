@@ -36,11 +36,12 @@ def main():
                     help="previous-scan prior (inter; ICP poses on 11-21; the first scan of a sequence has none)")
     ap.add_argument("--stride", type=int, default=50)
     ap.add_argument("--cone-max-mm", type=float, default=128.0)
+    ap.add_argument("--split", choices=["z", "sensor"], default="z")
     ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti")
     ap.add_argument("--split", default="test", help="kitti: test (11-21); nuscenes (ADR-0016): val for decisions, test once")
     ap.add_argument("--posq", type=float, nargs="+", default=[4, 8, 16, 32, 64])
     args = ap.parse_args()
-    model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev, max_node_mm=args.cone_max_mm)
+    model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev, max_node_mm=args.cone_max_mm, split=args.split)
     if args.weights:
         model.load_state_dict(torch.load(ROOT / args.weights, map_location="cpu"))
     else:

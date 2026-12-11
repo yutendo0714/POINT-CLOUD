@@ -116,6 +116,7 @@ def main():
     ap.add_argument("--prev", choices=["raw", "render", "both"], default=None)
     ap.add_argument("--prev-q", default="4,8,16,32,64", help="posQ of the previous scan's decode, drawn per step")
     ap.add_argument("--cone-max-mm", type=float, default=128.0, help="largest node (mm) that gets the cone features")
+    ap.add_argument("--split", choices=["z", "sensor"], default="z", help="HB-142: the 4-child stages near / far")
     ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti",
                     help="nuscenes (ADR-0016): train split keyframes, scene points, nuScenes side information")
     args = ap.parse_args()
@@ -126,11 +127,11 @@ def main():
     torch.manual_seed(args.seed)
 
     model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev,
-                    max_node_mm=args.cone_max_mm).load_upstream(str(CKPT))
+                    max_node_mm=args.cone_max_mm, split=args.split).load_upstream(str(CKPT))
     model.eval()
-    model.cone, model.prev = False, None     # the check runs the upstream path (no sensor)
+    model.cone, model.prev, model.split = False, None, "z"     # the check runs the upstream path (no sensor)
     check_port(model)
-    model.cone, model.prev = args.cone, args.prev
+    model.cone, model.prev, model.split = args.cone, args.prev, args.split
     if args.check_only:
         return
     files = dataset_files(args.dataset, "train", 1)
@@ -140,7 +141,7 @@ def main():
     crops = [rng.random() * 2 * math.pi for _ in range(args.steps)]
     pq = [float(v) for v in args.prev_q.split(",")]
     prev_qs = [pq[rng.randrange(len(pq))] for _ in range(args.steps)]      # drawn last: the lists above are unchanged
-    is_new = lambda n: n.startswith(("cone_mlp.", "prev_mlp."))  # noqa: E731
+    is_new = lambda n: n.startswith(("cone_mlp.", "prev_mlp.", "split_emb."))  # noqa: E731
     new = [p for n, p in model.named_parameters() if is_new(n)]
     old = [p for n, p in model.named_parameters() if not is_new(n)]
     groups = [{"params": old, "lr": args.lr}] + ([{"params": new, "lr": args.lr_new}] if new else [])

@@ -55,6 +55,34 @@ from pcc.models.context.cone import cone_features  # noqa: E402
 from pcc.models.context.prev import N_FEAT as PREV_FEAT, prev_features  # noqa: E402
 
 
+# HB-142: child bit b = x + 2y + 4z (upstream FCG). Per split class, the children of the near half (bits 0-3 of s0, in
+# order) and of the far half (s1): +x = sensor on the -x side of the node (near = x 0), -x (near = x 1), +y, -y.
+_NEAR_FAR = {
+    0: ([0, 2, 4, 6], [1, 3, 5, 7]),
+    1: ([1, 3, 5, 7], [0, 2, 4, 6]),
+    2: ([0, 1, 4, 5], [2, 3, 6, 7]),
+    3: ([2, 3, 6, 7], [0, 1, 4, 5]),
+}
+_PERM = torch.tensor([nf[0] + nf[1] for _, nf in sorted(_NEAR_FAR.items())], dtype=torch.long)   # (4, 8)
+
+
+def split_class(coords: torch.Tensor, scale: int, posq: float) -> torch.Tensor:
+    """(N,) the split class of the nodes at integer coords (`scale` finest voxels per edge): the dominant horizontal
+    axis of the node centre seen from the sensor (our grid: the sensor at 131072 mm) and the side."""
+    cen = (coords.double() * scale + scale / 2.0) * posq - 131072.0
+    ax_x = cen[:, 0].abs() >= cen[:, 1].abs()
+    return torch.where(ax_x, torch.where(cen[:, 0] >= 0, 0, 1), torch.where(cen[:, 1] >= 0, 2, 3)).long()
+
+
+def sensor_split(occ: torch.Tensor, cls: torch.Tensor):
+    """(s0, s1): the 4-bit codes of the near-half and far-half children (occ (N, 1) 8-bit codes, cls (N,))."""
+    bits = (occ.long() >> torch.arange(8, device=occ.device)[None, :]) & 1          # (N, 8)
+    perm = _PERM.to(occ.device)[cls]                                                  # (N, 8)
+    pb = bits.gather(1, perm)
+    w = (1 << torch.arange(4, device=occ.device))[None, :]
+    return (pb[:, :4] * w).sum(1, keepdim=True), (pb[:, 4:] * w).sum(1, keepdim=True)
+
+
 def _bits(prob: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
     return torch.sum(torch.clamp(-torch.log2(prob.float().gather(1, gt.long()) + 1e-10), 0, 50))
 
@@ -62,7 +90,7 @@ def _bits(prob: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
 class UCMCone(UCM_Context_Model):
     def __init__(self, channels: int = 64, kernel_size: int = 5, device: str = "cuda", cone: bool = True,
                  n_cones: int = 2, hidden: int = 64, max_node_mm: float = 128.0, prev: str | None = None,
-                 max_prev_mm: float = 512.0):
+                 max_prev_mm: float = 512.0, split: str = "z"):
         # as upstream's coder / compress / decompress / test (2026-12-10: with torchsparse's default
         # "hashmap_on_the_fly" the dyadic downscaling and the child expansion disagreed on our offset grid - 139 vs 135
         # nodes at one level; global setting)
@@ -83,6 +111,15 @@ class UCMCone(UCM_Context_Model):
             nn.init.zeros_(self.cone_mlp[-1].bias)
         self.prev = prev
         self.max_prev_mm = max_prev_mm
+        # HB-142 (2026-12-11): the two 4-child stages of a node split along the sensor's direction (the near half first,
+        # then the far half: one beam returns once, so a surface in the near half shadows the far one) instead of
+        # upstream's z (lower half, then upper). The class of the split (+x, -x, +y, -y: the node centre's dominant
+        # horizontal axis and side) is decodable from the node's position; its embedding (zero-initialised) tells the
+        # heads which children the stages hold.
+        self.split = split
+        if split == "sensor":
+            self.split_emb = nn.Embedding(4, channels)
+            nn.init.zeros_(self.split_emb.weight)
         if prev:
             d_prev = 2 * PREV_FEAT if prev == "both" else PREV_FEAT
             with torch.random.fork_rng(devices=[]):
@@ -99,14 +136,18 @@ class UCMCone(UCM_Context_Model):
         if isinstance(sd, dict) and "model_state_dict" in sd:
             sd = sd["model_state_dict"]
         missing, unexpected = self.load_state_dict(sd, strict=False)
-        bad = [k for k in missing if not k.startswith(("cone_mlp.", "prev_mlp."))]
+        bad = [k for k in missing if not k.startswith(("cone_mlp.", "prev_mlp.", "split_emb."))]
         if bad or unexpected:
             raise RuntimeError(f"checkpoint mismatch: missing {bad[:5]}, unexpected {list(unexpected)[:5]}")
         return self
 
-    def _group(self, coords, feats, occ, conv0, head0, emb1, conv1, head1):
-        gt_s0 = torch.remainder(occ, 16)
-        gt_s1 = torch.div(occ, 16, rounding_mode="floor")
+    def _group(self, coords, feats, occ, conv0, head0, emb1, conv1, head1, cls=None):
+        if cls is None:
+            gt_s0 = torch.remainder(occ, 16)
+            gt_s1 = torch.div(occ, 16, rounding_mode="floor")
+        else:                                            # HB-142: near half, then far half
+            gt_s0, gt_s1 = sensor_split(occ, cls)
+            feats = feats + self.split_emb(cls).to(feats.dtype)
         sp = SparseTensor(coords=coords, feats=feats)
         prob0 = head0(conv0(sp).feats)
         b0 = _bits(prob0, gt_s0)
@@ -156,17 +197,20 @@ class UCMCone(UCM_Context_Model):
                                    for cue in (("raw", "render") if self.prev == "both" else (self.prev,))], 1)
                 feats = feats + self.prev_mlp(f.to(feats.dtype))
             g1, g2 = self.get_3d_checkerboard_groups(gt_C)
+            cls = split_class(gt_C[:, 1:], scale, posq if posq is not None else 1.0) if self.split == "sensor" else None
+            c1 = None if cls is None else cls[g1]
+            c2 = None if cls is None else cls[g2]
             if g1.sum() > 0:
                 total = total + self._group(gt_C[g1], feats[g1], gt_O[g1], self.group1_spatial_conv_s0,
                                             self.group1_pred_head_s0, self.group1_pred_head_s1_emb,
-                                            self.group1_spatial_conv_s1, self.group1_pred_head_s1)
+                                            self.group1_spatial_conv_s1, self.group1_pred_head_s1, c1)
             if g2.sum() > 0 and g1.sum() > 0:
                 enh = self.aggregate_neighbor_features_efficient(gt_C, feats, g1, g2, gt_O)
                 total = total + self._group(gt_C[g2], enh, gt_O[g2], self.group2_spatial_conv_s0,
                                             self.group2_pred_head_s0, self.group2_pred_head_s1_emb,
-                                            self.group2_spatial_conv_s1, self.group2_pred_head_s1)
+                                            self.group2_spatial_conv_s1, self.group2_pred_head_s1, c2)
             elif g2.sum() > 0:
                 total = total + self._group(gt_C[g2], feats[g2], gt_O[g2], self.group2_spatial_conv_s0,
                                             self.group2_pred_head_s0, self.group2_pred_head_s1_emb,
-                                            self.group2_spatial_conv_s1, self.group2_pred_head_s1)
+                                            self.group2_spatial_conv_s1, self.group2_pred_head_s1, c2)
         return total if return_bits else total / N
