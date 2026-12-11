@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0191_lattice_test_center_split.yaml
+exp_id: EXP-0195
+description: "HB-151 (speed): EXP-0191 trained and evaluated with the scan cut into 8 azimuth sectors decoded independently and in parallel (like video slices / tiles): the wavefront's sequential steps drop from ~3,600 to ~2,000 / 8 + 64. A neighbour in another sector is missing (the previous firings at a sector's start, the rows above across a cut, the azimuth predictor's history). With 0191's weights (trained without sectors) the cut cost +5% at posQ 16 - the sector starts (no previous firing, only the rows above) are nearly absent from training; this run measures the cost once the model has learned them. Everything else as 0191."
+tags: [HB-151, HB-145, lattice, order, parallel, speed, test-protocol]
+model:
+  sectors: 8

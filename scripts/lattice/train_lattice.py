@@ -83,6 +83,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["split"] = str(mcfg["split"])
     if mcfg.get("temporal_render", False):
         ctx_kw["temporal_render"] = True
+    if int(mcfg.get("sectors", 0)) > 1:
+        ctx_kw["sectors"] = int(mcfg["sectors"])
     return model, ctx_kw
 
 
