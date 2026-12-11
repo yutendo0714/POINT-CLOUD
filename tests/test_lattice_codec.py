@@ -134,3 +134,33 @@ def test_roundtrip_crop_nuscenes(posq, run="EXP-0191"):
     vox, _ = codec.decode(model, kw, stream)
     vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
     assert vox.shape == vin.shape and (vox == vin).all()
+
+
+@pytest.mark.parametrize("S", [4, 8])
+def test_roundtrip_sectors(S, run="EXP-0191"):
+    """HB-151 (2026-12-11): with the scan cut into S azimuth sectors decoded as independent chains (all advanced each
+    step), every return decodes to its voxel, in order, and the wavefront needs far fewer steps."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f])[0]])
+    keep = b["laser"] < 3
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    posq = 16.0
+    s1, st1 = codec.encode(model, kw, b, posq)
+    kws = dict(kw, sectors=S)
+    sS, stS = codec.encode(model, kws, b, posq)
+    vox, _ = codec.decode(model, kws, sS)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
+    assert stS["steps"] < st1["steps"] / (S / 2)

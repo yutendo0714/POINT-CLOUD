@@ -511,6 +511,17 @@ class FrameState:
         self.thd = [np.zeros(n) for n in self.n]
         self.dec = np.zeros(self.K, dtype=np.int64)
         self.fbb = [np.zeros(n, dtype=np.float32) for n in self.n]     # base model's bits per decoded point (HB-114)
+        self.done = [np.zeros(n, dtype=bool) for n in self.n]           # decoded flags (sector order, HB-151)
+        self.sec = None
+
+    def set_sectors(self, S: int):
+        """HB-151: each laser's returns cut into S azimuth sectors (from the nominal azimuth, as build_context), decoded
+        as independent chains; the chain of (laser, sector) lists its returns in firing order."""
+        self.S = int(S)
+        self.sec = [np.clip(np.floor(S * np.mod(self.nom[k] - np.pi, 2 * np.pi) / (2 * np.pi)).astype(np.int64), 0, S - 1)
+                    for k in range(self.K)]
+        self.chains = [[np.where(self.sec[k] == s_)[0] for s_ in range(S)] for k in range(self.K)]
+        self.ptr = np.zeros((self.K, S), dtype=np.int64)
 
     def cen(self, v: np.ndarray) -> np.ndarray:
         return (v.astype(np.float64) * self.posq - OFF_MM) / 1000.0
@@ -518,6 +529,8 @@ class FrameState:
     def est_azimuth(self, k: int, i: int) -> float:
         if i == 0:
             return float(self.th0[k])
+        if self.sec is not None and not self.done[k][i - 1]:       # a sector's first return: the nominal azimuth
+            return float(self.nom[k][i])
         un = UNIT if self.unit is None else self.unit
         return float(self.thd[k][i - 1] + un * (self.u[k][i] - self.u[k][i - 1]))
 
@@ -536,6 +549,23 @@ class FrameState:
             if self.dec[k - o] < self.row_window(k, i, o)[1]:
                 return False
         return True
+
+    def ready_sector(self, k: int, s: int, rows: list[int]) -> int:
+        """The next return of chain (k, s) if the returns of its sector in the rows' windows are decoded, else -1."""
+        c = self.chains[k][s]
+        if self.ptr[k, s] >= len(c):
+            return -1
+        i = int(c[self.ptr[k, s]])
+        for o in rows:
+            r = k - o
+            if r < 0 or self.n[r] == 0:
+                continue
+            lo, hi = self.row_window(k, i, o)
+            if hi > lo:
+                same = self.sec[r][lo:hi] == s
+                if not self.done[r][lo:hi][same].all():
+                    return -1
+        return i
 
     def set_thd(self, k: int, i: int):
         """Decoded azimuth of point i on its laser's branch (as build_context: nominal + wrapped difference)."""
@@ -732,11 +762,23 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
     posq = st.posq
     n_steps = 0
     t_start = time.perf_counter()
-    while int(st.dec.sum()) < int(st.n.sum()):
+    S = int(kw.get("sectors", 0) or 0)
+    if S > 1:                                      # HB-151: S independent chains per laser, all advanced each step
+        st.set_sectors(S)
+    n_done = 0
+    while n_done < int(st.n.sum()):
         if stats.get("progress") and n_steps % 500 == 0:
-            print(f"  [{stats['progress']}] step {n_steps}: {int(st.dec.sum())} / {int(st.n.sum())} points, "
+            print(f"  [{stats['progress']}] step {n_steps}: {n_done} / {int(st.n.sum())} points, "
                   f"{time.perf_counter() - t_start:.0f} s", flush=True)
-        targets = [(k, int(st.dec[k])) for k in range(st.K) if st.ready(k, rows)]
+        if S > 1:
+            targets = []
+            for k in range(st.K):
+                for s_ in range(S):
+                    i_ = st.ready_sector(k, s_, rows)
+                    if i_ >= 0:
+                        targets.append((k, i_))
+        else:
+            targets = [(k, int(st.dec[k])) for k in range(st.K) if st.ready(k, rows)]
         assert targets, "wavefront deadlock"
         n_steps += 1
         b, tpos, (gl, gi) = local_batch(st, targets, rows, hist, with_ids=True)
@@ -828,7 +870,12 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
             for j, (k, i) in enumerate(targets):
                 st.fbb[k][i] = bits_b[j]
         for (k, i) in targets:
-            st.dec[k] += 1
+            st.done[k][i] = True
+            if S > 1:
+                st.ptr[k, int(st.sec[k][i])] += 1
+            else:
+                st.dec[k] += 1
+        n_done += len(targets)
     stats["steps"] = n_steps
     if fs is not None:
         stats["moved"], stats["resplit"] = fs.moved, fs.resplit
