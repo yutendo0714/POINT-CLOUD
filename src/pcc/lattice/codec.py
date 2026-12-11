@@ -1270,7 +1270,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                 # along the ray and a lateral step (ql) across it on two axes - Spindle's (range + two small angle
                 # corrections) with the learned mixture for the depth. w = 2 sqrt(tau^2 - 2 (ql / 2)^2): every
                 # quantised lateral offset leaves a cell within tau. Rays that cannot reach keep the raw voxel (posq).
-                tau, w, ql = ray
+                tau, w, ql_h, ql_v = ray
                 KC = int((S1 - S0) / w)
                 eh, ev = ray_frame(d_f)
                 k_t = jh_t = jv_t = None
@@ -1286,7 +1286,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                     # around the projection, the cheapest within tau (cell mass + the lateral steps' coded bits)
                     s_t = ((pt - o_f) * d_f).sum(1)
                     r = pt - o_f - s_t[:, None] * d_f
-                    jr = torch.stack([torch.round((r * eh).sum(1) / ql), torch.round((r * ev).sum(1) / ql)], 1).to(torch.int64)
+                    jr = torch.stack([torch.round((r * eh).sum(1) / ql_h), torch.round((r * ev).sum(1) / ql_v)], 1).to(torch.int64)
                     kc = torch.floor((s_t - S0) / w).to(torch.int64)
                     cands_k = torch.stack([kc - 1, kc, kc + 1], 1).clamp(0, KC - 1)                       # (B, 3)
                     cen_d = S0 + (cands_k.double() + 0.5) * w
@@ -1297,7 +1297,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                     jv_t = jr[:, 1].clone()
                     for jh_c in (jr[:, 0], torch.zeros_like(jr[:, 0])):
                         for jv_c in (jr[:, 1], torch.zeros_like(jr[:, 1])):
-                            lat = ql * (jh_c.double()[:, None] * eh + jv_c.double()[:, None] * ev)
+                            lat = ql_h * jh_c.double()[:, None] * eh + ql_v * jv_c.double()[:, None] * ev
                             for ci in range(3):
                                 dep = cen_d[:, ci]
                                 pc = o_f + dep[:, None] * d_f + lat
@@ -1335,9 +1335,11 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                     jj.append(j_)
                 st.jl_flat[tg[Cn], 0] = jj[0].numpy()
                 st.jl_flat[tg[Cn], 1] = jj[1].numpy()
+                stats["lat_nz_h"] = stats.get("lat_nz_h", 0) + int((jj[0] != 0).sum())
+                stats["lat_nz_v"] = stats.get("lat_nz_v", 0) + int((jj[1] != 0).sum())
                 pf = torch.zeros(B, 3, dtype=torch.float64)
                 pf[C] = (o_f[C] + depth[:, None] * d_f[C]
-                         + ql * (jj[0].double()[:, None] * eh[C] + jj[1].double()[:, None] * ev[C]))
+                         + ql_h * jj[0].double()[:, None] * eh[C] + ql_v * jj[1].double()[:, None] * ev[C])
                 vp = torch.zeros(B, 3, dtype=torch.float64)
                 for ax in range(3):                       # unreachable rays: the raw voxel at posq
                     if len(E):
@@ -1392,7 +1394,7 @@ def header_bytes(st: FrameState, magic: bytes = MAGIC) -> bytes:
 
 def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, lead: int | None = None,
            device=None, tol: float | None = None, ray_tau: float | None = None,
-           ray_lat: float = 0.012) -> tuple[bytes, dict]:
+           ray_lat: float = 0.012, ray_lat_v: float | None = None) -> tuple[bytes, dict]:
     """b: one frame from LatticeFrames (p, laser, u, th0, m, a, c). Returns the bitstream and statistics. free: the
     encoder's choices (HB-144; same decoder). device: see code_geometry (decode with the same device type). tol (m,
     HB-122): the encoder may send any voxel within tol of each point (Spindle's condition; same decoder). ray_tau (m,
@@ -1430,16 +1432,17 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
             code_steps(cd, u_list, counts)
     stats: dict = {"progress": "enc"}
     ray = None
-    if ray_tau is not None:                    # (tau, cell width, lateral step) as float32 side information
-        ray = tuple(float(np.float32(v)) for v in (ray_tau, 2.0 * math.sqrt(ray_tau ** 2 - 2.0 * (ray_lat / 2.0) ** 2),
-                                                   ray_lat))
+    if ray_tau is not None:                    # (tau, cell width, lateral steps h / v) as float32 side information
+        lv = ray_lat if ray_lat_v is None else ray_lat_v
+        wc = 2.0 * math.sqrt(ray_tau ** 2 - (ray_lat / 2.0) ** 2 - (lv / 2.0) ** 2)
+        ray = tuple(float(np.float32(v)) for v in (ray_tau, wc, ray_lat, lv))
     code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free, device=device, tol=tol, ray=ray)
     payload = cd.finish()
     if ray is None:
         head = header_bytes(st, b"LATN" if unit is not None else (b"LAT3" if lat3 else b"LAT2"))
     else:                                      # LATR: flags (bit 0: nuScenes - unit and return masks; bit 1: LAT3)
         flags = (1 if unit is not None else 0) | (2 if lat3 else 0)
-        head = header_bytes(st, b"LATR" + struct.pack("<B", flags)) + struct.pack("<fff", *ray)
+        head = header_bytes(st, b"LATR" + struct.pack("<B", flags)) + struct.pack("<ffff", *ray)
     stream = head + struct.pack("<I", len(payload)) + payload
     stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=len(p), lat3=lat3,
                  steps_lat2_bits=trial2.bits.get("steps"), steps_lat3_bits=trial3.bits.get("steps"),
@@ -1478,8 +1481,8 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
         off += 4
     ray = None
     if latr:
-        ray = tuple(float(v) for v in struct.unpack_from("<fff", stream, off))
-        off += 12
+        ray = tuple(float(v) for v in struct.unpack_from("<ffff", stream, off))
+        off += 16
     (n_pay,) = struct.unpack_from("<I", stream, off)
     off += 4
     cd = Dec(stream[off:off + n_pay])
