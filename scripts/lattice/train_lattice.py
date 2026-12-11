@@ -179,6 +179,7 @@ def main():
     ap.add_argument("--eval-only", action="store_true")
     ap.add_argument("--eval-tag", default="final", help="eval-only output: eval_<tag>.json (keeps eval_final.json)")
     ap.add_argument("--no-wandb", action="store_true")
+    ap.add_argument("--device", default="cuda", help="cpu for smoke tests while the GPU is busy")
     ap.add_argument("--set", nargs="*", default=[], help="overrides a.b=value (YAML values)")
     args = ap.parse_args()
     cfg = load_config(args.config)
@@ -196,7 +197,7 @@ def main():
     torch.manual_seed(seed)
     random.seed(seed)
     np.random.seed(seed)
-    device = "cuda"
+    device = args.device
     dcfg, tcfg = cfg["data"], cfg["train"]
     root = ROOT / dcfg.get("root", "data/semantickitti")
     if dcfg.get("dataset", "semantickitti") == "nuscenes":            # ADR-0016: keyframes of the official splits
