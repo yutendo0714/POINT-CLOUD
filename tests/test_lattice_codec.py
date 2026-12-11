@@ -164,3 +164,35 @@ def test_roundtrip_sectors(S, run="EXP-0191"):
     vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
     assert vox.shape == vin.shape and (vox == vin).all()
     assert stS["steps"] < st1["steps"] / (S / 2)
+
+
+def test_steps_cpp_identical():
+    """2026-12-11: the C++ step coders (src/pcc/coding/csrc/lattice_ac.cpp) write the same bytes as the Python
+    reference versions (LAT2, LAT3 on a whole KITTI scan; the nuScenes return mask) and decode them back."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate
+
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f])[0]])
+    laser = b["laser"].numpy()
+    K = int(laser.max()) + 1
+    idx = [np.where(laser == k)[0] for k in range(K)]
+    u_list = [b["u"].numpy()[ix].astype(np.int64) for ix in idx]
+    counts = [len(ix) for ix in idx]
+    th0 = np.array([b["th0"].numpy()[ix[0]] if len(ix) else 0.0 for ix in idx])
+    th0_q = codec.quant_side(th0, th0 * 0, th0 * 0)[0]
+    a0 = codec.start_units(th0_q)
+    f0 = codec.mask_offsets(th0_q.astype(np.float64) * codec.Q_TH0, codec.UNIT)   # a mask over 0.09-deg units
+    cases = [(codec.code_steps_py, codec.code_steps, ()), (codec.code_steps_xl_py, codec.code_steps_xl, (a0,)),
+             (codec.code_steps_mask_py, codec.code_steps_mask, (f0,))]
+    lim = [u[u < 600] for u in u_list]                         # the mask coder in Python is slow: a crop of the scan
+    for (py, cpp, extra), ul in zip(cases, (u_list, u_list, lim)):
+        cn = [len(u) for u in ul]
+        ep, ec = codec.Enc(), codec.Enc()
+        py(ep, ul, cn, *extra)
+        cpp(ec, ul, cn, *extra)
+        bp, bc = ep.finish(), ec.finish()
+        assert bp == bc
+        assert abs(ep.bits["steps"] - ec.bits["steps"]) < 1e-6 * ep.bits["steps"]
+        back = cpp(codec.Dec(bp), None, cn, *extra)
+        assert all(np.array_equal(x, y) for x, y in zip(ul, back))

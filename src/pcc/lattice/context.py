@@ -41,6 +41,19 @@ def tproxy(phi: torch.Tensor) -> torch.Tensor:
     return torch.remainder(phi - math.pi, TWO_PI) / TWO_PI - 0.5
 
 
+_CONST: dict = {}
+
+
+def _const(vals, dev, dtype=torch.int64) -> torch.Tensor:
+    """A small constant tensor on the device, cached: no host-to-device copy (and no synchronisation) per call - the real
+    codec calls build_context once per wavefront step (2026-12-11)."""
+    key = (tuple(vals), str(dev), dtype)
+    t = _CONST.get(key)
+    if t is None:
+        t = _CONST[key] = torch.tensor(list(vals), device=dev, dtype=dtype)
+    return t
+
+
 def undo_motion(m: torch.Tensor, p: torch.Tensor, dt: torch.Tensor | None = None,
                 tt: torch.Tensor | None = None) -> torch.Tensor:
     """m (N, 6) per point (v, w per sweep); time from the file azimuth of p itself (KITTI), shifted by dt (N,), or
@@ -59,7 +72,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins",
                   selfsim: bool = False, hyp: bool = False, temporal: int = 0, lateral: bool = False,
                   azpred: str = "median", return_internal: bool = False, split: str = "point",
-                  temporal_render: bool = False, sectors: int = 0) -> dict:
+                  temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -104,12 +117,23 @@ def build_context(b: dict, posq: float, prev: int = 4,
     shat, the predicted azimuth, and with target "voxseg" + lateral the decodable frame ray (o_f, d_f) and the spread
     of the azimuth offsets - what the decoder needs to enumerate the ray's voxels and build lat_f itself. Nothing
     else changes.
+    query (2026-12-11, the real codec): the features of the rows `query` (indices into b) only - the targets of a
+    wavefront step, whose local array holds mostly their decoded neighbours (~110 rows per target). The per-row
+    quantities of all rows (decoded positions, azimuths, the Kalman gains' cumulative sum) are computed as before; the
+    target side (predictors, slots, features, the ray) only for the query rows, and every output is per query row.
+    lat_f's previous-firing correction is taken from row r - 1 only if that row is in the query too (else its flag is
+    0): pass the targets' previous rows as well where lat_f is needed (the base model of HB-114). None: every row.
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
     dev = p.device
     ar = torch.arange(N, device=dev)
-    same = lambda j: (j >= 0) & (j < N) & (fid[j.clamp(0, N - 1)] == fid) & (laser[j.clamp(0, N - 1)] == laser)
+    full = query is None
+    q = ar if full else query.to(dev)                         # the rows whose features are computed
+    nq = q.shape[0]
+    T_ = (lambda x: x) if full else (lambda x: x[q])          # a per-row array at the query rows
+    fid_t, laser_t = T_(fid), T_(laser)
+    same = lambda j: (j >= 0) & (j < N) & (fid[j.clamp(0, N - 1)] == fid_t) & (laser[j.clamp(0, N - 1)] == laser_t)
 
     # decoded points (voxel centres) in the sensor frame
     vox = torch.round((p * 1000.0 + OFF_MM) / posq)
@@ -154,28 +178,31 @@ def build_context(b: dict, posq: float, prev: int = 4,
     if sectors and sectors > 1:
         sec = torch.floor(sectors * torch.remainder(nom - math.pi, 2 * math.pi) / (2 * math.pi)).long().clamp(0, sectors - 1)
 
+    pas_t, seq_t = T_(pas), T_(seq_in_pass)
+    sec_t = None if sec is None else T_(sec)
+
     def _before(jc):
-        return (pas[jc] < pas) | ((pas[jc] == pas) & ((laser[jc] < laser) |
-                                                     ((laser[jc] == laser) & (jc < ar) & seq_in_pass)))
+        return (pas[jc] < pas_t) | ((pas[jc] == pas_t) & ((laser[jc] < laser_t) |
+                                                         ((laser[jc] == laser_t) & (jc < q) & seq_t)))
 
     def before(jc):
         b_ = _before(jc)
-        return b_ if sec is None else b_ & (sec[jc] == sec)
+        return b_ if sec is None else b_ & (sec[jc] == sec_t)
 
     # (N, W) versions of same / before (2026-12-09: one call per slot block instead of one per slot; same values)
     def same2(J):
         JC = J.clamp(0, N - 1)
-        return (J >= 0) & (J < N) & (fid[JC] == fid[:, None]) & (laser[JC] == laser[:, None])
+        return (J >= 0) & (J < N) & (fid[JC] == fid_t[:, None]) & (laser[JC] == laser_t[:, None])
 
     def before2(JC):
-        pc, lc = pas[:, None], laser[:, None]
+        pc, lc = pas_t[:, None], laser_t[:, None]
         b_ = (pas[JC] < pc) | ((pas[JC] == pc) & ((laser[JC] < lc) |
-                                                  ((laser[JC] == lc) & (JC < ar[:, None]) & seq_in_pass[:, None])))
-        return b_ if sec is None else b_ & (sec[JC] == sec[:, None])
+                                                  ((laser[JC] == lc) & (JC < q[:, None]) & seq_t[:, None])))
+        return b_ if sec is None else b_ & (sec[JC] == sec_t[:, None])
 
     # predicted azimuth of each firing from the M decoded points of the laser nearest in firing order
     shifts = list(range(1, M + 1)) if order == "raster" else [s_ for k in range(1, M + 1) for s_ in (k, -k)][: 2 * M]
-    Jm = ar[:, None] - torch.tensor(shifts, device=dev)[None, :]
+    Jm = q[:, None] - _const(shifts, dev)[None, :]
     JmC = Jm.clamp(0, N - 1)
     okm = same2(Jm) & before2(JmC)
     vstack = torch.where(okm, off[JmC], torch.full_like(off[JmC], float("nan")))
@@ -190,15 +217,15 @@ def build_context(b: dict, posq: float, prev: int = 4,
         Kg = Pm / (Pm + Rk)                                                    # gain of each decoded return
         Cl = torch.cumsum(torch.log1p(-Kg.clamp(max=1 - 1e-9)), 0)
         Wk = 32
-        Jk = ar[:, None] - torch.arange(1, Wk + 1, device=dev)[None, :]
+        Jk = q[:, None] - torch.arange(1, Wk + 1, device=dev)[None, :]
         JkC = Jk.clamp(0, N - 1)
         okk = same2(Jk) & before2(JkC)
         # weight of return j for the prediction at ar: K_j * prod_{k = j+1}^{ar-1} (1 - K_k)
-        base = torch.where(ar >= 1, Cl[(ar - 1).clamp_min(0)], torch.zeros_like(Cl))
+        base = torch.where(q >= 1, Cl[(q - 1).clamp_min(0)], torch.zeros_like(T_(Cl)))
         Wt = torch.where(okk, Kg[JkC] * torch.exp(base[:, None] - Cl[JkC]), torch.zeros_like(Cl[JkC]))
         Vt = Wt * torch.where(okk, off[JkC], torch.zeros_like(off[JkC]))
-        num = torch.zeros_like(off)
-        den = torch.zeros_like(off)
+        num = torch.zeros_like(T_(off))
+        den = torch.zeros_like(T_(off))
         for t_ in range(Wk):                                   # the original order of the sums (bit-identical)
             num = num + Vt[:, t_]
             den = den + Wt[:, t_]
@@ -207,15 +234,19 @@ def build_context(b: dict, posq: float, prev: int = 4,
     # without a decoded earlier return of the laser: the nominal azimuth (side information). Before 2026-12-11 this was
     # th0, the laser's start azimuth - the same value for the first return (u = 0), the only such return without
     # sectors; at a sector's first returns (HB-151) th0 pointed the ray to the wrong azimuth (+7 bits per point)
-    th_pred = torch.where(torch.stack(oks, 1).any(1), med + unit * u, nom)
+    unit_t = T_(unit) if torch.is_tensor(unit) else unit
+    th_pred = torch.where(torch.stack(oks, 1).any(1), med + unit_t * T_(u), T_(nom))
 
     # target ray (sensor frame) and the symbol
-    a, c = b["a"], b["c"]
+    a, c = T_(b["a"]), T_(b["c"])
     d = torch.stack([torch.cos(th_pred), torch.sin(th_pred), a], 1)
     d = d / d.norm(dim=1, keepdim=True)
     o = torch.zeros_like(d)
     o[:, 2] = c
-    qt = undo_motion(b["m"], p, dtp, ttp)                        # true point in the sensor frame (target only)
+    p_t, m_t = T_(p), T_(b["m"])
+    dtp_t = None if dtp is None else T_(dtp)
+    ttp_t = None if ttp is None else T_(ttp)
+    qt = undo_motion(m_t, p_t, dtp_t, ttp_t)                     # true point in the sensor frame (target only)
     s_true = ((qt - o) * d).sum(1).clamp_min(0.05)
     dr = (posq / 1000.0) / d.abs().sum(1)
     e = torch.round(s_true / dr)
@@ -223,23 +254,24 @@ def build_context(b: dict, posq: float, prev: int = 4,
     # slots; a neighbour counts only if decoded before the target
     idx, val, kind = [], [], []
     if prev:
-        Jp = ar[:, None] - torch.arange(1, prev + 1, device=dev)[None, :]
+        Jp = q[:, None] - torch.arange(1, prev + 1, device=dev)[None, :]
         JpC = Jp.clamp_min(0)
         idx += list(JpC.unbind(1))
         val += list((same2(Jp) & before2(JpC)).unbind(1))
         kind += [0] * prev
     for k in range(1, nxt + 1):
-        j = ar + k
+        j = q + k
         jc = j.clamp(0, N - 1)
         idx.append(jc)
         val.append(same(j) & before(jc))
         kind.append(100)                                          # same laser, next firing
     key = fid.double() * 1000.0 + laser.double() * 10.0 + nom
     for o_, offs in rows_above:
-        j0 = torch.searchsorted(key, fid.double() * 1000.0 + (laser - o_).double() * 10.0 + th_pred)
-        Jr = j0[:, None] + torch.tensor(list(offs), device=dev, dtype=j0.dtype)[None, :]
+        j0 = torch.searchsorted(key, fid_t.double() * 1000.0 + (laser_t - o_).double() * 10.0 + th_pred)
+        Jr = j0[:, None] + _const(offs, dev, j0.dtype)[None, :]
         JrC = Jr.clamp(0, N - 1)
-        okr_ = (Jr >= 0) & (Jr < N) & (fid[JrC] == fid[:, None]) & (laser[JrC] == (laser - o_)[:, None]) & before2(JrC)
+        okr_ = ((Jr >= 0) & (Jr < N) & (fid[JrC] == fid_t[:, None]) & (laser[JrC] == (laser_t - o_)[:, None])
+                & before2(JrC))
         idx += list(JrC.unbind(1))
         val += list(okr_.unbind(1))
         kind += [o_] * len(offs)
@@ -280,11 +312,11 @@ def build_context(b: dict, posq: float, prev: int = 4,
             kpp = fpp.double() * 1000.0 + lpp.double() * 10.0 + azpp
             srt = torch.argsort(kpp)
             ks = kpp[srt]
-            j0 = torch.searchsorted(ks, fid.double() * 1000.0 + laser.double() * 10.0 + th_pred)
+            j0 = torch.searchsorted(ks, fid_t.double() * 1000.0 + laser_t.double() * 10.0 + th_pred)
             for a_ in range(-(temporal // 2), temporal - temporal // 2):
                 j = (j0 + a_).clamp(0, Np - 1)
                 jj = srt[j]
-                okt = (fpp[jj] == fid) & (lpp[jj] == laser) & ((azpp[jj] - th_pred).abs() < 4 * UNIT)
+                okt = (fpp[jj] == fid_t) & (lpp[jj] == laser_t) & ((azpp[jj] - th_pred).abs() < 4 * UNIT)
                 idx.append(N + jj)
                 val.append(okt)
                 kind.append(200)
@@ -292,12 +324,12 @@ def build_context(b: dict, posq: float, prev: int = 4,
             thd_all = torch.cat([thd, azpp])
         else:
             for _ in range(temporal):
-                idx.append(torch.zeros_like(ar))
-                val.append(torch.zeros_like(laser, dtype=torch.bool))
+                idx.append(torch.zeros_like(q))
+                val.append(torch.zeros_like(laser_t, dtype=torch.bool))
                 kind.append(200)
     nb = torch.stack(idx, 1)
     ok = torch.stack(val, 1)
-    kind = torch.tensor(kind, device=dev)
+    kind_l = list(kind)                                           # host copy: the column groups without a sync
 
     rel = qd_all[nb] - o[:, None, :]                              # neighbours relative to the target ray's apex
     s_nb = (rel * d[:, None, :]).sum(2).clamp_min(0.05)          # position projected on the target ray
@@ -309,15 +341,15 @@ def build_context(b: dict, posq: float, prev: int = 4,
 
     # base prediction: LOCO-I median of L (previous firing), U (nearest of the nearest decoded row: |o| = 1, else 2),
     # UL (that row's point nearest to L)
-    prev_cols = (kind == 0).nonzero().flatten()
-    firstL = torch.where(ok[:, prev_cols], torch.arange(len(prev_cols), device=dev)[None].expand(N, -1),
-                         torch.full((N, len(prev_cols)), 10**6, device=dev)).min(1).values
+    prev_cols = _const([i_ for i_, k_ in enumerate(kind_l) if k_ == 0], dev)
+    firstL = torch.where(ok[:, prev_cols], _const(range(len(prev_cols)), dev)[None].expand(nq, -1),
+                         torch.full((nq, len(prev_cols)), 10**6, device=dev)).min(1).values
     L_ok = firstL < 10**6
     Lcol = prev_cols[firstL.clamp(max=len(prev_cols) - 1)]
     sL = s_nb.gather(1, Lcol[:, None])[:, 0]
     iL = Lcol                                                       # column of L (for UL)
-    near_rows = (kind.abs() == 1).nonzero().flatten()
-    far_rows = (kind.abs() == 2).nonzero().flatten()
+    near_rows = _const([i_ for i_, k_ in enumerate(kind_l) if abs(k_) == 1], dev)
+    far_rows = _const([i_ for i_, k_ in enumerate(kind_l) if abs(k_) == 2], dev)
     row1 = near_rows if len(near_rows) else far_rows
     if len(row1):
         okr = ok[:, row1]
@@ -341,7 +373,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
     else:
         shat = torch.where(L_ok, sL, torch.full_like(sL, 10.0))
     if nxt > 0:                                                    # interpolation along the chain
-        ncol = (kind == 100).nonzero().flatten()[0]
+        ncol = [i_ for i_, k_ in enumerate(kind_l) if k_ == 100][0]
         both = ok[:, 0] & ok[:, ncol]
         shat = torch.where(both, 0.5 * (s_nb[:, 0] + s_nb[:, ncol]), shat)
     lshat = torch.log(shat)
@@ -355,7 +387,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
     ], 2) * ok[..., None].double()
     gl = [lshat / 4.0, torch.full_like(lshat, math.log2(posq) / 6.0), torch.sin(th_pred), torch.cos(th_pred), a * 3.0]
     if order != "raster":
-        gl.append(pas.double())
+        gl.append(pas_t.double())
     if planes:
         PL1, PL2 = qd[nb[:, 0]], qd[nb[:, 1]]
         have_rows = len(row1) > 0
@@ -373,15 +405,15 @@ def build_context(b: dict, posq: float, prev: int = 4,
         rdd = qd.norm(dim=1)                                       # decoded distance from the sensor (decodable)
         def sm(j):                                                 # an earlier return of the laser, same sector
             jc_ = j.clamp(0, N - 1)
-            r_ = (j >= 0) & (j < N) & (fid[jc_] == fid) & (laser[jc_] == laser)
-            return r_ if sec is None else r_ & (sec[jc_] == sec)
-        hist = torch.stack([rdd[(ar - 1 - t_).clamp_min(0)] for t_ in range(D)], 1)
-        okh = torch.stack([sm(ar - 1 - t_) for t_ in range(D)], 1).all(1)
+            r_ = (j >= 0) & (j < N) & (fid[jc_] == fid_t) & (laser[jc_] == laser_t)
+            return r_ if sec is None else r_ & (sec[jc_] == sec_t)
+        hist = torch.stack([rdd[(q - 1 - t_).clamp_min(0)] for t_ in range(D)], 1)
+        okh = torch.stack([sm(q - 1 - t_) for t_ in range(D)], 1).all(1)
         tmpl = hist - hist[:, :1]
-        best = torch.full_like(rdd, float("inf"))
-        inc = torch.zeros_like(rdd)
+        best = torch.full_like(T_(rdd), float("inf"))
+        inc = torch.zeros_like(T_(rdd))
         for s_ in range(2, 66):
-            cj = ar - s_
+            cj = q - s_
             okc = sm(cj) & sm(cj - D) & okh
             cjc = cj.clamp_min(0)
             th_ = torch.stack([rdd[(cjc - 1 - t_).clamp_min(0)] for t_ in range(D)], 1)
@@ -438,21 +470,21 @@ def build_context(b: dict, posq: float, prev: int = 4,
             # two differ by the lateral offset only; EXP-0151 / 0152 used the true point's azimuth - no effect on the
             # model's inputs, a negligible one on the segment boundaries)
             xs = o + shat[:, None] * d
-            t0 = tproxy(torch.atan2(xs[:, 1], xs[:, 0]))[:, None] + (0.0 if dtp is None else dtp[:, None])
-            xf0 = rot_apply(t0 * b["m"][:, 3:6], xs) + t0 * b["m"][:, 0:3]
-            t_ = tproxy(torch.atan2(xf0[:, 1], xf0[:, 0]))[:, None] + (0.0 if dtp is None else dtp[:, None])
-            if ttp is not None:
-                t_ = ttp[:, None]
+            t0 = tproxy(torch.atan2(xs[:, 1], xs[:, 0]))[:, None] + (0.0 if dtp_t is None else dtp_t[:, None])
+            xf0 = rot_apply(t0 * m_t[:, 3:6], xs) + t0 * m_t[:, 0:3]
+            t_ = tproxy(torch.atan2(xf0[:, 1], xf0[:, 0]))[:, None] + (0.0 if dtp_t is None else dtp_t[:, None])
+            if ttp_t is not None:
+                t_ = ttp_t[:, None]
         else:
-            t_ = tproxy(torch.atan2(p[:, 1], p[:, 0]))[:, None] + (0.0 if dtp is None else dtp[:, None])
-        rv_ = t_ * b["m"][:, 3:6]
-        o_f = rot_apply(rv_, o) + t_ * b["m"][:, 0:3]
+            t_ = tproxy(torch.atan2(p_t[:, 1], p_t[:, 0]))[:, None] + (0.0 if dtp_t is None else dtp_t[:, None])
+        rv_ = t_ * m_t[:, 3:6]
+        o_f = rot_apply(rv_, o) + t_ * m_t[:, 0:3]
         d_f = rot_apply(rv_, d)
         # split (HB-145, 2026-12-10): which ray voxel carries the point. "point": the true point's projection on the ray
         # (EXP-0161 - 0182) - it depends on the point's position inside its voxel, which the decoder never sees, so the
         # (ray voxel, lateral correction) pair of one voxel varies with sub-voxel noise; "center": the voxel centre's
         # projection - one pair per voxel
-        pt = p if split == "point" else (torch.round((p * 1000.0 + OFF_MM) / posq) * posq - OFF_MM) / 1000.0
+        pt = p_t if split == "point" else (torch.round((p_t * 1000.0 + OFF_MM) / posq) * posq - OFF_MM) / 1000.0
         s_f = ((pt - o_f) * d_f).sum(1)
         vp = torch.round(((o_f + s_f[:, None] * d_f) * 1000.0 + OFF_MM) / posq)
         vlo = (vp * posq - posq / 2 - OFF_MM) / 1000.0
@@ -464,15 +496,23 @@ def build_context(b: dict, posq: float, prev: int = 4,
         hi = torch.log(tout_v.clamp_min(2e-4))
         hi = torch.maximum(hi, lo + 1e-9)
         if lateral:
-            vt = torch.round((p * 1000.0 + OFF_MM) / posq)
+            vt = torch.round((p_t * 1000.0 + OFF_MM) / posq)
             dvox = vt - vp
             lat_esc = (dvox.abs() > 7).any(1)                            # rare (|correction| > 7 voxels on an axis)
             lat_cls = (dvox.clamp(-7, 7) + 7).long()                      # (N, 3), 15 classes per axis
             mid = o_f + (0.5 * (tin_v + tout_v))[:, None] * d_f
             frac = ((mid * 1000.0 + OFF_MM) / posq - vp).clamp(-1, 1)
-            j1 = (ar - 1).clamp_min(0)
-            okp = same(ar - 1) & before(j1)
-            dprev = torch.where(okp[:, None], dvox[j1].clamp(-1, 1), torch.zeros_like(dvox))
+            if full:
+                j1 = (ar - 1).clamp_min(0)
+                okp = same(ar - 1) & before(j1)
+                dprev = torch.where(okp[:, None], dvox[j1].clamp(-1, 1), torch.zeros_like(dvox))
+            else:                                  # row r - 1's correction if that row is in the query (see above)
+                lut = torch.full((N,), -1, dtype=torch.int64, device=dev)
+                lut[q] = torch.arange(nq, device=dev)
+                j1 = (q - 1).clamp_min(0)
+                jq = lut[j1]
+                okp = same(q - 1) & before(j1) & (jq >= 0)
+                dprev = torch.where(okp[:, None], dvox[jq.clamp_min(0)].clamp(-1, 1), torch.zeros_like(dvox))
             spread = torch.nanmedian((vstack - med[:, None]).abs(), dim=1).values
             spread = torch.nan_to_num(spread / UNIT, nan=1.0).clamp(0, 4)   # in 0.09-deg units on both datasets
             smid = (0.5 * (tin_v + tout_v)).clamp_min(0.5)                # the decoded voxel's segment (not s_f)
@@ -487,7 +527,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
         internal = dict(o=o, d=d, shat=shat, th_pred=th_pred)
         if target == "voxseg" and lateral:
             internal.update(o_f=o_f, d_f=d_f, spread=spread)
-    out = dict(f_slot=f_slot.float(), f_glob=f_glob.float(), laser=laser, lrhat=lshat, lo=lo, hi=hi, n=N,
+    out = dict(f_slot=f_slot.float(), f_glob=f_glob.float(), laser=laser_t, lrhat=lshat, lo=lo, hi=hi, n=N,
                ls_nb=ls_nb, ok=ok, nb=nb, th_err=wrap_pi(th_pred - torch.atan2(qt[:, 1], qt[:, 0])))
     if hyp:
         out["ls_hyp"], out["ok_hyp"] = ls_hyp, ok_hyp

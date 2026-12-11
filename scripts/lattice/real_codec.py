@@ -44,6 +44,7 @@ def main():
     ap.add_argument("--lead", type=int, default=None, help="rows-above lead of the wavefront (default WIN = 18)")
     ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti",
                     help="nuscenes (ADR-0016): --seqs is the split (val / test), --stride over its keyframes")
+    ap.add_argument("--device", default=None, help="context / trunk / mixture device (e.g. cuda; decode on the same)")
     ap.add_argument("--decode-first", type=int, default=None,
                     help="decode (and check losslessness) only the first N frames of each rate (encode-only after)")
     args = ap.parse_args()
@@ -81,16 +82,16 @@ def main():
                     ctx_e = with_feedback(ctx_e, fb, b, q, kw)
                 est = model(ctx_e).double()
                 est_range, est_lat = (x.sum().item() for x in model.last_parts)
-            stream, se = codec.encode(model, kw, b, q, fb, free=args.free, lead=args.lead)
+            stream, se = codec.encode(model, kw, b, q, fb, free=args.free, lead=args.lead, device=args.device)
             if args.decode_first is None or fi < args.decode_first:
-                vox, sd = codec.decode(model, kw, stream, fb, lead=args.lead)
+                vox, sd = codec.decode(model, kw, stream, fb, lead=args.lead, device=args.device)
                 vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
                 vout = np.unique(vox, axis=0)
                 lossless = vin.shape == vout.shape and bool((vin == vout).all())
             else:
                 sd, lossless = {"dec_s": None}, None
             n = se["n"]
-            r = dict(run=args.run, sectors=args.sectors, lead=args.lead, frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n,
+            r = dict(run=args.run, sectors=args.sectors, lead=args.lead, device=args.device, frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n,
                      lossless=lossless,
                      bpp=8.0 * se["bytes"] / n,
                      lat3=se.get("lat3"), escapes=se.get("escapes", 0),
