@@ -24,6 +24,7 @@
 | 0198 / 0199 | AnyPcc を nuScenes の train で微調整（公式の重みから 10,000 step、スキャン全体、fp16）。円錐なし（学習し直した比較の基準）/ 円錐あり（私たち） | 微調整の対 |
 | 0200 | 素の ELiC（A）を nuScenes の train の場面の点でゼロから学習（EXP-0064 と同じ設定） | 学習 |
 | 0201 | ELiC の公式の重み（SemanticKITTI）と 0200 の、val / test の見積もり | 評価 |
+| （0196 の後） | 2 つ目の評価の条件（Spindle の条件: 点ごとの誤差 2 cm 以内、全点、順を保つ。[ANA-0021](../analysis/ANA-0021_spindle_condition.md)）: 格子 0196 の test 301 キーフレームで posQ 16 / 23（`scripts/analysis/spindle_protocol.py --dataset nuscenes --split test --stride 20`）。Spindle の Table 3（test 300 キーフレーム、3.77 bpp、学習版 3.37）と比べる。点の順を戻すレーザーごとの補正（4 bit × 32 本）を含める | 評価（test を一度） |
 
 ## 結果
 （学習の後に書く）
