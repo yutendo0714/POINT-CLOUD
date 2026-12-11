@@ -1,0 +1,7 @@
+base: configs/lattice/EXP-0196_lattice_nusc_center.yaml
+exp_id: EXP-0205
+description: "ADR-0016: the intra combination of EXP-0192 on nuScenes - EXP-0196 (0191's model trained on nuScenes train keyframes, voxel-centre split) + the physical hypotheses as anchored components (HB-115) + the neighbours' surprise (HB-114, decodable) under the nuScenes-trained 0196 (as 0192 used the dev-trained 0143 on KITTI). Same seed, data order and budget as 0196; evaluated on val every 20th keyframe (decisions), test once later."
+tags: [ADR-0016, nuscenes, lattice, HB-114, HB-115, HB-145]
+model:
+  hyp: true
+  fb_base: EXP-0196
