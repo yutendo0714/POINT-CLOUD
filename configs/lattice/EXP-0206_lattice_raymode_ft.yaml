@@ -1,0 +1,17 @@
+base: configs/lattice/EXP-0192_lattice_test_combo_center.yaml
+exp_id: EXP-0206
+description: "HB-122 (Spindle's condition, ANA-0021): EXP-0192 fine-tuned for the ray mode - during training the decoded side reads positions off the true points as the ray mode reconstructs them (uniform +-18 mm along the sensor ray = half the depth cell, +-6 mm horizontally across it = half the lateral step), the targets stay the true points; posQ 16 only (the ray mode's context grid), 10,000 steps from 0192's weights. Compared with 0192 by the real ray-mode coder on the 45 test frames (every 500th scan of 11-21)."
+tags: [HB-122, lattice, ray-mode, fine-tune]
+model:
+  init_from: EXP-0192
+train:
+  max_steps: 10000
+  lr: 2.0e-4
+  warmup: 200
+  posq: [16]
+  val_every: 10000
+  ctx_noise:
+    radial: 0.018
+    lateral: 0.006
+val:
+  posq: [16]

@@ -126,6 +126,18 @@ def with_feedback(ctx: dict, fb, batch: dict | None = None, q: float | None = No
     return ctx
 
 
+def ctx_noise(p: torch.Tensor, ncfg: dict, gen: torch.Generator) -> torch.Tensor:
+    """HB-122 ray mode (2026-12-11): the decoder's positions of the points, as the ray mode places them - off the true
+    point by up to +-radial (m) along the sensor ray and +-lateral (m) horizontally across it, uniformly."""
+    r = p.norm(dim=1, keepdim=True).clamp_min(1e-6)
+    u = p / r
+    eh = torch.stack([-u[:, 1], u[:, 0], torch.zeros_like(u[:, 0])], 1)
+    eh = eh / eh.norm(dim=1, keepdim=True).clamp_min(1e-9)
+    a = (torch.rand(p.shape[0], 1, generator=gen, device=p.device, dtype=p.dtype) * 2 - 1) * float(ncfg.get("radial", 0.0))
+    b = (torch.rand(p.shape[0], 1, generator=gen, device=p.device, dtype=p.dtype) * 2 - 1) * float(ncfg.get("lateral", 0.0))
+    return p + a * u + b * eh
+
+
 def frames_for(files: list[str], ctx_kw: dict):
     """The lattice dataset of the files: KITTI (LatticeFrames) or nuScenes keyframes (ADR-0016,
     pcc.lattice.data_nuscenes: mirrored, laser 0 = the highest ring, side-information times)."""
@@ -205,6 +217,10 @@ def main():
         val_files = val_files[: int(dcfg.get("val_max_frames", 200))]
         ana_files = lidar.semantickitti_files(root, ["08"], 400)[:10]      # the 10 frames of ANA-0009 / ANA-0010
     model, ctx_kw = make_model(cfg["model"])
+    if cfg["model"].get("init_from") and not args.eval_only:     # fine-tuning (2026-12-11)
+        src = ROOT / "outputs/runs" / str(cfg["model"]["init_from"]) / "ckpt_final.pt"
+        model.load_state_dict(torch.load(src, map_location="cpu")["model"])
+        print(f"[lattice] initialised from {src}", flush=True)
     model.to(device)
     fb = None
     if cfg["model"].get("fb_base"):
@@ -237,6 +253,9 @@ def main():
         opt, lambda s: min(1.0, (s + 1) / warm) * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * min(s, max_steps) / max_steps))))
     posq_train = [float(q) for q in tcfg.get("posq", [4, 16, 64])]
     prng = random.Random(seed + 1)
+    noise_cfg = tcfg.get("ctx_noise")
+    gnoise = torch.Generator(device=device)
+    gnoise.manual_seed(seed + 2)
     log_every, val_every = int(tcfg.get("log_every", 100)), int(tcfg.get("val_every", 5000))
     ema = {}
     step, t0 = 0, time.time()
@@ -246,6 +265,8 @@ def main():
         for batch in loader:
             q = prng.choice(posq_train)
             bd = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+            if noise_cfg:                                        # HB-122 ray mode: decoded positions off the true ones
+                bd["p_dec"] = ctx_noise(bd["p"], noise_cfg, gnoise)
             ctx = with_feedback(build_context(bd, q, **ctx_kw), fb, bd, q, ctx_kw)
             bits = model(ctx)
             loss = bits.mean()

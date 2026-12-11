@@ -135,8 +135,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
     fid_t, laser_t = T_(fid), T_(laser)
     same = lambda j: (j >= 0) & (j < N) & (fid[j.clamp(0, N - 1)] == fid_t) & (laser[j.clamp(0, N - 1)] == laser_t)
 
-    # decoded points (voxel centres) in the sensor frame
-    vox = torch.round((p * 1000.0 + OFF_MM) / posq)
+    # decoded points (voxel centres) in the sensor frame. b["p_dec"] (2026-12-11, training for the ray mode, HB-122):
+    # the decoded side reads these positions instead of the true ones (the targets stay the true points)
+    pdec = b["p_dec"] if "p_dec" in b else p
+    vox = torch.round((pdec * 1000.0 + OFF_MM) / posq)
     cen = (vox * posq - OFF_MM) / 1000.0
     dtp = b.get("dt")                                          # per point time shift, None on KITTI
     ttp = b.get("tt")                                          # per point time from side information (nuScenes)
