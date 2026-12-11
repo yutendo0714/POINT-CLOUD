@@ -27,6 +27,8 @@ EXP-0180 lattice configs/lattice/EXP-0180_lattice_dyadic2.yaml
 EXP-0188 cmd scripts/exp/jobs/EXP-0188_anypcc_cone_prev_both.sh
 EXP-0190 cmd scripts/exp/jobs/EXP-0190_anypcc_cone512.sh
 EXP-0195 lattice configs/lattice/EXP-0195_lattice_test_sectors8.yaml
+EXP-0202 cmd scripts/exp/jobs/EXP-0202_anypcc_cone512_10k.sh
+EXP-0203 cmd scripts/exp/jobs/EXP-0203_anypcc_cone512_prevboth_10k.sh
 EXP-0194 lattice configs/lattice/EXP-0194_lattice_test_inter_render.yaml
 EXP-0200 small configs/experiments/EXP-0200_nusc_A_elic_scene.yaml
 EXP-0196 lattice configs/lattice/EXP-0196_lattice_nusc_center.yaml
