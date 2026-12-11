@@ -85,6 +85,7 @@ def main():
     ap.add_argument("--tol", type=float, default=None, help="HB-122: the real encoder's tolerance (m), e.g. 0.02")
     ap.add_argument("--ray-tau", type=float, default=None, help="HB-122 ray mode (stream LATR): points on their rays")
     ap.add_argument("--skip-est", action="store_true", help="only the real coder (with --roundtrip)")
+    ap.add_argument("--decode-first", type=int, default=None, help="decode only the first N roundtrip frames")
     ap.add_argument("--roundtrip", type=int, default=0,
                     help="also encode and decode the first N frames with the real coder (CPU): the decoded voxels in "
                          "order against the file's points (order, count, maximum error) and the real bits")
@@ -122,8 +123,17 @@ def main():
             if i < a.roundtrip:
                 for q in a.posq:
                     stream, se = codec.encode(mcpu, kw, b, q, fbc, tol=a.tol, ray_tau=a.ray_tau)
-                    vox, sd = codec.decode(mcpu, kw, stream, fbc)
                     p0 = b["p"].numpy()
+                    if a.decode_first is not None and i >= a.decode_first:
+                        row[f"real_q{q:g}"] = dict(bpp=8.0 * se["bytes"] / n, decoded=False, tol=a.tol, ray_tau=a.ray_tau,
+                                                   cells=se.get("cells", 0), enc_s=se["enc_s"],
+                                                   steps_bpp=se["est_bits"].get("steps", 0.0) / n,
+                                                   range_bpp=se["est_bits"].get("range", 0.0) / n,
+                                                   cells_bpp=se["est_bits"].get("cells", 0.0) / n,
+                                                   lateral_bpp=se["est_bits"].get("lateral", 0.0) / n)
+                        print("roundtrip", files[i], q, row[f"real_q{q:g}"], flush=True)
+                        continue
+                    vox, sd = codec.decode(mcpu, kw, stream, fbc)
                     vin = np.round((p0 * 1000.0 + OFF_MM) / q).astype(np.int64)
                     if a.ray_tau is not None:                       # LATR: decoded positions
                         same = False
