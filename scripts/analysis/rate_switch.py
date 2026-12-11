@@ -46,6 +46,9 @@ def main():
     ap.add_argument("--lattice-scale", default=None,
                     help="per-rate factors on the lattice's bpp (posQ 4..64), e.g. the encoder's symbol choices (HB-144) "
                          "measured on a sample of frames with the real encoder - an approximation, label it so")
+    ap.add_argument("--anchor-json", default=None,
+                    help="G-PCC per-frame json (gpcc_predgeom.py) as one more baseline; frames limited to those in it")
+    ap.add_argument("--anchor-mode", default="oct1")
     ap.add_argument("--octree-is-real", action="store_true",
                     help="--octree-json holds real bitstreams with side information (EXP-0184r): no scaling, no side added")
     args = ap.parse_args()
@@ -72,6 +75,12 @@ def main():
     octd = {(key(f), int(q)): b + side_oct for f, q, b in zip(oct_["file"], oct_["posq"], oct_["bpp"])}
     elicd = {(key(f), int(q)): b for f, q, b in zip(elic["file"], elic["posq"], elic["bpp"])}
     frames = sorted(side)
+    gd = None
+    if args.anchor_json:                       # e.g. the best G-PCC octree (IDCM 1, EXP-0168), possibly partial
+        gj = json.loads((ROOT / args.anchor_json).read_text())
+        gd = {(key(r["file"]), int(r["posq"])): r["bpp"] for r in gj if r.get("mode") == args.anchor_mode and "bpp" in r}
+        frames = [f for f in frames if all((f, q) in gd for q in RATES)]
+        print(f"frames with the anchor at every rate: {len(frames)}")
     lsc = dict(zip(RATES, [float(x) for x in args.lattice_scale.split(",")])) if args.lattice_scale else {q: 1.0 for q in RATES}
     rows = []
     for q in RATES:
@@ -79,12 +88,16 @@ def main():
         O = np.array([octd[(f, q)] for f in frames])
         E = np.array([elicd[(f, q)] for f in frames])
         AP = np.array([anyd[(f, q)] for f in frames])
-        rows.append(dict(posq=q, frames=len(frames), elic=E.mean(), anypcc=AP.mean(), lattice=L.mean(), octree=O.mean(),
-                         per_rate=min(L.mean(), O.mean()), per_frame=np.minimum(L, O).mean() + 1.0 / 120000,
-                         lattice_share=float((L < O).mean())))
+        row = dict(posq=q, frames=len(frames), elic=E.mean(), anypcc=AP.mean(), lattice=L.mean(), octree=O.mean(),
+                   per_rate=min(L.mean(), O.mean()), per_frame=np.minimum(L, O).mean() + 1.0 / 120000,
+                   lattice_share=float((L < O).mean()))
+        if gd is not None:
+            row["gpcc"] = np.mean([gd[(f, q)] for f in frames])
+        rows.append(row)
     df = pd.DataFrame(rows)
-    for c in ("anypcc", "lattice", "octree", "per_rate", "per_frame"):
-        for base in ("elic", "anypcc"):
+    bases = ("elic", "anypcc") + (("gpcc",) if gd is not None else ())
+    for c in ("anypcc", "lattice", "octree", "per_rate", "per_frame") + (("elic",) if gd is not None else ()):
+        for base in bases:
             if c == base:
                 continue
             r = df[c] / df[base]
