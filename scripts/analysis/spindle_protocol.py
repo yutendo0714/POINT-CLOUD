@@ -59,7 +59,9 @@ def step_bits(b: dict) -> tuple[float, float, str]:
         unit = float(np.float32(b["unit"].numpy()[0]))
         e = codec.Enc()
         codec.code_steps_mask(e, u_list, counts, codec.mask_offsets(th0_q.astype(np.float64) * codec.Q_TH0, unit))
-        return e.bits["steps"], 8.0 * (head + 4), "mask"
+        # the file order (firing-major, ring-minor) needs each laser's absolute first firing: the decoder's estimate
+        # (mask_offsets) is off by -2..+3 (ANA-0021), so 4 bits per laser of correction are counted
+        return e.bits["steps"], 8.0 * (head + 4) + 4.0 * K, "mask"
     e2, e3 = codec.Enc(), codec.Enc()
     codec.code_steps(e2, u_list, counts)
     codec.code_steps_xl(e3, u_list, counts, codec.start_units(th0_q))
