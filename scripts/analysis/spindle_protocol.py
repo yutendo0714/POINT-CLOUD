@@ -79,6 +79,7 @@ def main():
     ap.add_argument("--split", default="test")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--part", default=None, help="k/n: every n-th file from the k-th (parallel processes)")
     ap.add_argument("--out", default=None)
     ap.add_argument("--seqs", nargs="+", default=None, help="kitti: these sequences (with --offset) instead of the split")
     ap.add_argument("--offset", type=int, default=0)
@@ -103,6 +104,9 @@ def main():
         files = [str(f) for f in lidar.semantickitti_files(ROOT / "data" / "semantickitti",
                                                             a.seqs or resolve_seqs(a.split), a.stride, a.offset)]
     files = files[: a.limit] if a.limit else files
+    if a.part:
+        k_, n_ = (int(x) for x in a.part.split("/"))
+        files = files[k_::n_]
     ds = frames_for(files, kw)
     rows = []
     mcpu, fbc = model, fb                                  # the real coder runs on the CPU
