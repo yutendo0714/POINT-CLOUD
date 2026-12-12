@@ -1,0 +1,17 @@
+base: configs/lattice/EXP-0205_lattice_nusc_combo.yaml
+exp_id: EXP-0207
+description: "HB-122 / ADR-0017 on nuScenes: EXP-0205 (the nuScenes intra combination) fine-tuned for the ray mode as EXP-0206 did on KITTI (-0.85% on the 45 KITTI test frames) - during training the decoded side reads positions off the true points by the ray mode's quantisation (uniform +-18 mm along the sensor ray, +-6 mm horizontally across it), the targets stay the true points; posQ 16 only, 10,000 steps from 0205's weights. Compared with 0205 by the real ray-mode coder on val (every 60th keyframe)."
+tags: [HB-122, ADR-0017, nuscenes, lattice, ray-mode, fine-tune]
+model:
+  init_from: EXP-0205
+train:
+  max_steps: 10000
+  lr: 2.0e-4
+  warmup: 200
+  posq: [16]
+  val_every: 10000
+  ctx_noise:
+    radial: 0.018
+    lateral: 0.006
+val:
+  posq: [16]
