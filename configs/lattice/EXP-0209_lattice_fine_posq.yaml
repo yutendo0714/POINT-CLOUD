@@ -1,0 +1,14 @@
+base: configs/lattice/EXP-0192_lattice_test_combo_center.yaml
+exp_id: EXP-0209
+description: "Fine precision (2026-12-13): the voxel-lossless condition at posQ 1 and 2 mm (the sensor's own precision; the octree methods' hardest rates, the lattice's strongest side). EXP-0192 (the intra system lattice, trained at posQ 4-64) fine-tuned 10,000 steps at posQ 1 / 2 / 4 from its weights; evaluated on the test protocol (11-21, 2,045 frames) at posQ 1 / 2 / 4. Baselines at the same rates: EXP-0210 (ELiC official, AnyPcc official, our octree 0202 / 0203) and the G-PCC octree (EXP-0168, IDCM 1)."
+tags: [lattice, fine-precision, test-protocol, fine-tune]
+model:
+  init_from: EXP-0192
+train:
+  max_steps: 10000
+  lr: 2.0e-4
+  warmup: 200
+  posq: [1, 2, 4]
+  val_every: 10000
+val:
+  posq: [1, 2, 4]

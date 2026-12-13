@@ -1,3 +1,5 @@
 # 2026-12-12 queue (scripts/exp/queue_file.sh): id kind config
 EXP-0207 lattice configs/lattice/EXP-0207_lattice_nusc_raymode_ft.yaml
 EXP-0208 lattice configs/lattice/EXP-0208_lattice_test_wide56.yaml
+EXP-0209 lattice configs/lattice/EXP-0209_lattice_fine_posq.yaml
+EXP-0210 cmd scripts/exp/jobs/EXP-0210_fine_posq_baselines.sh
