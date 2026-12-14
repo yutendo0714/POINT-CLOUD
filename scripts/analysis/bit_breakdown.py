@@ -20,7 +20,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
 from pcc.data import lidar  # noqa: E402
-from pcc.engine.train import resolve_seqs  # noqa: E402
 from pcc.lattice.context import build_context  # noqa: E402
 from pcc.lattice.data import collate  # noqa: E402
 from train_lattice import frames_for, load_config, load_fb_base, make_model, with_feedback  # noqa: E402
@@ -32,6 +31,7 @@ def main():
     ap.add_argument("--posq", type=float, nargs="+", default=[4.0, 16.0])
     ap.add_argument("--stride", type=int, default=500)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--seqs", default="test", help="test (11-21) or a dev sequence list, e.g. 08 (ADR-0018: dev models on 08)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{a.run}_*.yaml"))))
@@ -39,7 +39,8 @@ def main():
     model.load_state_dict(torch.load(ROOT / "outputs/runs" / a.run / "ckpt_final.pt", map_location="cpu")["model"])
     model.to(a.device).eval()
     fb = load_fb_base(str(cfg["model"]["fb_base"]), a.device) if cfg["model"].get("fb_base") else None
-    files = [str(f) for f in lidar.semantickitti_files(ROOT / "data" / "semantickitti", resolve_seqs("test"), a.stride)]
+    seqs = lidar.KITTI_TEST if a.seqs == "test" else a.seqs.split(",")
+    files = [str(f) for f in lidar.semantickitti_files(ROOT / "data" / "semantickitti", seqs, a.stride)]
     ds = frames_for(files, kw)
     acc = {f"{q:g}": {"kind": [], "band": [], "dens": [], "rng": [], "lat": []} for q in a.posq}
     with torch.no_grad():
@@ -65,8 +66,11 @@ def main():
             dbin = np.digitize(dens, [6, 10])                    # sparse / middle / full (about 11 firings)
             bd = {k: v.to(a.device) for k, v in b.items()}
             for q in a.posq:
-                model(with_feedback(build_context(bd, q, **kw), fb, bd, q, kw))
-                rng, lat = (x.cpu().numpy() for x in model.last_parts)
+                bits = model(with_feedback(build_context(bd, q, **kw), fb, bd, q, kw))
+                if model.last_parts is None:                      # models without the lateral part (0142 / 0143)
+                    rng, lat = bits.detach().double().cpu().numpy(), np.zeros(len(p))
+                else:
+                    rng, lat = (x.cpu().numpy() for x in model.last_parts)
                 d = acc[f"{q:g}"]
                 d["kind"].append(kind)
                 d["band"].append(band)

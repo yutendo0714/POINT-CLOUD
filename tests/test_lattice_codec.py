@@ -166,6 +166,37 @@ def test_roundtrip_sectors(S, run="EXP-0191"):
     assert stS["steps"] < st1["steps"] / (S / 2)
 
 
+@pytest.mark.parametrize("S", [0, 4])
+def test_roundtrip_bands(S, run="EXP-0191"):
+    """HB-164 (2026-12-14): with the lasers cut into bands (here 0-2 / 3-5) advanced in parallel - alone and with
+    sectors - every return decodes to its voxel, in order, and the wavefront needs fewer steps than without bands."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f])[0]])
+    keep = b["laser"] < 6
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    posq = 16.0
+    kw0 = dict(kw, sectors=S) if S else kw
+    s1, st1 = codec.encode(model, kw0, b, posq, lead=6)
+    kwb = dict(kw0, bands=(3,))
+    sB, stB = codec.encode(model, kwb, b, posq, lead=6)
+    vox, _ = codec.decode(model, kwb, sB, lead=6)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
+    assert stB["steps"] < st1["steps"]
+
+
 def test_steps_cpp_identical():
     """2026-12-11: the C++ step coders (src/pcc/coding/csrc/lattice_ac.cpp) write the same bytes as the Python
     reference versions (LAT2, LAT3 on a whole KITTI scan; the nuScenes return mask) and decode them back."""

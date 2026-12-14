@@ -654,6 +654,7 @@ class FrameState:
         self.tt_flat = None if self.tt is None else (np.concatenate(self.tt) if N else np.zeros(0))
         self.dec = np.zeros(self.K, dtype=np.int64)
         self.sec = None
+        self.grp = None                                                # laser bands (HB-164)
 
     def set_sectors(self, S: int):
         """HB-151: each laser's returns cut into S azimuth sectors (from the nominal azimuth, as build_context), decoded
@@ -678,6 +679,15 @@ class FrameState:
             o_ = int(self.off[k]) + k
             if self.n[k]:
                 self.cs[o_ + 1:o_ + 1 + int(self.n[k])] = np.cumsum(np.eye(S, dtype=np.int64)[self.sec[k]], 0)
+
+    def set_bands(self, starts):
+        """HB-164 (2026-12-14): the lasers cut into bands of consecutive lasers (band starts, e.g. (16, 32, 48)); a laser
+        does not wait for (nor see, build_context(bands=...)) a row of another band, so the bands advance in parallel."""
+        g = np.zeros(self.K, dtype=np.int64)
+        for s_ in sorted(int(x) for x in starts):
+            if 0 < s_ < self.K:
+                g[s_:] += 1
+        self.grp = g
 
     def cen(self, v: np.ndarray) -> np.ndarray:
         return (v.astype(np.float64) * self.posq - OFF_MM) / 1000.0
@@ -717,6 +727,8 @@ class FrameState:
         r = tk - o
         valid = r >= 0
         valid[valid] = self.n[r[valid]] > 0
+        if self.grp is not None:                                 # HB-164: a row of another band is not waited for
+            valid[valid] = self.grp[r[valid]] == self.grp[tk[valid]]
         lo = np.zeros(len(tk), dtype=np.int64)
         hi = np.zeros(len(tk), dtype=np.int64)
         rv = r[valid]
@@ -761,7 +773,7 @@ class FrameState:
         if i >= self.n[k]:
             return False
         for o in rows:
-            if k - o < 0 or self.n[k - o] == 0:
+            if k - o < 0 or self.n[k - o] == 0 or (self.grp is not None and self.grp[k - o] != self.grp[k]):
                 continue
             if self.dec[k - o] < self.row_window(k, i, o)[1]:
                 return False
@@ -775,7 +787,7 @@ class FrameState:
         i = int(c[self.ptr[k, s]])
         for o in rows:
             r = k - o
-            if r < 0 or self.n[r] == 0:
+            if r < 0 or self.n[r] == 0 or (self.grp is not None and self.grp[r] != self.grp[k]):
                 continue
             lo, hi = self.row_window(k, i, o)
             if hi > lo:
@@ -1173,6 +1185,8 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
     S = int(kw.get("sectors", 0) or 0)
     if S > 1:                                      # HB-151: S independent chains per laser, all advanced each step
         st.set_sectors(S)
+    if kw.get("bands"):                            # HB-164: laser bands advanced in parallel (the model's setting)
+        st.set_bands(kw["bands"])
     n_done = 0
     while n_done < int(st.n.sum()):
         if stats.get("progress") and n_steps % 500 == 0:

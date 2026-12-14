@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0214_lattice_dev_combo_sectors8.yaml
+exp_id: EXP-0217
+description: "HB-164 (2026-12-14, ANA-0022 section 5): EXP-0214 (0213 + 8 azimuth sectors, dev) with the lasers cut into 8 bands of 8 (starts 8 / 16 / ... / 56). Sequential steps on 08 (lead 6): 1,102 -> 408 (sectors 16 alone: 865). Untrained cost of the bands on 0173b: +2.70 / +2.83 / +3.12%. From scratch with 0213's seed, data order and budget; pair 0214 / 0216, evaluated on 08 every 10th scan."
+tags: [HB-164, HB-151, ANA-0022, lattice, tiles, speed, dev-protocol]
+model:
+  bands: [8, 16, 24, 32, 40, 48, 56]

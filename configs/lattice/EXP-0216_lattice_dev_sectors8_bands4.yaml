@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0214_lattice_dev_combo_sectors8.yaml
+exp_id: EXP-0216
+description: "HB-164 (2026-12-14, ANA-0022 section 5): 2-D tiles of the acquisition graph - EXP-0214 (0213 + 8 azimuth sectors, dev) with the lasers cut into 4 bands (starts 16 / 32 / 48; a band's top laser does not see the band above, the bands advance in parallel). Sequential steps on 08 (lead 6, tile_steps.py): 1,102 (sectors 8) -> 596. Untrained cost of the bands on the dev model 0173b: +1.21 / +1.20 / +1.37% (posQ 4 / 16 / 64, 10 frames of 08). From scratch with 0213's seed, data order and budget; pair 0214, evaluated on 08 every 10th scan."
+tags: [HB-164, HB-151, ANA-0022, lattice, tiles, speed, dev-protocol]
+model:
+  bands: [16, 32, 48]
