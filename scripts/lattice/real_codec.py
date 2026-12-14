@@ -42,6 +42,7 @@ def main():
     ap.add_argument("--free", action="store_true", help="the encoder's symbol choices (HB-144; same decoder)")
     ap.add_argument("--sectors", type=int, default=0, help="HB-151: decode S azimuth sectors in parallel (override)")
     ap.add_argument("--lead", type=int, default=None, help="rows-above lead of the wavefront (default WIN = 18)")
+    ap.add_argument("--bands", type=int, nargs="*", default=None, help="HB-164: laser band starts (override), e.g. 16 32 48")
     ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti",
                     help="nuscenes (ADR-0016): --seqs is the split (val / test), --stride over its keyframes")
     ap.add_argument("--device", default=None, help="context / trunk / mixture device (e.g. cuda; decode on the same)")
@@ -52,6 +53,8 @@ def main():
     model, kw = make_model(cfg["model"])
     if args.sectors > 1:
         kw = dict(kw, sectors=args.sectors)
+    if args.bands:
+        kw = dict(kw, bands=tuple(args.bands))
     model.load_state_dict(torch.load(ROOT / "outputs/runs" / args.run / "ckpt_final.pt", map_location="cpu")["model"])
     model.eval()
     fb = None
@@ -91,7 +94,7 @@ def main():
             else:
                 sd, lossless = {"dec_s": None}, None
             n = se["n"]
-            r = dict(run=args.run, sectors=args.sectors, lead=args.lead, device=args.device, frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n,
+            r = dict(run=args.run, sectors=args.sectors, bands=args.bands, lead=args.lead, device=args.device, frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n,
                      lossless=lossless,
                      bpp=8.0 * se["bytes"] / n,
                      lat3=se.get("lat3"), escapes=se.get("escapes", 0),

@@ -1,0 +1,8 @@
+base: configs/lattice/EXP-0213_lattice_dev_combo_center.yaml
+exp_id: EXP-0218
+description: "HB-166 (a) on the dev base (2026-12-14, ANA-0022 sections 5.1 / 5.4, the feedback's section 6: is the graph structure needed, or would the same capacity without it do?): EXP-0213 without the rows above (the acquisition graph's vertical edges) and with the same number of slots from the laser's own chain instead (the previous 32 returns instead of 8 + 12 + 8 + 4). Everything else as 0213 (anchored mixture, centre split, lateral, Kalman azimuth, the physical hypotheses of the chain - the line through the two previous firings and the self-similar copy; the planes through U / UL are invalid -, the neighbours' surprise) - with the surprise computed by the graph-free dev model 0174 instead of 0143, so that no graph information enters. Same seed, data order and budget; pair 0213, evaluated on 08 every 10th scan. 0174 (the older chain control) had only 8 slots."
+tags: [HB-166, ANA-0022, lattice, graph-free-control, ablation, dev-protocol]
+model:
+  prev: 32
+  rows_above: []
+  fb_base: EXP-0174

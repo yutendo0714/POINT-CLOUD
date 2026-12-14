@@ -443,7 +443,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
     ls_hyp = ok_hyp = None
     if hyp:
         if not len(row1):
-            raise ValueError("hyp needs rows above")
+            # HB-166 (2026-12-14): the chain-only control keeps the hypotheses of the laser's own chain (the line through
+            # the two previous firings, the self-similar copy); the planes through the row above (U, UL) are invalid
+            PU = PUL = qd[nb[:, 0]]
+            U_ok = torch.zeros_like(L_ok)
         P_1, P_2 = qd[nb[:, 0]], qd[nb[:, 1]]
         hs, hok = [], []
         for (P0, Pa, Pb, okp) in [(P_1, PU, PUL, ok[:, 0] & U_ok), (P_1, P_2, PU, ok[:, 0] & ok[:, 1] & U_ok)]:
