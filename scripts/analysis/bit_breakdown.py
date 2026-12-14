@@ -42,7 +42,7 @@ def main():
     seqs = lidar.KITTI_TEST if a.seqs == "test" else a.seqs.split(",")
     files = [str(f) for f in lidar.semantickitti_files(ROOT / "data" / "semantickitti", seqs, a.stride)]
     ds = frames_for(files, kw)
-    acc = {f"{q:g}": {"kind": [], "band": [], "dens": [], "par": [], "kpar": [], "rng": [], "lat": []} for q in a.posq}
+    acc = {f"{q:g}": {"kind": [], "band": [], "dens": [], "par": [], "kpar": [], "klpar": [], "rng": [], "lat": []} for q in a.posq}
     with torch.no_grad():
         for i in range(len(ds)):
             b = collate([ds[i]])
@@ -69,6 +69,7 @@ def main():
             idx_in = np.arange(len(p)) - np.repeat(starts, np.diff(np.r_[starts, len(p)]))
             par = idx_in % 2
             kpar = kind * 2 + par
+            klpar = kind * 2 + laser % 2                         # kind x laser parity (the passes of EXP-0166)
             bd = {k: v.to(a.device) for k, v in b.items()}
             for q in a.posq:
                 bits = model(with_feedback(build_context(bd, q, **kw), fb, bd, q, kw))
@@ -82,6 +83,7 @@ def main():
                 d["dens"].append(dbin)
                 d["par"].append(par)
                 d["kpar"].append(kpar)
+                d["klpar"].append(klpar)
                 d["rng"].append(rng)
                 d["lat"].append(lat)
             if i % 10 == 0:
@@ -90,13 +92,15 @@ def main():
     names = dict(kind=["smooth <1%", "slope 1-10%", "step >10%", "first of laser"],
                  band=["<10 m", "10-20 m", "20-40 m", ">40 m"], dens=["sparse", "middle", "full"],
                  par=["even return", "odd return"],
-                 kpar=["smooth even", "smooth odd", "slope even", "slope odd", "step even", "step odd", "first even", "first odd"])
+                 kpar=["smooth even", "smooth odd", "slope even", "slope odd", "step even", "step odd", "first even", "first odd"],
+                 klpar=["smooth even laser", "smooth odd laser", "slope even laser", "slope odd laser", "step even laser",
+                        "step odd laser", "first even laser", "first odd laser"])
     for q, d in acc.items():
         rng, lat = np.concatenate(d["rng"]), np.concatenate(d["lat"])
         tot = rng + lat
         out[q] = {}
         print(f"\nposQ {q}: {len(tot)} points, mean {tot.mean():.3f} bits (range {rng.mean():.3f}, lateral {lat.mean():.3f})")
-        for key in ("kind", "band", "dens", "par", "kpar"):
+        for key in ("kind", "band", "dens", "par", "kpar", "klpar"):
             lab = np.concatenate(d[key])
             rows = []
             for c, name in enumerate(names[key]):
