@@ -44,6 +44,10 @@ def main():
     ap.add_argument("--tau", type=float, default=0.02)
     ap.add_argument("--tau-lat", type=float, default=0.01, help="beyond this distance from the ray: an escape")
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--denoise-mm", type=float, default=0.0,
+                    help="upper bound of an encoder-side smoothing: each point moved along its sensor ray to the median "
+                         "range of its laser's 5 returns (i-2..i+2), by at most this much; the tolerance left for the "
+                         "depth cell is tau minus the move (triangle inequality)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{a.run}_*.yaml"))))
@@ -60,6 +64,19 @@ def main():
             n = len(b["p"])
             sb, hb, _ = step_bits(b)
             bd = {k: v.to(a.device) for k, v in b.items()}
+            shift = torch.zeros(n, dtype=torch.float64, device=a.device)
+            if a.denoise_mm > 0:                                      # the smoothed scan is what gets coded
+                p0 = bd["p"]
+                r0 = p0.norm(dim=1)
+                lz = bd["laser"]
+                cols = []
+                for o_ in (-2, -1, 0, 1, 2):
+                    j = (torch.arange(n, device=a.device) + o_).clamp(0, n - 1)
+                    same = lz[j] == lz
+                    cols.append(torch.where(same, r0[j], r0))
+                rmed = torch.stack(cols, 1).median(1).values
+                shift = (rmed - r0).clamp(-a.denoise_mm / 1000.0, a.denoise_mm / 1000.0)
+                bd["p"] = p0 * ((r0 + shift) / r0.clamp_min(1e-6))[:, None]
             p = bd["p"]
             for q in a.posq_feat:
                 ctx = with_feedback(build_context(bd, q, **kw, return_internal=True), fb, bd, q, kw)
@@ -70,7 +87,8 @@ def main():
                 s = ((p - o_f) * d_f).sum(1)
                 perp = (p - o_f - s[:, None] * d_f).norm(dim=1)
                 ok = perp < a.tau_lat
-                half = torch.sqrt((a.tau ** 2 - perp.clamp(max=a.tau_lat) ** 2).clamp_min(1e-12))
+                tau_left = a.tau - shift.abs()
+                half = torch.sqrt((tau_left ** 2 - perp.clamp(max=a.tau_lat) ** 2).clamp_min(1e-12))
                 lo, hi = (s - half).clamp_min(1e-3), s + half
                 lm = codec.log_mass(mix[0], mix[1], mix[2], lo[:, None], hi[:, None])[:, 0] / math.log(2.0)
                 cost = torch.where(ok, -lm, bits_vox + 0.0)
