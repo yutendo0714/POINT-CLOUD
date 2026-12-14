@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0213_lattice_dev_combo_center.yaml
+exp_id: EXP-0215
+description: "HB-151 Pareto on the dev protocol (ANA-0022 P02): EXP-0213 with 16 azimuth sectors, from scratch with 0213's seed, data order and budget; pair 0213 / 0214, evaluated on 08 every 10th scan. With 0214 gives the rate / sequential-step curve (S = 1 / 8 / 16) of the final configuration."
+tags: [HB-151, ANA-0022, lattice, sectors, speed, dev-protocol]
+model:
+  sectors: 16

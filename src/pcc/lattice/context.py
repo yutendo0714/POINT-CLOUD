@@ -73,7 +73,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   selfsim: bool = False, hyp: bool = False, temporal: int = 0, lateral: bool = False,
                   azpred: str = "median", return_internal: bool = False, split: str = "point",
                   temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None,
-                  ray_tol: float | None = None) -> dict:
+                  ray_tol: float | None = None, bands: tuple | None = None) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -124,6 +124,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
     target side (predictors, slots, features, the ray) only for the query rows, and every output is per query row.
     lat_f's previous-firing correction is taken from row r - 1 only if that row is in the query too (else its flag is
     0): pass the targets' previous rows as well where lat_f is needed (the base model of HB-114). None: every row.
+    bands (2026-12-14, ANA-0022 section 5, HB-164): the lasers cut into bands of consecutive lasers decoded in
+    parallel - the band starts (laser indices, e.g. (16, 32, 48)); a laser does not see a row of another band (the
+    band's top laser starts like the frame's top laser). With sectors, the parallel tiles are (sector, band).
+    None: one band (unchanged).
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -180,6 +184,12 @@ def build_context(b: dict, posq: float, prev: int = 4,
     sec = None
     if sectors and sectors > 1:
         sec = torch.floor(sectors * torch.remainder(nom - math.pi, 2 * math.pi) / (2 * math.pi)).long().clamp(0, sectors - 1)
+
+    # laser bands (HB-164, 2026-12-14): a neighbour in another band is not decoded either; tile = (sector, band)
+    if bands:
+        b_st = torch.as_tensor(sorted(int(x) for x in bands), dtype=laser.dtype, device=dev)
+        bnd = (laser[:, None] >= b_st[None, :]).sum(1)
+        sec = bnd if sec is None else sec * (len(b_st) + 1) + bnd
 
     pas_t, seq_t = T_(pas), T_(seq_in_pass)
     sec_t = None if sec is None else T_(sec)

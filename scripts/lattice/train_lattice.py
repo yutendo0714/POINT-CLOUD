@@ -87,6 +87,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["sectors"] = int(mcfg["sectors"])
     if mcfg.get("ray_tol") is not None:                  # HB-158: train for the 2 cm condition's ray mode
         ctx_kw["ray_tol"] = float(mcfg["ray_tol"])
+    if mcfg.get("bands"):                                # HB-164: laser bands decoded in parallel (starts)
+        ctx_kw["bands"] = tuple(int(x) for x in mcfg["bands"])
     return model, ctx_kw
 
 

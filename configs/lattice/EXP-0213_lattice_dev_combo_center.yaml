@@ -1,0 +1,9 @@
+base: configs/lattice/EXP-0192_lattice_test_combo_center.yaml
+exp_id: EXP-0213
+description: "Common dev checkpoint of the current lattice (ANA-0022 section 5, the strategy feedback of 2026-12-14, P3.3): EXP-0192 (the intra system lattice: anchored mixture, voxel symbol with the centre split, lateral correction, Kalman azimuth, physical hypotheses, neighbours' surprise under 0143) trained on the development split of ADR-0003 (00-07, 09, 10; 08 never seen) and evaluated on 08 every 10th scan (all 408). Same model, rates, seed and budget as 0192; only the split differs. Base of the dev pairs (0214 sectors 8, 0215 sectors 16) and of the ablations of the final model. Decisions use this and 08, not 11-21."
+tags: [ANA-0022, lattice, dev-protocol, dev-base, HB-145]
+data:
+  train_seqs: dev_train
+  val_seqs: dev_val
+  val_stride: 10
+  val_max_frames: 100000

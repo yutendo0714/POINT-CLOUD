@@ -1,3 +1,7 @@
 # 2026-12-14 queue: id kind config
 EXP-0211 lattice configs/lattice/EXP-0211_lattice_raymode_objective.yaml
 EXP-0212 lattice configs/lattice/EXP-0212_lattice_test_combo_sectors8.yaml
+# 2026-12-14 17:00: EXP-0212 (test protocol) stopped at step ~3k - the sector decision moves to the dev protocol (ANA-0022 section 5)
+EXP-0213 lattice configs/lattice/EXP-0213_lattice_dev_combo_center.yaml
+EXP-0214 lattice configs/lattice/EXP-0214_lattice_dev_combo_sectors8.yaml
+EXP-0215 lattice configs/lattice/EXP-0215_lattice_dev_combo_sectors16.yaml
