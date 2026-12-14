@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0213_lattice_dev_combo_center.yaml
+exp_id: EXP-0221
+description: "HB-160 revised (2026-12-15, ANA-0022 section 5.4b): a decoded neighbour lies at the right depth for 48% of the slope and 37% of the step points (anyslot oracle on 0213), so their cost is choosing which neighbour's surface continues. EXP-0213 with a pointer term over the anchors: per anchor, q(z) . k(f_j) + a linear term of f_j, where f_j = the anchor's slot features + its log-depth difference to the laser's previous return and to its neighbours in the same slot group (a boundary in the row above); added to the positional anchor head, zero at initialisation. Same seed, data order and budget; pair 0213, evaluated on 08 every 10th scan."
+tags: [HB-160, ANA-0022, lattice, anchors, pointer, dev-protocol]
+model:
+  anchor_ptr: true

@@ -13,5 +13,7 @@ EXP-0218 lattice configs/lattice/EXP-0218_lattice_dev_chain32.yaml
 EXP-0217 lattice configs/lattice/EXP-0217_lattice_dev_sectors8_bands8.yaml
 # 2026-12-15 03:10: temporal edges on the final configuration (ANA-0022 5.4 (c): the previous scan cuts steps at no loss)
 EXP-0220 lattice configs/lattice/EXP-0220_lattice_dev_combo_temporal.yaml
+# 2026-12-15 03:30: HB-160 revised - a pointer over the anchors (selection of the neighbour whose surface continues)
+EXP-0221 lattice configs/lattice/EXP-0221_lattice_dev_anchor_pointer.yaml
 EXP-0219 lattice configs/lattice/EXP-0219_lattice_dev_noanchors.yaml
 EXP-0215 lattice configs/lattice/EXP-0215_lattice_dev_combo_sectors16.yaml

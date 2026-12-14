@@ -525,7 +525,7 @@ def mixture(model, ctx: dict, t: torch.Tensor):
     mu = ctx["lrhat"][t][:, None] + dmu
     if model.anchors:
         S = model.n_slots + model.n_hyp                   # neighbour components + physical hypotheses (as forward())
-        ha = model.anchor_head(z).double()
+        ha = model.anchor_raw(z, ctx, t)                   # (+ the pointer term of HB-160, 2026-12-15)
         okA = ctx["ok"][t] if model.n_hyp == 0 else torch.cat([ctx["ok"][t], ctx["ok_hyp"][t]], 1)
         lsA = ctx["ls_nb"][t] if model.n_hyp == 0 else torch.cat([ctx["ls_nb"][t], ctx["ls_hyp"][t]], 1)
         a_logit = ha[:, :S].masked_fill(~okA, float("-inf"))

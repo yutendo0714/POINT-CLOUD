@@ -133,7 +133,7 @@ class LatticeRangeModel(nn.Module):
 
     def __init__(self, n_slots: int, n_lasers: int = 64, width: int = 256, depth: int = 3, K: int = 5,
                  laser_emb: int = 16, anchors: bool = False, n_glob: int = 5, n_hyp: int = 0, slot_feats: int = 5,
-                 lateral: bool = False):
+                 lateral: bool = False, anchor_ptr: bool = False, slot_groups: tuple = ()):
         """n_hyp (EXP-0156): physical hypotheses from build_context(hyp=True), one anchored component each.
         slot_feats: 5 (build_context), 6 with the feedback feature of EXP-0157 (appended by the caller).
         lateral (EXP-0160): also code the voxel's lateral correction (per axis 15 classes, -7..7, axes in turn) from the
@@ -170,6 +170,58 @@ class LatticeRangeModel(nn.Module):
                 self.anchor_head.bias.zero_()
                 self.anchor_head.bias[:A] = -2.0
                 self.anchor_head.bias[2 * A:] = -5.0
+        self.anchor_ptr = bool(anchor_ptr) and anchors
+        if self.anchor_ptr:
+            # HB-160 (2026-12-15): a pointer over the graph neighbours. The anchor head is positional (one output per
+            # slot index); this adds, per anchor, a term scored from the anchor's own features and its relations to the
+            # laser's previous return and to its neighbours in the same slot group (a boundary in the row above):
+            # q(z)_c . k(f_j) for c in (logit, offset, log scale) plus a linear term of f_j. Zero at initialisation.
+            self.slot_groups = tuple(int(g_) for g_ in slot_groups)
+            assert sum(self.slot_groups) == n_slots, "slot_groups must cover the slots"
+            self.slot_feats = slot_feats
+            same = []
+            for g_ in self.slot_groups:
+                same += [True] * (g_ - 1) + [False]
+            self.register_buffer("ptr_same", torch.tensor(same[:-1], dtype=torch.bool), persistent=False)
+            pf, r = slot_feats + 3, 16
+            self.ptr_k = nn.Linear(pf, r)
+            self.ptr_q = nn.Linear(width, 3 * r)
+            self.ptr_lin = nn.Linear(pf, 3)
+            for m_ in (self.ptr_q, self.ptr_lin):
+                nn.init.zeros_(m_.weight)
+                nn.init.zeros_(m_.bias)
+
+    def anchor_raw(self, z: torch.Tensor, ctx: dict, t: torch.Tensor | None = None) -> torch.Tensor:
+        """The anchor head's outputs (N, 3S) float64 - logits, offsets, log scales of the S anchors (slots, then the
+        physical hypotheses) - with the pointer term of HB-160 if the model has one. t: the rows of ctx (the codec's
+        query rows), None for all."""
+        ha = self.anchor_head(z).double()
+        if not self.anchor_ptr:
+            return ha
+        g = (lambda k_: ctx[k_]) if t is None else (lambda k_: ctx[k_][t])
+        fs, ok = g("f_slot").float(), g("ok")
+        ls = g("ls_nb").float()
+        N = ls.shape[0]
+        zero = torch.zeros_like(ls)
+        dl1 = torch.where(ok & ok[:, :1], (ls - ls[:, :1]).clamp(-3, 3), zero)       # vs the previous return
+        D = (ls[:, 1:] - ls[:, :-1]).clamp(-3, 3)
+        D = torch.where(ok[:, 1:] & ok[:, :-1] & self.ptr_same[None, :], D, torch.zeros_like(D))
+        dprev, dnext = F.pad(D, (1, 0)), F.pad(D, (0, 1))                           # adjacent slots of the group
+        Fs = torch.cat([fs, torch.stack([dl1, dprev, dnext], 2)], 2)
+        if self.n_hyp:
+            lh, okh = g("ls_hyp").float(), g("ok_hyp")
+            okf = okh.float()
+            lr = g("lrhat").float()[:, None]
+            fh = torch.zeros(N, self.n_hyp, self.slot_feats + 3, dtype=Fs.dtype, device=Fs.device)
+            fh[..., 0] = okf
+            fh[..., 3] = (lh - lr).clamp(-3, 3) * okf
+            fh[..., 4] = lh / 4.0 * okf
+            fh[..., self.slot_feats] = torch.where(okh & ok[:, :1], (lh - ls[:, :1]).clamp(-3, 3), torch.zeros_like(lh))
+            Fs = torch.cat([Fs, fh], 1)
+        k = self.ptr_k(Fs)                                                          # (N, S, r)
+        q = self.ptr_q(z).view(N, 3, -1)                                           # (N, 3, r)
+        P = torch.einsum("ncr,nsr->ncs", q, k) + self.ptr_lin(Fs).permute(0, 2, 1)  # (N, 3, S)
+        return ha + P.reshape(N, -1).double()
 
     def forward(self, ctx: dict) -> torch.Tensor:
         """Bits per point (float64, (N,))."""
@@ -181,7 +233,7 @@ class LatticeRangeModel(nn.Module):
         mu = ctx["lrhat"][:, None] + dmu
         if self.anchors:
             S = self.n_slots + self.n_hyp
-            ha = self.anchor_head(z).double()
+            ha = self.anchor_raw(z, ctx)
             okA = ctx["ok"] if self.n_hyp == 0 else torch.cat([ctx["ok"], ctx["ok_hyp"]], 1)
             lsA = ctx["ls_nb"] if self.n_hyp == 0 else torch.cat([ctx["ls_nb"], ctx["ls_hyp"]], 1)
             a_logit = ha[:, :S].masked_fill(~okA, float("-inf"))

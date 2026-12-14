@@ -347,3 +347,43 @@ def test_roundtrip_tiles_with_surprise(run):
     vox, _ = codec.decode(model, kwt, stream, fb, lead=6)
     vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
     assert vox.shape == vin.shape and (vox == vin).all()
+
+
+def test_roundtrip_anchor_pointer(run="EXP-0213"):
+    """HB-160 (2026-12-15): the pointer term over the anchors is zero at initialisation (the model equals the one
+    without it) and, once non-zero, the codec - whose mixture uses the same anchor_raw on the step's query rows -
+    still decodes every return to its voxel, in order."""
+    from pcc.lattice import codec
+    from pcc.lattice.context import build_context
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, load_fb_base, make_model, with_feedback
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    sd = torch.load(ck, map_location="cpu")["model"]
+    base, kw = make_model(cfg["model"])
+    base.load_state_dict(sd)
+    base.eval()
+    model, kw2 = make_model(dict(cfg["model"], anchor_ptr=True))
+    missing, unexpected = model.load_state_dict(sd, strict=False)
+    assert not unexpected and all(k.startswith("ptr_") for k in missing)
+    model.eval()
+    fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f])[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 400)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    with torch.no_grad():
+        ctx = with_feedback(build_context(b, 16.0, **kw), fb, b, 16.0, kw)
+        assert torch.equal(base(ctx), model(ctx))
+        torch.manual_seed(0)
+        for m_ in (model.ptr_q, model.ptr_lin):
+            m_.weight.normal_(0, 0.05)
+            m_.bias.normal_(0, 0.05)
+    stream, _ = codec.encode(model, kw2, b, 16.0, fb)
+    vox, _ = codec.decode(model, kw2, stream, fb)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / 16.0).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
