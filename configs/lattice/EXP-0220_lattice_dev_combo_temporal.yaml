@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0213_lattice_dev_combo_center.yaml
+exp_id: EXP-0220
+description: "Temporal edges on the final configuration (2026-12-15, ANA-0022 section 5.4 (c)): the previous scan is the only context that makes the step / slope points cheaper without taking context from other points (0159 vs 0143 on dev: steps -11..-14%, slopes -6..-8%, all -3.2 / -4.7 / -6.2%), but the inter model of the test protocol (0177 / 0193) was built on 0161 without the physical hypotheses and the neighbours' surprise, so the gains were never combined. EXP-0213 (0192 on dev) + 4 slots from the previous scan (as 0162 / 0177: decoded at the same posQ, moved by the relative pose - ground truth on dev - and placed on this scan's lasers). Same seed, data order and budget; pair 0213, evaluated on 08 every 10th scan. Inter-frame: reported separately from intra."
+tags: [HB-119, ANA-0022, lattice, temporal, inter, dev-protocol]
+model:
+  temporal: 4

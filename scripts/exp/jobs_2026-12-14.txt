@@ -11,5 +11,7 @@ EXP-0216 lattice configs/lattice/EXP-0216_lattice_dev_sectors8_bands4.yaml
 # 2026-12-14 19:20: the graph-free control of the same capacity (HB-166 a) after the first tile run, then the rest
 EXP-0218 lattice configs/lattice/EXP-0218_lattice_dev_chain32.yaml
 EXP-0217 lattice configs/lattice/EXP-0217_lattice_dev_sectors8_bands8.yaml
+# 2026-12-15 03:10: temporal edges on the final configuration (ANA-0022 5.4 (c): the previous scan cuts steps at no loss)
+EXP-0220 lattice configs/lattice/EXP-0220_lattice_dev_combo_temporal.yaml
 EXP-0219 lattice configs/lattice/EXP-0219_lattice_dev_noanchors.yaml
 EXP-0215 lattice configs/lattice/EXP-0215_lattice_dev_combo_sectors16.yaml
