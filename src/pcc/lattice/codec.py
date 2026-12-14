@@ -48,7 +48,7 @@ import torch
 import torch.nn.functional as F
 
 from pathlib import Path
-from pcc.lattice.context import UNIT, build_context, undo_motion
+from pcc.lattice.context import UNIT, build_context, undo_motion, with_tiling
 from pcc.lattice.model import OFF_MM, wrap_pi
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")      # deterministic cuBLAS for the device path
@@ -1391,6 +1391,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
         st.set_thd_flat(tg)
         if fb is not None:                         # the base model's bits of the points just decoded (their voxels)
             base, bkw = fb
+            bkw = with_tiling(bkw, kw)             # 2026-12-14: under the main model's cuts (as training)
             bb, btpos = local_batch(st, targets, rows, hist, target_decoded=True)
             if dev is not None:
                 bb = {k_: v_.to(dev) for k_, v_ in bb.items()}

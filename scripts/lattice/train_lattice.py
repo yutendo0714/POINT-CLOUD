@@ -28,7 +28,7 @@ import yaml  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from pcc.data import lidar  # noqa: E402
-from pcc.lattice.context import build_context  # noqa: E402
+from pcc.lattice.context import build_context, with_tiling  # noqa: E402
 from pcc.lattice.data import LatticeFrames, collate, full_lattice_only  # noqa: E402
 from pcc.lattice.model import OFF_MM, LatticeRangeModel  # noqa: E402
 from pcc.utils.tracking import init_wandb  # noqa: E402
@@ -89,6 +89,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["ray_tol"] = float(mcfg["ray_tol"])
     if mcfg.get("bands"):                                # HB-164: laser bands decoded in parallel (starts)
         ctx_kw["bands"] = tuple(int(x) for x in mcfg["bands"])
+    if mcfg.get("row_reach") is not None:                # HB-167: rows-above slots at most this far ahead (lead)
+        ctx_kw["row_reach"] = int(mcfg["row_reach"])
     return model, ctx_kw
 
 
@@ -111,6 +113,7 @@ def with_feedback(ctx: dict, fb, batch: dict | None = None, q: float | None = No
     if fb is None:
         return ctx
     base, kw = fb
+    kw = with_tiling(kw, ctx_kw)                               # 2026-12-14: the main model's cuts apply to the base too
     with torch.no_grad():
         if batch is None or q is None:
             bits = base(ctx).float()                              # legacy (EXP-0157 / 0163 / 0173): true positions

@@ -317,3 +317,33 @@ def test_roundtrip_nusc_ray(run="EXP-0191"):
     ref = xyz[ring >= nuscenes.N_RINGS - 6]
     assert sd.get("file_order") and pts.shape == ref.shape
     assert np.linalg.norm(pts - ref, axis=1).max() <= 0.02 + 1e-9
+
+
+@pytest.mark.parametrize("run", ["EXP-0173"])
+def test_roundtrip_tiles_with_surprise(run):
+    """2026-12-14: a model with the neighbour-surprise feature (its base model's bits of each decoded point) under
+    sectors and laser bands - the base model is cut like the main model (with_tiling) on both sides - decodes every
+    return to its voxel, in order."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, load_fb_base, make_model
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu")
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f])[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 600)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    posq = 16.0
+    kwt = dict(kw, sectors=4, bands=(3,))
+    stream, st = codec.encode(model, kwt, b, posq, fb, lead=6)
+    vox, _ = codec.decode(model, kwt, stream, fb, lead=6)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()

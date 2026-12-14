@@ -44,6 +44,25 @@ def tproxy(phi: torch.Tensor) -> torch.Tensor:
 _CONST: dict = {}
 
 
+TILE_KEYS = ("sectors", "bands", "row_reach")
+
+
+def with_tiling(base_kw: dict, main_kw: dict | None) -> dict:
+    """The base model of the neighbours' surprise (HB-114) under the main model's cuts of the acquisition graph
+    (sectors HB-151, laser bands HB-164, the rows-above reach HB-167). 2026-12-14: when the codec computes a decoded
+    point's base bits, a neighbour across a cut may not be decoded yet, so training and the estimate must not let the
+    base model see it either (before, the base model ignored the cuts in training - a small leak at the cuts for the
+    sector models with the surprise feature, and a mismatch with the codec, whose local arrays hold undecoded rows
+    there). Unchanged for an uncut main model."""
+    out = dict(base_kw)
+    for k in TILE_KEYS:
+        v = (main_kw or {}).get(k)
+        if v is None or (k == "sectors" and int(v) <= 1) or (k == "bands" and not v):
+            continue
+        out[k] = v
+    return out
+
+
 def _const(vals, dev, dtype=torch.int64) -> torch.Tensor:
     """A small constant tensor on the device, cached: no host-to-device copy (and no synchronisation) per call - the real
     codec calls build_context once per wavefront step (2026-12-11)."""
@@ -73,7 +92,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   selfsim: bool = False, hyp: bool = False, temporal: int = 0, lateral: bool = False,
                   azpred: str = "median", return_internal: bool = False, split: str = "point",
                   temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None,
-                  ray_tol: float | None = None, bands: tuple | None = None) -> dict:
+                  ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -128,6 +147,9 @@ def build_context(b: dict, posq: float, prev: int = 4,
     parallel - the band starts (laser indices, e.g. (16, 32, 48)); a laser does not see a row of another band (the
     band's top laser starts like the frame's top laser). With sectors, the parallel tiles are (sector, band).
     None: one band (unchanged).
+    row_reach (2026-12-14, HB-167): the rows-above slots reach at most this many returns past the row's index at the
+    predicted azimuth (offsets > row_reach are invalid), so the wavefront's lead can shrink to about row_reach + 2
+    (video coding's wavefront: the above-right reach sets the lag). None: the offsets as configured (up to +5).
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -285,6 +307,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
         JrC = Jr.clamp(0, N - 1)
         okr_ = ((Jr >= 0) & (Jr < N) & (fid[JrC] == fid_t[:, None]) & (laser[JrC] == (laser_t - o_)[:, None])
                 & before2(JrC))
+        if row_reach is not None:                                 # HB-167: no slot past the reach (a shorter lead)
+            okr_ = okr_ & (_const(offs, dev, j0.dtype) <= int(row_reach))[None, :]
         idx += list(JrC.unbind(1))
         val += list(okr_.unbind(1))
         kind += [o_] * len(offs)
