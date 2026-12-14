@@ -24,14 +24,7 @@ from pcc.models.elic.boe import fit_centers, level_histograms
 from pcc.models.factory import build_model
 from pcc.utils.tracking import REPO_ROOT, git_info, init_wandb
 
-SEQ_ALIASES = {"train": lidar.KITTI_TRAIN, "test": lidar.KITTI_TEST,
-               "dev_train": lidar.KITTI_DEV_TRAIN, "dev_val": lidar.KITTI_DEV_VAL}
-
-
-def resolve_seqs(v) -> list[str]:
-    if isinstance(v, str):
-        return SEQ_ALIASES[v] if v in SEQ_ALIASES else [v]
-    return [f"{int(s):02d}" if str(s).isdigit() else str(s) for s in v]
+from pcc.data.lidar import SEQ_ALIASES, resolve_seqs  # noqa: E402,F401  (moved to pcc.data.lidar, 2026-12-14)
 
 
 def dataset_files(dcfg: dict, root: Path) -> tuple[list[str], list[str]]:

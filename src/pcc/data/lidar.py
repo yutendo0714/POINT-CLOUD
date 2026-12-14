@@ -20,6 +20,15 @@ KITTI_TRAIN = [f"{i:02d}" for i in range(0, 11)]      # 00-10 (ELiC / RENO train
 KITTI_TEST = [f"{i:02d}" for i in range(11, 22)]      # 11-21 (ELiC test split)
 KITTI_DEV_TRAIN = [s for s in KITTI_TRAIN if s != "08"]  # development protocol (ADR-0003)
 KITTI_DEV_VAL = ["08"]
+# split aliases (moved here from pcc.engine.train on 2026-12-14, which imports torchsparse - a GPU at import -,
+# so that CPU-only scripts can resolve them; pcc.engine.train re-exports both)
+SEQ_ALIASES = {"train": KITTI_TRAIN, "test": KITTI_TEST, "dev_train": KITTI_DEV_TRAIN, "dev_val": KITTI_DEV_VAL}
+
+
+def resolve_seqs(v) -> list[str]:
+    if isinstance(v, str):
+        return SEQ_ALIASES[v] if v in SEQ_ALIASES else [v]
+    return [f"{int(s):02d}" if str(s).isdigit() else str(s) for s in v]
 
 
 def semantickitti_files(root: str | Path, seqs: list[str], stride: int = 1, offset: int = 0) -> list[str]:

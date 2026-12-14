@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
 from pcc.data import lidar  # noqa: E402
-from pcc.engine.train import resolve_seqs  # noqa: E402
+from pcc.data.lidar import resolve_seqs  # noqa: E402  (not pcc.engine.train: it needs a GPU at import)
 from pcc.lattice import codec  # noqa: E402
 from pcc.lattice.context import build_context  # noqa: E402
 from pcc.lattice.data import collate  # noqa: E402
