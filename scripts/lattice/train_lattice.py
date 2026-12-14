@@ -85,6 +85,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["temporal_render"] = True
     if int(mcfg.get("sectors", 0)) > 1:
         ctx_kw["sectors"] = int(mcfg["sectors"])
+    if mcfg.get("ray_tol") is not None:                  # HB-158: train for the 2 cm condition's ray mode
+        ctx_kw["ray_tol"] = float(mcfg["ray_tol"])
     return model, ctx_kw
 
 

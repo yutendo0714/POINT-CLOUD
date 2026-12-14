@@ -193,6 +193,9 @@ class LatticeRangeModel(nn.Module):
         lp = log_bin_prob(ctx["lo"], ctx["hi"], mu, log_s)
         lp = torch.logsumexp(F.log_softmax(logit, 1) + lp, 1)
         bits = -lp.clamp_min(-30.0 * math.log(2)) / math.log(2)
+        if self.lateral and ctx.get("no_lateral", False):          # HB-158: the depth objective only
+            self.last_parts = (bits.detach(), torch.zeros_like(bits))
+            return bits
         if self.lateral:
             hz = self.lat_trunk(torch.cat([z, ctx["lat_f"]], 1))
             cls = ctx["lat_cls"]

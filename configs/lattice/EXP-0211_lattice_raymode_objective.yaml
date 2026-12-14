@@ -1,0 +1,7 @@
+base: configs/lattice/EXP-0206_lattice_raymode_ft.yaml
+exp_id: EXP-0211
+description: "HB-158 (2026-12-14): train for the 2 cm condition's own objective. EXP-0206 (0192 fine-tuned with the ray mode's decoded-position noise) fine-tuned 10,000 more steps with the depth target replaced by the interval the ray mode may use - the depth along the frame ray within 2 cm of the true point (half width sqrt(tau^2 - perp^2), perp capped at 8.5 mm: the residual after the 12 mm lateral steps) - instead of the true voxel's segment; no lateral loss (the ray mode codes its lateral steps with adaptive counts). The ray mode's real cost is the mass of the best admissible depth cell, which this objective approximates. Compared with 0206 by the real ray-mode coder on the same 45 test frames."
+tags: [HB-158, HB-122, ADR-0017, lattice, ray-mode, fine-tune]
+model:
+  init_from: EXP-0206
+  ray_tol: 0.02

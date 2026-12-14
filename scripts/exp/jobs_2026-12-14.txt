@@ -1,0 +1,2 @@
+# 2026-12-14 queue: id kind config
+EXP-0211 lattice configs/lattice/EXP-0211_lattice_raymode_objective.yaml

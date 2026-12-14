@@ -72,7 +72,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins",
                   selfsim: bool = False, hyp: bool = False, temporal: int = 0, lateral: bool = False,
                   azpred: str = "median", return_internal: bool = False, split: str = "point",
-                  temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None) -> dict:
+                  temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None,
+                  ray_tol: float | None = None) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -497,6 +498,15 @@ def build_context(b: dict, posq: float, prev: int = 4,
         lo = torch.log(tin_v.clamp_min(1e-4))
         hi = torch.log(tout_v.clamp_min(2e-4))
         hi = torch.maximum(hi, lo + 1e-9)
+        if ray_tol is not None and not return_internal:
+            # HB-158 (2026-12-14): the 2 cm condition's objective for training - the depth interval along the frame ray
+            # that keeps the point within ray_tol (the ray mode's lateral steps of 12 mm leave at most 8.5 mm across
+            # the ray), instead of the true voxel's segment. The codec never reads lo / hi (return_internal)
+            s_t = ((p_t - o_f) * d_f).sum(1)
+            perp = (p_t - o_f - s_t[:, None] * d_f).norm(dim=1).clamp(max=0.0085)
+            a_t = torch.sqrt((ray_tol ** 2 - perp ** 2).clamp_min(1e-8))
+            lo = torch.log((s_t - a_t).clamp_min(1e-4))
+            hi = torch.maximum(torch.log((s_t + a_t).clamp_min(2e-4)), lo + 1e-9)
         if lateral:
             vt = torch.round((p_t * 1000.0 + OFF_MM) / posq)
             dvox = vt - vp
@@ -535,6 +545,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
         out["ls_hyp"], out["ok_hyp"] = ls_hyp, ok_hyp
     if lateral:
         out["lat_cls"], out["lat_esc"], out["lat_f"] = lat_cls, lat_esc, lat_f.float()
+    if ray_tol is not None and not return_internal:
+        out["no_lateral"] = True                                 # the ray mode codes its lateral steps without the model
     if internal is not None:
         out["int"] = internal
     return out
