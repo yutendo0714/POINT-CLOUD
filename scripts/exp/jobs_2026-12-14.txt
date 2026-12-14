@@ -1,2 +1,3 @@
 # 2026-12-14 queue: id kind config
 EXP-0211 lattice configs/lattice/EXP-0211_lattice_raymode_objective.yaml
+EXP-0212 lattice configs/lattice/EXP-0212_lattice_test_combo_sectors8.yaml
