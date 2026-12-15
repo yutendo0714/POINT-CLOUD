@@ -17,10 +17,10 @@ EXP-0220 lattice configs/lattice/EXP-0220_lattice_dev_combo_temporal.yaml
 EXP-0222 lattice configs/lattice/EXP-0222_lattice_dev_temporal_tiles.yaml
 # 2026-12-15 15:00: the surprise feature without the base model (each neighbour's own prediction error) - the speed of the final type
 EXP-0223 lattice configs/lattice/EXP-0223_lattice_dev_geo_surprise.yaml
-# 2026-12-16 00:15: final confirmation F3 (inter, rate) - fixed on dev (0220); test protocol, evaluated once
-EXP-0224 lattice configs/lattice/EXP-0224_lattice_test_combo_temporal.yaml
 # 2026-12-16 01:30: the previous scan's vertical neighbourhood (temporal slots on the cones above / below too)
 EXP-0225 lattice configs/lattice/EXP-0225_lattice_dev_temporal_rows.yaml
+# 2026-12-16 00:15: final confirmation F3 (inter, rate) - fixed on dev (0220; with temporal_rows if 0225 wins - the config is read when the job starts); test protocol, evaluated once
+EXP-0224 lattice configs/lattice/EXP-0224_lattice_test_combo_temporal.yaml
 # 2026-12-15 03:30: HB-160 revised - a pointer over the anchors (selection of the neighbour whose surface continues)
 EXP-0221 lattice configs/lattice/EXP-0221_lattice_dev_anchor_pointer.yaml
 EXP-0219 lattice configs/lattice/EXP-0219_lattice_dev_noanchors.yaml
