@@ -31,7 +31,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from pcc.data import lidar  # noqa: E402
-from pcc.engine.train import resolve_seqs  # noqa: E402
+from pcc.data.lidar import resolve_seqs  # noqa: E402  (not pcc.engine.train: it needs a GPU at import)
 
 TMC3 = ROOT / "outputs" / "tools" / "tmc3"
 CACHE = ROOT / "outputs" / "cache" / "kitti_sensor"
@@ -128,12 +128,14 @@ def main():
                     help="pred | oct | octang, octree modes with a trailing IDCM digit (oct0, oct1, octang0)")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--tag", default="per_frame")
+    ap.add_argument("--root", default="data/semantickitti",
+                    help="dataset root with sequences/<seq>/velodyne (data/kitti360_seq: KITTI-360, ADR-0018)")
     args = ap.parse_args()
     (ROOT / "outputs" / "tmp").mkdir(parents=True, exist_ok=True)
     seqs = resolve_seqs(args.seqs[0]) if len(args.seqs) == 1 else resolve_seqs(args.seqs)
     jobs = []
     for seq in seqs:
-        files = sorted((ROOT / "data/semantickitti/sequences" / seq / "velodyne").glob("*.bin"))
+        files = sorted((ROOT / args.root / "sequences" / seq / "velodyne").glob("*.bin"))
         sel = list(range(0, len(files), args.stride))
         if args.frames:
             sel = sel[: args.frames]
