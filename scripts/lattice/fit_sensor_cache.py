@@ -1,6 +1,7 @@
 """Fit KITTI's motion compensation (5 parameters) and the 64 laser cones of every scan; cache per sequence.
 
   python scripts/lattice/fit_sensor_cache.py --seqs 00 01 02 03 04 05 06 07 08 09 10 --workers 8
+  python scripts/lattice/fit_sensor_cache.py --root data/kitti360_seq --seqs k3_0003 k3_0007 k3_0010 --workers 4
   -> outputs/cache/kitti_sensor/<seq>.npz: m (F, 6), a (F, KMAX), c (F, KMAX), n_lasers (F,), elev_p50/p90 (F,) [mrad]
 """
 from __future__ import annotations
@@ -36,11 +37,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seqs", nargs="+", default=[f"{i:02d}" for i in range(11)])
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--root", default="data/semantickitti",
+                    help="dataset root with sequences/<seq>/velodyne (data/kitti360_seq: KITTI-360 in this layout)")
     args = ap.parse_args()
     out = ROOT / "outputs" / "cache" / "kitti_sensor"
     out.mkdir(parents=True, exist_ok=True)
     for s in args.seqs:
-        files = sorted(str(f) for f in (ROOT / "data/semantickitti/sequences" / s / "velodyne").glob("*.bin"))
+        files = sorted(str(f) for f in (ROOT / args.root / "sequences" / s / "velodyne").glob("*.bin"))
         with Pool(args.workers) as pool:
             res = pool.map(one, files, chunksize=16)
         m = np.stack([r[0] for r in res]); A = np.stack([r[1] for r in res]); C = np.stack([r[2] for r in res])
