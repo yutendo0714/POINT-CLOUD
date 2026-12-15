@@ -145,7 +145,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   azpred: str = "median", return_internal: bool = False, split: str = "point",
                   temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None,
                   ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None,
-                  geo_surprise: bool = False) -> dict:
+                  geo_surprise: bool = False, temporal_rows: tuple = (0,)) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -207,6 +207,9 @@ def build_context(b: dict, posq: float, prev: int = 4,
     depth along its own predicted ray minus its base prediction's log (the neighbour's surprise without the base
     model of HB-114: no second network per wavefront step). Full mode: computed for every row; query mode (the
     codec): read from b["geo_res"], stored by the codec as each point is decoded.
+    temporal_rows (2026-12-16): the lasers (offsets from the target's) whose previous-scan points give temporal
+    slots - (0,) = the same laser only (EXP-0159 onward); (-1, 0, 1) adds the previous scan's points on the cones
+    above and below (the vertical neighbourhood of the previous scan, where an occlusion edge also shows).
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -379,18 +382,20 @@ def build_context(b: dict, posq: float, prev: int = 4,
             fid_l = fid_t
         Np = qpp.shape[0]
         if Np:
-            j0 = torch.searchsorted(ks, fid_l.double() * 1000.0 + laser_t.double() * 10.0 + th_pred)
-            for a_ in range(-(temporal // 2), temporal - temporal // 2):
-                j = (j0 + a_).clamp(0, Np - 1)
-                jj = srt[j]
-                okt = (fpp[jj] == fid_l) & (lpp[jj] == laser_t) & ((azpp[jj] - th_pred).abs() < 4 * UNIT)
-                idx.append(N + jj)
-                val.append(okt)
-                kind.append(200)
+            for dl in temporal_rows:
+                lt_ = laser_t + int(dl)
+                j0 = torch.searchsorted(ks, fid_l.double() * 1000.0 + lt_.double() * 10.0 + th_pred)
+                for a_ in range(-(temporal // 2), temporal - temporal // 2):
+                    j = (j0 + a_).clamp(0, Np - 1)
+                    jj = srt[j]
+                    okt = (fpp[jj] == fid_l) & (lpp[jj] == lt_) & ((azpp[jj] - th_pred).abs() < 4 * UNIT)
+                    idx.append(N + jj)
+                    val.append(okt)
+                    kind.append(200)
             qd_all = torch.cat([qd, qpp])
             thd_all = torch.cat([thd, azpp])
         else:
-            for _ in range(temporal):
+            for _ in range(temporal * len(temporal_rows)):
                 idx.append(torch.zeros_like(q))
                 val.append(torch.zeros_like(laser_t, dtype=torch.bool))
                 kind.append(200)

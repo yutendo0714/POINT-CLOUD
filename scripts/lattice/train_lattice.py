@@ -56,7 +56,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
     prev = int(mcfg.get("prev", 4))
     nxt = int(mcfg.get("next", 0))
     temporal = int(mcfg.get("temporal", 0))
-    n_slots = prev + nxt + sum(len(offs) for _, offs in rows) + temporal
+    trows = tuple(int(x) for x in mcfg.get("temporal_rows", [0]))          # 2026-12-16: previous-scan lasers
+    n_slots = prev + nxt + sum(len(offs) for _, offs in rows) + temporal * len(trows)
     order = str(mcfg.get("order", "raster"))
     planes = bool(mcfg.get("planes", False))
     selfsim = bool(mcfg.get("selfsim", False))
@@ -68,7 +69,7 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
                               slot_feats=6 if mcfg.get("fb_base") else 5, lateral=bool(mcfg.get("lateral", False)),
                               anchor_ptr=bool(mcfg.get("anchor_ptr", False)),
                               slot_groups=tuple([prev] + ([nxt] if nxt else []) + [len(offs) for _, offs in rows]
-                                                + ([temporal] if temporal else [])))
+                                                + ([temporal] * len(trows) if temporal else [])))
     ctx_kw = dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)), order=order, planes=planes, nxt=nxt)
     if selfsim:
         ctx_kw["selfsim"] = True
@@ -76,6 +77,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["hyp"] = True
     if temporal:
         ctx_kw["temporal"] = temporal
+        if trows != (0,):
+            ctx_kw["temporal_rows"] = trows
     if mcfg.get("lateral", False):
         ctx_kw["lateral"] = True
     if mcfg.get("azpred", "median") != "median":

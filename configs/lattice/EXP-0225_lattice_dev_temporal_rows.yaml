@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0220_lattice_dev_combo_temporal.yaml
+exp_id: EXP-0225
+description: "Temporal edges with the previous scan's vertical neighbourhood (2026-12-16, ANA-0022 5.4 (c) / 5.8): the previous scan helps the step / slope points most (an occlusion edge seen from another position), but its 4 slots are on the target's own laser only. EXP-0220 (0213 + 4 previous-scan slots, dev) with 4 more slots each on the previous scan's points placed on the cones above and below (temporal_rows -1 / 0 / +1: 12 temporal slots). Same seed, data order and budget; pair 0220, evaluated on 08 every 10th scan."
+tags: [HB-119, ANA-0022, lattice, temporal, inter, dev-protocol]
+model:
+  temporal_rows: [-1, 0, 1]
