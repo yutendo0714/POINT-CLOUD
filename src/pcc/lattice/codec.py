@@ -415,6 +415,31 @@ def log_mass(lw: torch.Tensor, mu: torch.Tensor, sc: torch.Tensor, a: torch.Tens
     return torch.where(b > a, out, torch.full_like(out, -float("inf")))
 
 
+def log_mass_bnd(lw: torch.Tensor, mu: torch.Tensor, sc: torch.Tensor, bnd: torch.Tensor) -> torch.Tensor:
+    """log of the mixture mass over the J contiguous depth intervals between the J + 1 boundaries bnd (B, J + 1)
+    (2026-12-15): the mixture's CDF at each boundary - its survival function where the CDF is above 1/2, for the
+    relative precision of the upper tail - and the differences. Equal to log_mass up to ~1e-11 relative wherever the
+    mass is above 1e-6 (smaller masses only meet the CDF floor), 3-4x faster on the CPU (one logistic per boundary and
+    component instead of two softplus, an expm1 and a logsumexp per interval and component). -inf for empty
+    intervals."""
+    z = (torch.log(bnd.clamp_min(1e-9))[..., None] - mu[:, None, :]) / sc[:, None, :]
+    w = torch.exp(lw)[:, None, :]
+    Fc = (w * torch.sigmoid(z)).sum(2)
+    Sc = (w * torch.sigmoid(-z)).sum(2)
+    m = torch.where(Fc[:, 1:] > 0.5, Sc[:, :-1] - Sc[:, 1:], Fc[:, 1:] - Fc[:, :-1]).clamp_min(0.0)
+    return torch.where(bnd[:, 1:] > bnd[:, :-1], torch.log(m), torch.full_like(m, -float("inf")))
+
+
+def _lm_bnd(mix, rows: torch.Tensor | None, bnd: torch.Tensor) -> torch.Tensor:
+    """log_mass_bnd of the mixture's rows (None: all) over contiguous intervals, where the mixture lives; on the CPU."""
+    lw, mu, sc = mix
+    dev = lw.device
+    if rows is not None:
+        r = rows.to(dev)
+        lw, mu, sc = lw[r], mu[r], sc[r]
+    return log_mass_bnd(lw, mu, sc, bnd.to(dev)).cpu()
+
+
 def probs_from_logmass(lm: torch.Tensor) -> torch.Tensor:
     mx = lm.max(1, keepdim=True).values
     mx = torch.where(torch.isfinite(mx), mx, torch.zeros_like(mx))
@@ -449,7 +474,7 @@ def code_range(cd, mix, o_f, d_f, posq: float, mid_true: torch.Tensor | None) ->
         tin, _ = seg_of(vox_at(raw, o_f[act], d_f[act], posq), o_f[act], d_f[act], posq)
         bnd = torch.cat([l_[:, None], torch.minimum(torch.maximum(tin, l_[:, None]), h_[:, None]), h_[:, None]], 1)
         bnd = torch.cummax(bnd, 1).values
-        lm = _lm(mix, act, bnd[:, :-1], bnd[:, 1:])
+        lm = _lm_bnd(mix, act, bnd)                   # contiguous: the CDF at the boundaries (2026-12-15)
         st = None if mid_true is None else (bnd[:, 1:-1] <= mid_true[act][:, None]).sum(1)
         s = cd.code(cdf_from_probs(probs_from_logmass(lm)), st, "range")
         lo[act] = bnd.gather(1, s[:, None])[:, 0]
@@ -484,7 +509,8 @@ def code_range(cd, mix, o_f, d_f, posq: float, mid_true: torch.Tensor | None) ->
     # ~50 of the 193 columns
     n_all = max(int(nv.max()), 1)
     a_, b_, valid = a_[:, :n_all], b_[:, :n_all], valid[:, :n_all]
-    lm = _lm(mix, None, a_, b_)
+    # the valid segments are contiguous (the removed ones have no length), so the CDF at a_[0] and the b_'s suffices
+    lm = _lm_bnd(mix, None, torch.cat([a_[:, :1], b_], 1))
     lm = torch.where(valid, lm, torch.full_like(lm, -float("inf")))
     idx_true = None
     if mid_true is not None:
