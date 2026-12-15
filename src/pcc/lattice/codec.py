@@ -48,7 +48,7 @@ import torch
 import torch.nn.functional as F
 
 from pathlib import Path
-from pcc.lattice.context import UNIT, build_context, undo_motion, with_tiling
+from pcc.lattice.context import UNIT, build_context, geo_error, undo_motion, with_tiling
 from pcc.lattice.model import OFF_MM, wrap_pi
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")      # deterministic cuBLAS for the device path
@@ -640,6 +640,7 @@ class FrameState:
         self.vp_flat = np.zeros((N, 3), dtype=np.int64)
         self.thd_flat = np.zeros(N)
         self.fbb_flat = np.zeros(N, dtype=np.float32)                   # base model's bits per decoded point (HB-114)
+        self.res_flat = np.zeros(N)                                     # own prediction error per decoded point (geo_surprise)
         self.done_flat = np.zeros(N, dtype=bool)                        # decoded flags (sector order, HB-151)
         self.pf_flat = np.zeros((N, 3))                                 # decoded positions (ray mode, HB-122)
         self.jl_flat = np.zeros((N, 2), dtype=np.int64)                 # decoded lateral steps (ray mode)
@@ -858,7 +859,8 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int],
     b = dict(p=torch.from_numpy(pts), laser=torch.from_numpy(lr.astype(np.int64)),
              u=torch.from_numpy(st.u_flat[g].astype(np.float64)), th0=torch.from_numpy(st.th0[lr]),
              a=torch.from_numpy(st.a[lr]), c=torch.from_numpy(st.c[lr]), fid=torch.from_numpy(fid.astype(np.int64)),
-             m=torch.from_numpy(np.broadcast_to(st.m, (M, 6)).copy()))
+             m=torch.from_numpy(np.broadcast_to(st.m, (M, 6)).copy()),
+             geo_res=torch.from_numpy(st.res_flat[g]))           # read only by geo_surprise models (2026-12-15)
     if st.unit is not None:                                  # nuScenes: firing units and side-information times
         b["unit"] = torch.full((M,), st.unit, dtype=torch.float64)
         b["tt"] = torch.from_numpy(st.tt_flat[g])
@@ -1389,6 +1391,11 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
         st.vp_flat[tg] = vp.to(torch.int64).numpy()
         st.vt_flat[tg] = vt.numpy()
         st.set_thd_flat(tg)
+        if kw.get("geo_surprise"):                 # the points' own prediction errors (as build_context computes them)
+            mm_ = torch.from_numpy(np.broadcast_to(st.m, (len(tg), 6)).copy())
+            tt_ = None if st.tt_flat is None else torch.from_numpy(st.tt_flat[tg])
+            qd_ = undo_motion(mm_, torch.from_numpy(st.cen(st.vt_flat[tg])), tt=tt_)
+            st.res_flat[tg] = geo_error(qd_, it["o"].cpu(), it["d"].cpu(), torch.log(it["shat"].cpu())).numpy()
         if fb is not None:                         # the base model's bits of the points just decoded (their voxels)
             base, bkw = fb
             bkw = with_tiling(bkw, kw)             # 2026-12-14: under the main model's cuts (as training)
@@ -1434,6 +1441,8 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
     HB-122, stream LATR): the ray mode - every point within ray_tau of its original: a depth cell along its predicted ray
     (width 2 sqrt(ray_tau^2 - 2 (ray_lat / 2)^2)) and lateral steps of ray_lat across it (decode returns positions)."""
     torch.set_num_threads(1)
+    if kw.get("geo_surprise") and ray_tau is not None:
+        raise NotImplementedError("geo_surprise with the ray mode: the decoded positions are not voxel centres")
     t0 = time.perf_counter()
     p = b["p"].numpy()
     laser = b["laser"].numpy()

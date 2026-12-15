@@ -94,12 +94,17 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["bands"] = tuple(int(x) for x in mcfg["bands"])
     if mcfg.get("row_reach") is not None:                # HB-167: rows-above slots at most this far ahead (lead)
         ctx_kw["row_reach"] = int(mcfg["row_reach"])
+    if str(mcfg.get("fb_base", "")) == "geo":             # 2026-12-15: the neighbours' own errors, no base model
+        ctx_kw["geo_surprise"] = True
     return model, ctx_kw
 
 
 def load_fb_base(run: str, device):
     """EXP-0157 (HB-114): a trained lattice model whose per-point bits (the surprise of each decoded point) become a
-    feature of the neighbour slots. Decodable: a neighbour's bits are known once it is decoded."""
+    feature of the neighbour slots. Decodable: a neighbour's bits are known once it is decoded. "geo" (2026-12-15): no
+    base model - build_context(geo_surprise=True) appends the neighbours' own prediction errors instead (None here)."""
+    if run == "geo":
+        return None
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
     base, kw = make_model(cfg["model"])
     base.load_state_dict(torch.load(ROOT / "outputs/runs" / run / "ckpt_final.pt", map_location=device)["model"])

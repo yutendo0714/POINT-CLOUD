@@ -387,3 +387,32 @@ def test_roundtrip_anchor_pointer(run="EXP-0213"):
     vox, _ = codec.decode(model, kw2, stream, fb)
     vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / 16.0).astype(np.int64)
     assert vox.shape == vin.shape and (vox == vin).all()
+
+
+def test_roundtrip_geo_surprise():
+    """2026-12-15: the neighbours' own prediction errors as the surprise feature (no base model): the codec stores each
+    point's error once decoded and the model reads them for its neighbours - lossless, and the coder's ideal range bits
+    match the training path's (full-frame) estimate on the crop."""
+    from pcc.lattice import codec
+    from pcc.lattice.context import build_context
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    cfg = load_config(str(ROOT / "configs/lattice/EXP-0223_lattice_dev_geo_surprise.yaml"))
+    torch.manual_seed(0)
+    model, kw = make_model(cfg["model"])
+    model.eval()
+    assert kw.get("geo_surprise")
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f])[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 400)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    stream, st = codec.encode(model, kw, b, 16.0, None)
+    vox, _ = codec.decode(model, kw, stream, None)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / 16.0).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
+    with torch.no_grad():
+        model(build_context(b, 16.0, **kw))
+    est = float(model.last_parts[0].sum())
+    assert abs(st["est_bits"]["range"] / est - 1) < 1e-3

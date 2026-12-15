@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0213_lattice_dev_combo_center.yaml
+exp_id: EXP-0223
+description: "Speed of the final configuration (2026-12-15, ANA-0022 section 5.6b): the neighbours' surprise feature (HB-114) needs the base model 0143 at every wavefront step (on the GPU a step of the 0192 type costs 61 ms against 17.6 ms for the light 0195 type). EXP-0213 with the surprise replaced by each neighbour's own prediction error - the log of its decoded depth along its own predicted ray minus its base prediction (LOCO-I) - computed from geometry on both sides, no second network. Same seed, data order and budget; pair 0213, evaluated on 08 every 10th scan. Keep if it costs little against 0213 (0157 -> the surprise under 0143 gave -1.2..-2.4% over no surprise)."
+tags: [HB-114, ANA-0022, lattice, speed, surprise, dev-protocol]
+model:
+  fb_base: geo

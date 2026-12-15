@@ -63,6 +63,13 @@ def with_tiling(base_kw: dict, main_kw: dict | None) -> dict:
     return out
 
 
+def geo_error(qd: torch.Tensor, o: torch.Tensor, d: torch.Tensor, lshat: torch.Tensor) -> torch.Tensor:
+    """A point's own prediction error (geo_surprise, 2026-12-15): log of its decoded depth along its predicted ray
+    (o, d) minus its base prediction's log, clamped to +-3. Training computes it for every row; the codec once the
+    point is decoded (the same formula on the same decodable quantities)."""
+    return (torch.log(((qd - o) * d).sum(1).clamp_min(0.05)) - lshat).clamp(-3, 3)
+
+
 def _const(vals, dev, dtype=torch.int64) -> torch.Tensor:
     """A small constant tensor on the device, cached: no host-to-device copy (and no synchronisation) per call - the real
     codec calls build_context once per wavefront step (2026-12-11)."""
@@ -92,7 +99,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   selfsim: bool = False, hyp: bool = False, temporal: int = 0, lateral: bool = False,
                   azpred: str = "median", return_internal: bool = False, split: str = "point",
                   temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None,
-                  ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None) -> dict:
+                  ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None,
+                  geo_surprise: bool = False) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -150,6 +158,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
     row_reach (2026-12-14, HB-167): the rows-above slots reach at most this many returns past the row's index at the
     predicted azimuth (offsets > row_reach are invalid), so the wavefront's lead can shrink to about row_reach + 2
     (video coding's wavefront: the above-right reach sets the lag). None: the offsets as configured (up to +5).
+    geo_surprise (2026-12-15): one more slot feature, each neighbour's own prediction error - the log of its decoded
+    depth along its own predicted ray minus its base prediction's log (the neighbour's surprise without the base
+    model of HB-114: no second network per wavefront step). Full mode: computed for every row; query mode (the
+    codec): read from b["geo_res"], stored by the codec as each point is decoded.
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -422,6 +434,16 @@ def build_context(b: dict, posq: float, prev: int = 4,
         (ls_nb - lshat[:, None]).clamp(-3, 3),
         ls_nb / 4.0,
     ], 2) * ok[..., None].double()
+    if geo_surprise:                                  # each neighbour's own prediction error (decodable, no 2nd net)
+        if "geo_res" in b:                            # the codec: stored as each point was decoded (geo_error)
+            res_all = b["geo_res"].to(dev).double()
+        else:
+            assert full, "geo_surprise: the query mode reads b['geo_res'] (stored by the codec)"
+            res_all = geo_error(qd, o, d, lshat)      # every row is a query row here
+        inside = nb < N
+        rn = res_all[nb.clamp(max=N - 1)]
+        fg = torch.where(ok & inside, torch.log1p(rn.abs() / 0.01) / 2.0, torch.zeros_like(rn))
+        f_slot = torch.cat([f_slot, fg[..., None]], 2)
     gl = [lshat / 4.0, torch.full_like(lshat, math.log2(posq) / 6.0), torch.sin(th_pred), torch.cos(th_pred), a * 3.0]
     if order != "raster":
         gl.append(pas_t.double())
