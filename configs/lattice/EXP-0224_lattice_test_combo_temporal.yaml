@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0192_lattice_test_combo_center.yaml
+exp_id: EXP-0224
+description: "Final confirmation F3 (ANA-0022 section 6, ADR-0018 stage 4): the inter configuration fixed on dev - EXP-0192 (the final intra lattice) + 4 previous-scan slots (EXP-0220 on dev: -2.6..-5.2% over 0213; the old inter model 0177 / 0193 lacked the hypotheses and the surprise). Trained once on 00-10 (ground-truth relative poses), evaluated once on 11-21 every 10th scan (the encoder's ICP poses, as 0177), and on KITTI-360 (never used for a decision). No selection follows."
+tags: [ANA-0022, ADR-0018, lattice, temporal, inter, final, test-protocol]
+model:
+  temporal: 4

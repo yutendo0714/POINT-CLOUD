@@ -9,6 +9,8 @@ Saved to outputs/cache/est_relpose/<seq>.npz (idx, T, fitness, rmse). --check co
 
   nice -n 19 env OMP_NUM_THREADS=1 python scripts/data/estimate_relposes.py --seqs 08 --stride 40 --check
   nice -n 19 env OMP_NUM_THREADS=1 python scripts/data/estimate_relposes.py --seqs 11 12 ... 21 --stride 10
+  nice -n 19 env OMP_NUM_THREADS=1 python scripts/data/estimate_relposes.py --root data/kitti360_seq \
+      --seqs k3_0003 k3_0007 k3_0010 --stride 10 --workers 3
 """
 from __future__ import annotations
 
@@ -48,8 +50,8 @@ def icp(src: o3d.geometry.PointCloud, dst: o3d.geometry.PointCloud, init: np.nda
 
 
 def job(arg):
-    seq, idxs = arg
-    files = sorted((ROOT / "data/semantickitti/sequences" / seq / "velodyne").glob("*.bin"))
+    seq, idxs, root = arg
+    files = sorted((ROOT / root / "sequences" / seq / "velodyne").glob("*.bin"))
     out_T, out_f, out_r = [], [], []
     for i in idxs:
         init = np.eye(4)
@@ -72,13 +74,15 @@ def main():
     ap.add_argument("--stride", type=int, default=10)
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--check", action="store_true", help="compare with the ground-truth relative poses")
+    ap.add_argument("--root", default="data/semantickitti",
+                    help="dataset root with sequences/<seq>/velodyne (data/kitti360_seq: KITTI-360 in this layout)")
     args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     jobs = []
     for seq in args.seqs:
-        n = len(list((ROOT / "data/semantickitti/sequences" / seq / "velodyne").glob("*.bin")))
+        n = len(list((ROOT / args.root / "sequences" / seq / "velodyne").glob("*.bin")))
         idxs = [i for i in range(0, n, args.stride) if i >= 1]
-        jobs.append((seq, idxs))
+        jobs.append((seq, idxs, args.root))
     with Pool(args.workers) as pool:
         for seq, idx, T, fit, rmse in pool.imap(job, jobs):
             tag = "_check" if args.check else ""

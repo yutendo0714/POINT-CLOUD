@@ -229,7 +229,12 @@ def main():
         n_all = len(train_files)
         train_files = full_lattice_only(train_files)
         print(f"[lattice] training scans with all 64 lasers recovered: {len(train_files)} of {n_all}", flush=True)
-        val_files = lidar.semantickitti_files(root, SEQS[dcfg["val_seqs"]], int(dcfg.get("val_stride", 10)))
+        # val_root / a list of val_seqs (2026-12-16): e.g. KITTI-360 in the KITTI layout for the final confirmation
+        # (--eval-only --set data.val_root=data/kitti360_seq "data.val_seqs=[k3_0003, k3_0007, k3_0010]")
+        vs_ = dcfg["val_seqs"]
+        val_files = lidar.semantickitti_files(ROOT / dcfg.get("val_root", dcfg.get("root", "data/semantickitti")),
+                                              SEQS[vs_] if isinstance(vs_, str) else [str(x) for x in vs_],
+                                              int(dcfg.get("val_stride", 10)))
         val_files = val_files[: int(dcfg.get("val_max_frames", 200))]
         ana_files = lidar.semantickitti_files(root, ["08"], 400)[:10]      # the 10 frames of ANA-0009 / ANA-0010
     model, ctx_kw = make_model(cfg["model"])
