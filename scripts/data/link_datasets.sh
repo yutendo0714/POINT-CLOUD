@@ -4,6 +4,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DATA_ROOT="${PCC_DATA_ROOT:-/dpl}"
 link() {  # name  target
+  # 2026-12-15: leave a link that already points to its target alone - re-creating it (ln -sfn = unlink + symlink)
+  # leaves a moment without the link, and a training run reading through it failed (EXP-0216)
+  if [ "$(readlink "$ROOT/data/$1" 2>/dev/null)" = "$2" ]; then echo "data/$1 -> $2 (kept)"; return; fi
   if [ -e "$2" ]; then ln -sfn "$2" "$ROOT/data/$1"; echo "data/$1 -> $2"; else echo "skip data/$1 ($2 missing)"; fi
 }
 link semantickitti "$DATA_ROOT/semantickitti/dataset"
