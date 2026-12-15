@@ -1,0 +1,7 @@
+base: configs/lattice/EXP-0220_lattice_dev_combo_temporal.yaml
+exp_id: EXP-0222
+description: "The fast inter configuration (2026-12-15, ANA-0022 section 5.8): EXP-0220 (0213 + 4 previous-scan slots, dev) with 8 azimuth sectors and 8 laser bands (408 sequential steps instead of ~3,000). The previous scan is fully decoded, so its slots do not limit the parallelism, and it sees the surfaces the cut rows above would have shown (the step points' main help) - the tiles may cost less here than intra (0217 vs 0213: +1.3..2.1%). Same seed, data order and budget; pair 0220, evaluated on 08 every 10th scan."
+tags: [HB-164, HB-119, ANA-0022, lattice, tiles, temporal, inter, dev-protocol]
+model:
+  sectors: 8
+  bands: [8, 16, 24, 32, 40, 48, 56]

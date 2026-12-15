@@ -449,15 +449,27 @@ def build_context(b: dict, posq: float, prev: int = 4,
         tmpl = hist - hist[:, :1]
         best = torch.full_like(T_(rdd), float("inf"))
         inc = torch.zeros_like(T_(rdd))
-        for s_ in range(2, 66):
-            cj = q - s_
-            okc = sm(cj) & sm(cj - D) & okh
+        # the 64 earlier firings in chunks of 16 (2026-12-15: one call per chunk instead of per firing - fewer small
+        # operations per wavefront step); the first minimum wins as in the firing-by-firing scan (argmin returns the
+        # first minimal index within a chunk, a later chunk replaces only a strictly smaller distance), so the
+        # values are the same
+        def sm2(J):                                                # sm for (nq, W) indices
+            JC_ = J.clamp(0, N - 1)
+            r_ = (J >= 0) & (J < N) & (fid[JC_] == fid_t[:, None]) & (laser[JC_] == laser_t[:, None])
+            return r_ if sec is None else r_ & (sec[JC_] == sec_t[:, None])
+        for s0 in range(2, 66, 16):
+            sh = torch.arange(s0, s0 + 16, device=dev)
+            cj = q[:, None] - sh[None, :]                                   # (nq, 16)
+            okc = sm2(cj) & sm2(cj - D) & okh[:, None]
             cjc = cj.clamp_min(0)
-            th_ = torch.stack([rdd[(cjc - 1 - t_).clamp_min(0)] for t_ in range(D)], 1)
-            dist = ((th_ - th_[:, :1]) - tmpl).pow(2).sum(1).masked_fill(~okc, float("inf"))
-            better = dist < best
-            best = torch.where(better, dist, best)
-            inc = torch.where(better, rdd[cjc] - rdd[(cjc - 1).clamp_min(0)], inc)
+            th_ = torch.stack([rdd[(cjc - 1 - t_).clamp_min(0)] for t_ in range(D)], 2)   # (nq, 16, D)
+            dist = ((th_ - th_[..., :1]) - tmpl[:, None, :]).pow(2).sum(2).masked_fill(~okc, float("inf"))
+            ic = dist.argmin(1, keepdim=True)
+            dmin = dist.gather(1, ic)[:, 0]
+            cjm = cjc.gather(1, ic)[:, 0]
+            better = dmin < best
+            best = torch.where(better, dmin, best)
+            inc = torch.where(better, rdd[cjm] - rdd[(cjm - 1).clamp_min(0)], inc)
         oks = torch.isfinite(best) & L_ok
         pred_s = (sL + inc).clamp(0.5, 150.0)
         if selfsim:
