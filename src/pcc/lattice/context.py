@@ -93,6 +93,51 @@ def undo_motion(m: torch.Tensor, p: torch.Tensor, dt: torch.Tensor | None = None
     return rot_apply(t * m[:, 3:6], p - t * m[:, 0:3], inverse=True)
 
 
+def prev_placement(b: dict, posq: float, temporal_render: bool = False):
+    """The previous scan (HB-119, EXP-0159) placed on this scan's lasers: its points decoded at the same posQ (b["pp"],
+    their frame b["fid_pp"]), moved by the relative pose b["T"] into this scan's frame and sensor frame (b["mF"]), each
+    put on the laser whose cone (b["ca"], b["cc"]) is nearest, with its azimuth on that laser's branch (b["th0F"]);
+    sorted by (frame, laser, azimuth). Returns (qpp, fpp, lpp, azpp, srt, ks). build_context calls it per batch; the
+    codec once per frame (2026-12-15) and passes the result as b["prev_pre"]."""
+    pp, fpp = b["pp"], b["fid_pp"]
+    Np = pp.shape[0]
+    if not Np:
+        e = pp.new_zeros((0,))
+        return pp.new_zeros((0, 3)), fpp, fpp, e, fpp, e
+    vpp = torch.round((pp * 1000.0 + OFF_MM) / posq)
+    cpp = (vpp * posq - OFF_MM) / 1000.0                         # decoded previous scan, its own frame
+    Tm = b["T"][fpp]
+    xpp = torch.einsum("nij,nj->ni", Tm[:, :3, :3], cpp) + Tm[:, :3, 3]
+    if temporal_render and "paF" in b:
+        # HB-143 (2026-12-10): the slots come from the previous scan rendered from this scan's sensor (its
+        # acquisition graph's vertical edges cut by this scan's cones: points where this scan's lasers meet the
+        # previous surface) instead of the raw moved points; frames without usable cones keep the raw points
+        from pcc.models.context.render import render_prev_torch
+        xs, fs = [], []
+        for f_ in range(b["T"].shape[0]):
+            sel = fpp == f_
+            rend = None
+            if bool(sel.any()) and int(torch.isfinite(b["paF"][f_]).sum()) >= 2 \
+                    and int(torch.isfinite(b["caF"][f_]).sum()) >= 2:
+                rend = render_prev_torch(cpp[sel], b["pmF"][f_], b["paF"][f_], b["pcF"][f_], b["T"][f_],
+                                         b["mF"][f_], b["caF"][f_], b["ccF"][f_])
+            if rend is None or len(rend) == 0:
+                rend = xpp[sel]
+            xs.append(rend)
+            fs.append(torch.full((len(rend),), f_, dtype=torch.int64, device=rend.device))
+        xpp, fpp = torch.cat(xs), torch.cat(fs)
+    qpp = undo_motion(b["mF"][fpp], xpp, None if "dtF" not in b else b["dtF"][fpp])   # this scan's sensor frame
+    rpp = torch.hypot(qpp[:, 0], qpp[:, 1])
+    gpp = (qpp[:, 2:3] - (b["ca"][fpp] * rpp[:, None] + b["cc"][fpp])).abs()
+    lpp = gpp.argmin(1)                                          # this scan's laser of each previous point
+    th0pp = b["th0F"][fpp, lpp]
+    azpp = th0pp + torch.remainder(torch.atan2(qpp[:, 1], qpp[:, 0]) - th0pp, 2 * math.pi)
+    kpp = fpp.double() * 1000.0 + lpp.double() * 10.0 + azpp
+    srt = torch.argsort(kpp)
+    ks = kpp[srt]
+    return qpp, fpp, lpp, azpp, srt, ks
+
+
 def build_context(b: dict, posq: float, prev: int = 4,
                   rows_above: tuple = ((1, (-3, -2, -1, 0, 1, 2)), (2, (-2, -1, 0, 1))), M: int = 8,
                   order: str = "raster", planes: bool = False, nxt: int = 0, target: str = "bins",
@@ -326,46 +371,19 @@ def build_context(b: dict, posq: float, prev: int = 4,
         kind += [o_] * len(offs)
     qd_all, thd_all = qd, thd
     if temporal:
-        pp, fpp = b["pp"], b["fid_pp"]
-        Np = pp.shape[0]
+        if "prev_pre" in b:                       # the codec: one previous scan, placed once per frame (prev_placement)
+            qpp, fpp, lpp, azpp, srt, ks = b["prev_pre"]
+            fid_l = torch.zeros_like(fid_t)        # the local arrays number their targets as frames; one previous scan
+        else:
+            qpp, fpp, lpp, azpp, srt, ks = prev_placement(b, posq, temporal_render)
+            fid_l = fid_t
+        Np = qpp.shape[0]
         if Np:
-            vpp = torch.round((pp * 1000.0 + OFF_MM) / posq)
-            cpp = (vpp * posq - OFF_MM) / 1000.0                         # decoded previous scan, its own frame
-            Tm = b["T"][fpp]
-            xpp = torch.einsum("nij,nj->ni", Tm[:, :3, :3], cpp) + Tm[:, :3, 3]
-            if temporal_render and "paF" in b:
-                # HB-143 (2026-12-10): the slots come from the previous scan rendered from this scan's sensor (its
-                # acquisition graph's vertical edges cut by this scan's cones: points where this scan's lasers meet the
-                # previous surface) instead of the raw moved points; frames without usable cones keep the raw points
-                from pcc.models.context.render import render_prev_torch
-                xs, fs = [], []
-                for f_ in range(b["T"].shape[0]):
-                    sel = fpp == f_
-                    rend = None
-                    if bool(sel.any()) and int(torch.isfinite(b["paF"][f_]).sum()) >= 2 \
-                            and int(torch.isfinite(b["caF"][f_]).sum()) >= 2:
-                        rend = render_prev_torch(cpp[sel], b["pmF"][f_], b["paF"][f_], b["pcF"][f_], b["T"][f_],
-                                                 b["mF"][f_], b["caF"][f_], b["ccF"][f_])
-                    if rend is None or len(rend) == 0:
-                        rend = xpp[sel]
-                    xs.append(rend)
-                    fs.append(torch.full((len(rend),), f_, dtype=torch.int64, device=rend.device))
-                xpp, fpp = torch.cat(xs), torch.cat(fs)
-                Np = xpp.shape[0]
-            qpp = undo_motion(b["mF"][fpp], xpp, None if "dtF" not in b else b["dtF"][fpp])   # this scan's sensor frame
-            rpp = torch.hypot(qpp[:, 0], qpp[:, 1])
-            gpp = (qpp[:, 2:3] - (b["ca"][fpp] * rpp[:, None] + b["cc"][fpp])).abs()
-            lpp = gpp.argmin(1)                                          # this scan's laser of each previous point
-            th0pp = b["th0F"][fpp, lpp]
-            azpp = th0pp + torch.remainder(torch.atan2(qpp[:, 1], qpp[:, 0]) - th0pp, 2 * math.pi)
-            kpp = fpp.double() * 1000.0 + lpp.double() * 10.0 + azpp
-            srt = torch.argsort(kpp)
-            ks = kpp[srt]
-            j0 = torch.searchsorted(ks, fid_t.double() * 1000.0 + laser_t.double() * 10.0 + th_pred)
+            j0 = torch.searchsorted(ks, fid_l.double() * 1000.0 + laser_t.double() * 10.0 + th_pred)
             for a_ in range(-(temporal // 2), temporal - temporal // 2):
                 j = (j0 + a_).clamp(0, Np - 1)
                 jj = srt[j]
-                okt = (fpp[jj] == fid_t) & (lpp[jj] == laser_t) & ((azpp[jj] - th_pred).abs() < 4 * UNIT)
+                okt = (fpp[jj] == fid_l) & (lpp[jj] == laser_t) & ((azpp[jj] - th_pred).abs() < 4 * UNIT)
                 idx.append(N + jj)
                 val.append(okt)
                 kind.append(200)

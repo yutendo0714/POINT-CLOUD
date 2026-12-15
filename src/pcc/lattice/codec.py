@@ -48,7 +48,7 @@ import torch
 import torch.nn.functional as F
 
 from pathlib import Path
-from pcc.lattice.context import UNIT, build_context, geo_error, undo_motion, with_tiling
+from pcc.lattice.context import UNIT, build_context, geo_error, prev_placement, undo_motion, with_tiling
 from pcc.lattice.model import OFF_MM, wrap_pi
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")      # deterministic cuBLAS for the device path
@@ -603,6 +603,45 @@ def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None, st_lat: La
     return out
 
 
+# ------------------------------------------------------------------------------------- the previous scan (inter)
+def pose_side(T: np.ndarray) -> tuple[bytes, np.ndarray]:
+    """The relative pose as side information (2026-12-15, the inter lattice HB-119): rotation vector and translation
+    as 6 float32 (24 bytes), and the 4 x 4 transform both sides rebuild from them."""
+    R = np.asarray(T, dtype=np.float64)[:3, :3]
+    ang = math.acos(max(-1.0, min(1.0, (np.trace(R) - 1.0) / 2.0)))
+    if ang < 1e-12:
+        rv = np.zeros(3)
+    else:
+        w = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+        rv = w / (2.0 * math.sin(ang)) * ang
+    v6 = np.concatenate([rv, np.asarray(T, dtype=np.float64)[:3, 3]]).astype(np.float32)
+    return v6.tobytes(), pose_from_side(v6)
+
+
+def pose_from_side(v6: np.ndarray) -> np.ndarray:
+    v = np.asarray(v6, dtype=np.float32).astype(np.float64)
+    rv, t = v[:3], v[3:]
+    th = float(np.linalg.norm(rv))
+    K_ = np.array([[0.0, -rv[2], rv[1]], [rv[2], 0.0, -rv[0]], [-rv[1], rv[0], 0.0]]) / (th if th > 0 else 1.0)
+    R = np.eye(3) + math.sin(th) * K_ + (1.0 - math.cos(th)) * (K_ @ K_)
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = R, t
+    return T
+
+
+def prev_scan_state(st: "FrameState", prev_vox: np.ndarray | None, T: np.ndarray):
+    """The previous scan, decoded at this frame's posQ (voxels prev_vox), placed on this frame's lasers once per frame
+    with this frame's side information - as build_context places it in training (prev_placement)."""
+    pv = np.zeros((0, 3)) if prev_vox is None else np.asarray(prev_vox, dtype=np.int64)
+    K = st.K
+    b = dict(pp=torch.from_numpy(st.cen(pv)), fid_pp=torch.zeros(len(pv), dtype=torch.int64),
+             T=torch.from_numpy(np.asarray(T, dtype=np.float64))[None],
+             mF=torch.from_numpy(st.m.astype(np.float64))[None],
+             ca=torch.from_numpy(np.nan_to_num(st.a[:K]))[None], cc=torch.from_numpy(np.nan_to_num(st.c[:K]))[None],
+             th0F=torch.from_numpy(st.th0[:K].astype(np.float64))[None])
+    return prev_placement(b, st.posq)
+
+
 # --------------------------------------------------------------------------------------------- the frame coder
 class FrameState:
     """Per-laser arrays of one frame (side information in its float32 form)."""
@@ -656,6 +695,7 @@ class FrameState:
         self.dec = np.zeros(self.K, dtype=np.int64)
         self.sec = None
         self.grp = None                                                # laser bands (HB-164)
+        self.prev_pre = None                                           # the placed previous scan (inter, HB-119)
 
     def set_sectors(self, S: int):
         """HB-151: each laser's returns cut into S azimuth sectors (from the nominal azimuth, as build_context), decoded
@@ -861,6 +901,8 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int],
              a=torch.from_numpy(st.a[lr]), c=torch.from_numpy(st.c[lr]), fid=torch.from_numpy(fid.astype(np.int64)),
              m=torch.from_numpy(np.broadcast_to(st.m, (M, 6)).copy()),
              geo_res=torch.from_numpy(st.res_flat[g]))           # read only by geo_surprise models (2026-12-15)
+    if st.prev_pre is not None:                              # inter: the previous scan, placed once per frame
+        b["prev_pre"] = st.prev_pre
     if st.unit is not None:                                  # nuScenes: firing units and side-information times
         b["unit"] = torch.full((M,), st.unit, dtype=torch.float64)
         b["tt"] = torch.from_numpy(st.tt_flat[g])
@@ -1480,6 +1522,14 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
         lv = ray_lat if ray_lat_v is None else ray_lat_v
         wc = 2.0 * math.sqrt(ray_tau ** 2 - (ray_lat / 2.0) ** 2 - (lv / 2.0) ** 2)
         ray = tuple(float(np.float32(v)) for v in (ray_tau, wc, ray_lat, lv))
+    pose_b = b""
+    if kw.get("temporal"):                     # inter (HB-119): the previous scan at this posQ and the relative pose
+        assert "pp" in b and "T" in b, "inter: the batch needs the previous scan (pp) and the relative pose (T)"
+        assert not kw.get("temporal_render"), "inter codec: the raw previous points only"
+        pose_b, Tq = pose_side(b["T"].numpy()[0])
+        pp = b["pp"].numpy()
+        pv = np.round((pp * 1000.0 + OFF_MM) / posq).astype(np.int64) if len(pp) else np.zeros((0, 3), dtype=np.int64)
+        st.prev_pre = prev_scan_state(st, pv, Tq)
     code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free, device=device, tol=tol, ray=ray)
     payload = cd.finish()
     if ray is None:
@@ -1501,6 +1551,7 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
                 flags |= 8
                 extra = corr.astype(np.int8).tobytes()
         head = header_bytes(st, b"LATR" + struct.pack("<B", flags)) + struct.pack("<ffff", *ray) + extra
+    head = head + pose_b                       # inter: 6 float32 after the header (the model says whether)
     stream = head + struct.pack("<I", len(payload)) + payload
     stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=len(p), lat3=lat3,
                  steps_lat2_bits=trial2.bits.get("steps"), steps_lat3_bits=trial3.bits.get("steps"),
@@ -1508,7 +1559,8 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
     return stream, stats
 
 
-def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, device=None) -> tuple[np.ndarray, dict]:
+def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, device=None,
+           prev_vox: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
     """-> decoded voxels (N, 3) int64 in coding order (laser by laser), statistics; LATR (ray mode): the decoded
     positions (N, 3) float64 in metres instead."""
     torch.set_num_threads(1)
@@ -1551,6 +1603,10 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
         elif flags & 8:
             corr = np.frombuffer(stream, dtype=np.int8, count=K, offset=off).astype(np.int64)
             off += K
+    Tq = None
+    if kw.get("temporal"):                     # inter (HB-119): the relative pose after the header
+        Tq = pose_from_side(np.frombuffer(stream, dtype=np.float32, count=6, offset=off))
+        off += 24
     (n_pay,) = struct.unpack_from("<I", stream, off)
     off += 4
     cd = Dec(stream[off:off + n_pay])
@@ -1560,6 +1616,8 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
     else:
         u_list = code_steps_xl(cd, None, counts, start_units(arrs[0])) if lat3 else code_steps(cd, None, counts)
     st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit, lead=lead)
+    if Tq is not None:                         # the previous scan as the caller decoded it (None: the first scan)
+        st.prev_pre = prev_scan_state(st, prev_vox, Tq)
     stats: dict = {"progress": "dec"}
     code_geometry(cd, model, kw, st, None, stats, fb, device=device, ray=ray)
     if latr:

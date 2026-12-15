@@ -78,7 +78,7 @@ def main():
                 from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
                 b = collate([NuScenesLatticeFrames([f])[0]])
             else:
-                b = collate([LatticeFrames([f])[0]])
+                b = collate([LatticeFrames([f], temporal=bool(kw.get("temporal")))[0]])
             with torch.no_grad():                                   # the model's estimate on the whole frame
                 ctx_e = build_context(b, q, **kw)
                 if fb is not None:
@@ -87,7 +87,10 @@ def main():
                 est_range, est_lat = (x.sum().item() for x in model.last_parts)
             stream, se = codec.encode(model, kw, b, q, fb, free=args.free, lead=args.lead, device=args.device)
             if args.decode_first is None or fi < args.decode_first:
-                vox, sd = codec.decode(model, kw, stream, fb, lead=args.lead, device=args.device)
+                pv = None                              # inter: the previous scan as the decoder has it (same posQ)
+                if kw.get("temporal") and len(b["pp"]):
+                    pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64)
+                vox, sd = codec.decode(model, kw, stream, fb, lead=args.lead, device=args.device, prev_vox=pv)
                 vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
                 vout = np.unique(vox, axis=0)
                 lossless = vin.shape == vout.shape and bool((vin == vout).all())

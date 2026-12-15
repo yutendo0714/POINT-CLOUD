@@ -416,3 +416,32 @@ def test_roundtrip_geo_surprise():
         model(build_context(b, 16.0, **kw))
     est = float(model.last_parts[0].sum())
     assert abs(st["est_bits"]["range"] / est - 1) < 1e-3
+
+
+def test_roundtrip_inter(run="EXP-0220"):
+    """2026-12-15 (HB-119): the inter lattice - the previous scan at the same posQ, placed once per frame with this
+    frame's side information, and the relative pose as 6 float32 after the header - decodes every return to its voxel,
+    in order, given the previous scan's voxels; without them it does not."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import frames_for, load_config, load_fb_base, make_model
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[401])
+    b = collate([frames_for([f], kw)[0]])
+    posq = 16.0
+    pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    keep = (b["laser"] < 6) & (b["u"] < 300)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    stream, _ = codec.encode(model, kw, b, posq, fb)
+    vox, _ = codec.decode(model, kw, stream, fb, prev_vox=pv)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
