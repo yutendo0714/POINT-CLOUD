@@ -25,6 +25,8 @@ EXP-0224 lattice configs/lattice/EXP-0224_lattice_test_combo_temporal.yaml
 EXP-0227 lattice configs/lattice/EXP-0227_lattice_test_combo_temporal_rows.yaml
 EXP-0228 lattice configs/lattice/EXP-0228_lattice_test_fast_intra.yaml
 EXP-0229 lattice configs/lattice/EXP-0229_lattice_test_fast_inter.yaml
+# the final confirmation on KITTI-360, once, alone on the GPU
+ANA-K360-lat cmd scripts/exp/jobs/ANA_final_k360.sh
 # 2026-12-15 03:30: HB-160 revised - a pointer over the anchors (selection of the neighbour whose surface continues)
 EXP-0221 lattice configs/lattice/EXP-0221_lattice_dev_anchor_pointer.yaml
 EXP-0219 lattice configs/lattice/EXP-0219_lattice_dev_noanchors.yaml
