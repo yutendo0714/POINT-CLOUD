@@ -62,11 +62,26 @@ MAGIC = b"LAT3"                # LAT2 streams (step classes by code_steps) still
 Q_TH0, Q_A, Q_C = 2 * math.pi / 65536, 2e-5, 1e-5
 
 
-def quant_side(th0: np.ndarray, a: np.ndarray, c: np.ndarray):
-    """int16 codes of the per-laser side information."""
+def side_scales(a: np.ndarray, c: np.ndarray) -> tuple[int, int]:
+    """Per-frame scale exponents of the cone codes (2026-12-17): the step of a / c doubles until the frame's largest
+    value fits int16. At highway speed (sequence 21: 1,969 of 2,721 scans) the cone fit of a laser can reach
+    |c| = 1.2 m and a = -0.68, beyond the int16 range of the fixed steps (0.33 m, 0.66): the clipped cone sent the
+    predicted rays of that laser off and tripled the lateral bits of such a frame (EXP-0192 real coder, 21/000500,
+    posQ 16: lateral 1.56 against the model's 0.54 bit / point). 0 for every other frame (the steps as before)."""
+    def k_(v, q):
+        mx = float(np.max(np.abs(v))) if len(v) else 0.0
+        k = 0
+        while mx / (q * 2 ** k) > 32767 and k < 15:
+            k += 1
+        return k
+    return k_(np.nan_to_num(a), Q_A), k_(np.nan_to_num(c), Q_C)
+
+
+def quant_side(th0: np.ndarray, a: np.ndarray, c: np.ndarray, ka: int = 0, kc: int = 0):
+    """int16 codes of the per-laser side information (a / c with the steps Q_A 2^ka, Q_C 2^kc, side_scales)."""
     return (np.clip(np.round(np.angle(np.exp(1j * th0)) / Q_TH0), -32768, 32767).astype(np.int16),
-            np.clip(np.round(a / Q_A), -32768, 32767).astype(np.int16),
-            np.clip(np.round(c / Q_C), -32768, 32767).astype(np.int16))
+            np.clip(np.round(a / (Q_A * 2 ** ka)), -32768, 32767).astype(np.int16),
+            np.clip(np.round(c / (Q_C * 2 ** kc)), -32768, 32767).astype(np.int16))
 
 
 # ----------------------------------------------------------------------------------------------------------- CDFs
@@ -672,7 +687,8 @@ def prev_scan_state(st: "FrameState", prev_vox: np.ndarray | None, T: np.ndarray
 class FrameState:
     """Per-laser arrays of one frame (side information in its float32 form)."""
 
-    def __init__(self, posq, counts, th0_q, a_q, c_q, m, u_list, unit: float | None = None, lead: int | None = None):
+    def __init__(self, posq, counts, th0_q, a_q, c_q, m, u_list, unit: float | None = None, lead: int | None = None,
+                 side_scale: tuple[int, int] = (0, 0)):
         """th0_q / a_q / c_q: int16 codes (quant_side); both sides use their dequantised values. unit (nuScenes, ADR-0016,
         stream "LATN"): the azimuth per firing (float32 side information); u is then in firings and the time of every
         return comes from th0 and u (pcc.lattice.data_nuscenes.sweep_time). None: KITTI (0.09-deg units, file azimuth)."""
@@ -681,8 +697,9 @@ class FrameState:
         self.n = np.asarray(counts, dtype=np.int64)
         self.codes = (np.asarray(th0_q, dtype=np.int16), np.asarray(a_q, dtype=np.int16), np.asarray(c_q, dtype=np.int16))
         self.th0 = self.codes[0].astype(np.float64) * Q_TH0
-        self.a = self.codes[1].astype(np.float64) * Q_A
-        self.c = self.codes[2].astype(np.float64) * Q_C
+        self.side_scale = (int(side_scale[0]), int(side_scale[1]))         # cone code steps x 2^k (side_scales)
+        self.a = self.codes[1].astype(np.float64) * (Q_A * 2 ** self.side_scale[0])
+        self.c = self.codes[2].astype(np.float64) * (Q_C * 2 ** self.side_scale[1])
         self.m = m.astype(np.float32).astype(np.float64)
         self.u = [np.asarray(x, dtype=np.int64) for x in u_list]
         # lead (2026-12-11): how far past the predicted index the rows above must be decoded (and the local window's
@@ -1494,6 +1511,7 @@ def header_bytes(st: FrameState, magic: bytes = MAGIC) -> bytes:
     h += struct.pack(f"<{st.K}H", *[int(x) for x in st.n])
     for arr in st.codes:
         h += np.asarray(arr, dtype="<i2").tobytes()
+    h += struct.pack("<B", st.side_scale[0] | (st.side_scale[1] << 4))     # the cone codes' scale (2026-12-17)
     h += np.asarray(st.m, dtype=np.float32).tobytes()
     if st.unit is not None:                                  # LATN: the azimuth per firing
         h += struct.pack("<f", st.unit)
@@ -1523,7 +1541,8 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
     m = b["m"].numpy()[0]
     u_list = [b["u"].numpy()[ix].astype(np.int64) for ix in idx]
     unit = float(b["unit"].numpy()[0]) if "unit" in b else None       # nuScenes (ADR-0016): stream LATN
-    st = FrameState(posq, counts, *quant_side(th0, a, c), m, u_list, unit=unit, lead=lead)
+    ka, kc = side_scales(a, c)
+    st = FrameState(posq, counts, *quant_side(th0, a, c, ka, kc), m, u_list, unit=unit, lead=lead, side_scale=(ka, kc))
     # step classes: LAT3 (cross-laser beat) unless LAT2's contexts are cheaper on this frame (2 of 20 dev frames, many
     # gaps); the magic tells the decoder which - no extra bits. nuScenes: firing units, no beat - LAT2 only
     a0 = start_units(st.codes[0])
@@ -1609,6 +1628,8 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
     for _ in range(3):
         arrs.append(np.frombuffer(stream, dtype="<i2", count=K, offset=off).astype(np.int16))
         off += 2 * K
+    (sc_,) = struct.unpack_from("<B", stream, off)                  # the cone codes' scale (side_scales)
+    off += 1
     m = np.frombuffer(stream, dtype=np.float32, count=6, offset=off).astype(np.float64)
     off += 24
     unit = None
@@ -1641,7 +1662,7 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
         u_list = code_steps_mask(cd, None, counts, mask_offsets(th0d, float(np.float32(unit))))
     else:
         u_list = code_steps_xl(cd, None, counts, start_units(arrs[0])) if lat3 else code_steps(cd, None, counts)
-    st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit, lead=lead)
+    st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit, lead=lead, side_scale=(sc_ & 15, sc_ >> 4))
     if Tq is not None:                         # the previous scan as the caller decoded it (None: the first scan)
         st.prev_pre = prev_scan_state(st, prev_vox, Tq)
     stats: dict = {"progress": "dec"}
