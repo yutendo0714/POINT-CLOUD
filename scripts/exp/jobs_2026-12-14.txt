@@ -33,3 +33,5 @@ EXP-0219 lattice configs/lattice/EXP-0219_lattice_dev_noanchors.yaml
 # 2026-12-17: GPU decode times of the final configurations, alone on the GPU
 ANA-GPUTIME2-lat cmd scripts/exp/jobs/ANA_gpu_time_final.sh
 EXP-0215 lattice configs/lattice/EXP-0215_lattice_dev_combo_sectors16.yaml
+# 2026-12-17: real bitstreams of F2 / F4 on the 45 test frames (GPU path), alone on the GPU
+ANA-REALFAST-lat cmd scripts/exp/jobs/ANA_real_fast_45.sh
