@@ -22,11 +22,15 @@ KITTI_DEV_TRAIN = [s for s in KITTI_TRAIN if s != "08"]  # development protocol 
 KITTI_DEV_VAL = ["08"]
 # split aliases (moved here from pcc.engine.train on 2026-12-14, which imports torchsparse - a GPU at import -,
 # so that CPU-only scripts can resolve them; pcc.engine.train re-exports both)
-SEQ_ALIASES = {"train": KITTI_TRAIN, "test": KITTI_TEST, "dev_train": KITTI_DEV_TRAIN, "dev_val": KITTI_DEV_VAL}
+KITTI360_DRIVES = ["k3_0003", "k3_0007", "k3_0010"]       # KITTI-360 in the KITTI layout (data/kitti360_seq, ADR-0018)
+SEQ_ALIASES = {"train": KITTI_TRAIN, "test": KITTI_TEST, "dev_train": KITTI_DEV_TRAIN, "dev_val": KITTI_DEV_VAL,
+               "k360": KITTI360_DRIVES}
 
 
 def resolve_seqs(v) -> list[str]:
     if isinstance(v, str):
+        if "," in v:                                          # "a,b,c" (2026-12-16)
+            return [x for part in v.split(",") for x in resolve_seqs(part.strip())]
         return SEQ_ALIASES[v] if v in SEQ_ALIASES else [v]
     return [f"{int(s):02d}" if str(s).isdigit() else str(s) for s in v]
 

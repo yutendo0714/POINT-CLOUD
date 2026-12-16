@@ -364,6 +364,8 @@ def main():
     ap.add_argument("--pll", action="store_true", help="also the own-laser phase-locked variants (worse: 0.533 bpp)")
     ap.add_argument("--xl", nargs="*", default=["xl", "xl6", "xl_up"], help="cross-laser variants to run")
     ap.add_argument("--seqs", nargs="*", default=None, help="several sequences (overrides --seq), e.g. 11 12 ... 21")
+    ap.add_argument("--root", default="data/semantickitti",
+                    help="dataset root with sequences/<seq>/velodyne (data/kitti360_seq: KITTI-360, ADR-0018)")
     args = ap.parse_args()
     global ARGS_BIN, ARGS_PLL, ARGS_XL
     ARGS_XL = tuple(args.xl)
@@ -374,7 +376,7 @@ def main():
     seqs = args.seqs if args.seqs else [args.seq]
     files = []
     for sq in seqs:
-        files += [str(f) for f in sorted((ROOT / "data/semantickitti/sequences" / sq / "velodyne").glob("*.bin"))
+        files += [str(f) for f in sorted((ROOT / args.root / "sequences" / sq / "velodyne").glob("*.bin"))
                   [:: args.stride][: args.frames]]
     with Pool(args.workers) as pool:
         rows = pool.map(job, files)

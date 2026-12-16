@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "anypcc"))
 from finetune import CKPT, dataset_files, est_bits  # noqa: E402
 from pcc.anypcc.model import UCMCone  # noqa: E402
 from pcc.data import lidar  # noqa: E402
-from pcc.engine.train import resolve_seqs  # noqa: E402
+from pcc.data.lidar import resolve_seqs  # noqa: E402
 from pcc.utils.tracking import init_wandb  # noqa: E402
 
 
@@ -37,7 +37,7 @@ def main():
     ap.add_argument("--stride", type=int, default=50)
     ap.add_argument("--cone-max-mm", type=float, default=128.0)
     ap.add_argument("--child-split", choices=["z", "sensor"], default="z", help="HB-142: the 4-child stages")
-    ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti")
+    ap.add_argument("--dataset", choices=["kitti", "nuscenes", "kitti360"], default="kitti")
     ap.add_argument("--split", default="test", help="kitti: test (11-21); nuscenes (ADR-0016): val for decisions, test once")
     ap.add_argument("--posq", type=float, nargs="+", default=[4, 8, 16, 32, 64])
     args = ap.parse_args()

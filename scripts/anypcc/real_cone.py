@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "third_party" / "AnyPcc" / "src"))
 from coder.coder_intra import AnyPcc_CoderIntra  # noqa: E402  (upstream, unchanged)
 from pcc.data import lidar  # noqa: E402
-from pcc.engine.train import resolve_seqs  # noqa: E402
+from pcc.data.lidar import resolve_seqs  # noqa: E402
 from pcc.lattice.data import sensor_for  # noqa: E402
 from pcc.models.context.cone import cone_features  # noqa: E402
 from pcc.models.context.prev import N_FEAT as PREV_FEAT, prev_features  # noqa: E402
@@ -78,7 +78,7 @@ def main():
     ap.add_argument("--posq", type=int, nargs="+", default=[4, 8, 16, 32, 64])
     ap.add_argument("--check", type=int, default=5)
     ap.add_argument("--cone-max-mm", type=float, default=128.0)
-    ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti")
+    ap.add_argument("--dataset", choices=["kitti", "nuscenes", "kitti360"], default="kitti")
     ap.add_argument("--split", default="test")
     ap.add_argument("--prev", choices=["raw", "render", "both"], default=None,
                     help="previous-scan prior (inter; ICP poses on 11-21, +24 bytes of pose per scan that has one)")

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from pcc.data import lidar  # noqa: E402
 from pcc.engine.evaluate import estimate_rate, summarize  # noqa: E402
-from pcc.engine.train import resolve_seqs  # noqa: E402
+from pcc.data.lidar import resolve_seqs  # noqa: E402
 from pcc.models.elic import ELiC, load_official_checkpoint  # noqa: E402
 from pcc.models.factory import build_model  # noqa: E402
 from pcc.utils.tracking import init_wandb  # noqa: E402

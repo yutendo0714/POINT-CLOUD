@@ -33,7 +33,7 @@ sys.path.insert(0, str(ROOT / "src"))
 IMPL = "src_fast" if "--impl=src_fast" in sys.argv else "src"
 sys.path.insert(0, str(ROOT / "third_party" / "AnyPcc" / IMPL))
 from pcc.data import lidar  # noqa: E402
-from pcc.engine.train import resolve_seqs  # noqa: E402
+from pcc.data.lidar import resolve_seqs  # noqa: E402
 from pcc.utils.tracking import init_wandb  # noqa: E402
 
 CKPT = ROOT / "outputs" / "weights" / "anypcc" / "AnyPcc" / "checkpoint"
@@ -50,7 +50,7 @@ def main():
     ap.add_argument("--check", type=int, default=5, help="decode and compare the first N frames of every rate")
     ap.add_argument("--tag", default="test413")
     ap.add_argument("--impl", default="src", choices=["src", "src_fast"], help="use --impl=src_fast (one token)")
-    ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti",
+    ap.add_argument("--dataset", choices=["kitti", "nuscenes", "kitti360"], default="kitti",
                     help="nuscenes (ADR-0016): --seqs is the split (val / test), scene points (ego roof box excluded)")
     args = ap.parse_args()
     from coder.coder_intra import AnyPcc_CoderIntra   # noqa: E402 (needs src or src_fast on the path)
@@ -60,6 +60,8 @@ def main():
         sp = args.seqs[0]
         files = nuscenes.split_files(ROOT / ("data/nuscenes_test" if sp == "test" else "data/nuscenes"), sp, True,
                                      args.stride)
+    elif args.dataset == "kitti360":           # 2026-12-16: KITTI-360 in the KITTI layout (final confirmation, ADR-0018)
+        files = lidar.semantickitti_files(ROOT / "data" / "kitti360_seq", list(args.seqs), args.stride)
     else:
         seqs = resolve_seqs(args.seqs[0]) if len(args.seqs) == 1 else resolve_seqs(args.seqs)
         files = lidar.semantickitti_files(ROOT / "data" / "semantickitti", seqs, args.stride)

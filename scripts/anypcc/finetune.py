@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from pcc.anypcc.model import UCMCone  # noqa: E402
 from pcc.data import lidar  # noqa: E402
-from pcc.engine.train import resolve_seqs  # noqa: E402
+from pcc.data.lidar import resolve_seqs  # noqa: E402
 from pcc.lattice.data import sensor_for  # noqa: E402
 from pcc.utils.tracking import init_wandb  # noqa: E402
 from torchsparse import SparseTensor  # noqa: E402
@@ -56,12 +56,18 @@ def sensor_any(path: str, rot: float = 0.0, with_prev: bool = False):
     return sensor_for(path, rot, with_prev=with_prev)
 
 
+K360_DRIVES = ["k3_0003", "k3_0007", "k3_0010"]
+
+
 def dataset_files(dataset: str, split: str, stride: int) -> list[str]:
     """KITTI: train = 00-10, test = 11-21. nuScenes (ADR-0016): the official splits' keyframes, scene points."""
     if dataset == "nuscenes":
         from pcc.data import nuscenes
         root = ROOT / ("data/nuscenes_test" if split == "test" else "data/nuscenes")
         return nuscenes.split_files(root, split, keyframes_only=True, stride=stride)
+    if dataset == "kitti360":                 # 2026-12-16: KITTI-360 in the KITTI layout, final confirmation only (ADR-0018)
+        return lidar.semantickitti_files(ROOT / "data/kitti360_seq", K360_DRIVES if split in ("all", "test") else
+                                         split.split(","), stride)
     return lidar.semantickitti_files(ROOT / "data/semantickitti", resolve_seqs(split), stride)
 
 
