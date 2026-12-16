@@ -1,0 +1,8 @@
+base: configs/lattice/EXP-0227_lattice_test_combo_temporal_rows.yaml
+exp_id: EXP-0229
+description: "Final confirmation F4 (ANA-0022 6.1): the inter configuration for speed - F3' (0192 + 12 previous-scan slots) with 8 azimuth sectors and 8 laser bands (0222 on dev: +0.9..1.5% over 0220) and the neighbours' surprise from their own prediction errors (0223). The combination was not trained on dev. Trained once on 00-10, evaluated once on 11-21 and KITTI-360."
+tags: [ANA-0022, ADR-0018, lattice, tiles, temporal, speed, final, test-protocol]
+model:
+  sectors: 8
+  bands: [8, 16, 24, 32, 40, 48, 56]
+  fb_base: geo

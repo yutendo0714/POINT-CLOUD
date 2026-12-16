@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0224_lattice_test_combo_temporal.yaml
+exp_id: EXP-0227
+description: "Final confirmation F3' (ANA-0022 6.1, ADR-0018 stage 4): the inter configuration as fixed on dev - EXP-0192 + previous-scan slots on the target's laser and the cones above / below (12; EXP-0225 on dev: -0.5..-1.2% over 0220). Replaces 0224, which started from the queue before 0225's dev result. Trained once on 00-10 (ground-truth relative poses), evaluated once on 11-21 every 10th scan (ICP poses) and on KITTI-360. No selection follows."
+tags: [ANA-0022, ADR-0018, lattice, temporal, inter, final, test-protocol]
+model:
+  temporal_rows: [-1, 0, 1]
