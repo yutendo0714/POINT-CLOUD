@@ -1,0 +1,7 @@
+base: configs/lattice/EXP-0227_lattice_test_combo_temporal_rows.yaml
+exp_id: EXP-0242
+description: "Final configuration F3''' after HB-170 (prepared 2026-12-18, queued only if the dev run EXP-0238 confirms the fix, ADR-0018): F3' (0227: 0192 + 12 previous-scan slots) with the rows-above windows placed among the row's decoded azimuths (row_key decoded) and the previous scan as its occupied-voxel set (prev_dedup, the reference both coders reconstruct, ANA-0024 check A). Trained once on 00-10, evaluated once on 11-21 and KITTI-360; no selection follows."
+tags: [HB-170, ANA-0024, ADR-0018, lattice, final, test-protocol]
+model:
+  row_key: decoded
+  prev_dedup: true

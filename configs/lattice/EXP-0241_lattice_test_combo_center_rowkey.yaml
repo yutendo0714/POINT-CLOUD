@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0192_lattice_test_combo_center.yaml
+exp_id: EXP-0241
+description: "Final configuration F1'' after HB-170 (prepared 2026-12-18, queued only if the dev run EXP-0238 confirms the fix, ADR-0018): F1 (0192: the intra rate configuration, the surprise under 0143) with the rows-above windows placed among the row's decoded azimuths (row_key decoded). Trained once on 00-10, evaluated once on 11-21 and KITTI-360; no selection follows."
+tags: [HB-170, ANA-0024, ADR-0018, lattice, final, test-protocol]
+model:
+  row_key: decoded
