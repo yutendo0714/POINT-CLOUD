@@ -6,3 +6,8 @@ EXP-0232 lattice configs/lattice/EXP-0232_lattice_dev_temporal_2scans.yaml
 # components' centres free, masks and output layer as 0213)
 EXP-0233 lattice configs/lattice/EXP-0233_lattice_dev_free44.yaml
 EXP-0234 lattice configs/lattice/EXP-0234_lattice_dev_anchor_free_centres.yaml
+# 2026-12-18: ANA-0024 - the graph-free control with a fixed 64 x 2048 range-image window (HB-166b, pair 0223), then
+# the final speed configurations on dev: F2 (0236, pair 0213 / 0217 / 0223) and F4 (0237, + prev_dedup, pair 0225)
+EXP-0235 lattice configs/lattice/EXP-0235_lattice_dev_grid2048.yaml
+EXP-0236 lattice configs/lattice/EXP-0236_lattice_dev_fast_intra.yaml
+EXP-0237 lattice configs/lattice/EXP-0237_lattice_dev_fast_inter.yaml

@@ -165,7 +165,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None,
                   ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None,
                   geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1,
-                  prev_dedup: bool = False) -> dict:
+                  prev_dedup: bool = False, grid: int = 0) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -230,6 +230,14 @@ def build_context(b: dict, posq: float, prev: int = 4,
     temporal_rows (2026-12-16): the lasers (offsets from the target's) whose previous-scan points give temporal
     slots - (0,) = the same laser only (EXP-0159 onward); (-1, 0, 1) adds the previous scan's points on the cones
     above and below (the vertical neighbourhood of the previous scan, where an occlusion edge also shows).
+    grid (2026-12-18, HB-166b, the review of 2026-12-17 section 3): the graph-free control with a fixed range-image
+    window - the same slots, but on a 64 x grid image (column = the nominal azimuth, side information, in 2 pi / grid)
+    instead of the acquisition graph: the "previous" slots are the pixels 1..prev to the left on the target's row and
+    the rows-above slots the pixels at the target's column + the offsets on the rows above; a slot is valid only if
+    its pixel holds a decoded return (an empty pixel stays empty; of two returns in one pixel the first counts). The
+    graph instead links returns (a missing firing is skipped) and aligns the rows above at the target's predicted
+    azimuth. The ray prediction (Kalman azimuth) and the chain features (self-similar copy, the previous firing's
+    lateral correction) are unchanged. Training / estimate only (not the query mode of the codec). 0: the graph.
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -368,7 +376,27 @@ def build_context(b: dict, posq: float, prev: int = 4,
 
     # slots; a neighbour counts only if decoded before the target
     idx, val, kind = [], [], []
-    if prev:
+    if grid:                                     # HB-166b: the fixed range-image window (pixels, not returns)
+        assert full, "grid (HB-166b): training / estimate only"
+        Wg = int(grid)
+        col = torch.floor(torch.remainder(nom, 2 * math.pi) * (Wg / (2 * math.pi))).long().clamp(0, Wg - 1)
+        pk_s, ord_s = torch.sort((fid * 128 + laser) * Wg + col, stable=True)
+        first = torch.ones_like(pk_s, dtype=torch.bool)
+        first[1:] = pk_s[1:] != pk_s[:-1]
+        gk, gi = pk_s[first], ord_s[first]        # occupied pixels (sorted keys) and their first return
+        col_t = T_(col)
+
+        def pix(lz, cz):                          # (nq, W) lasers / columns -> the pixel's return, occupied
+            key_ = (fid_t[:, None] * 128 + lz) * Wg + torch.remainder(cz, Wg)
+            j_ = torch.searchsorted(gk, key_).clamp(max=len(gk) - 1)
+            hit = (gk[j_] == key_) & (lz >= 0)
+            return torch.where(hit, gi[j_], torch.zeros_like(j_)), hit
+    if prev and grid:
+        Jp, hit = pix(laser_t[:, None].expand(-1, prev), col_t[:, None] - torch.arange(1, prev + 1, device=dev)[None, :])
+        idx += list(Jp.unbind(1))
+        val += list((hit & before2(Jp)).unbind(1))
+        kind += [0] * prev
+    elif prev:
         Jp = q[:, None] - torch.arange(1, prev + 1, device=dev)[None, :]
         JpC = Jp.clamp_min(0)
         idx += list(JpC.unbind(1))
@@ -382,6 +410,15 @@ def build_context(b: dict, posq: float, prev: int = 4,
         kind.append(100)                                          # same laser, next firing
     key = fid.double() * 1000.0 + laser.double() * 10.0 + nom
     for o_, offs in rows_above:
+        if grid:                                  # HB-166b: the pixels at the target's column + offs on that row
+            Jr, hit = pix((laser_t - o_)[:, None].expand(-1, len(offs)), col_t[:, None] + _const(offs, dev)[None, :])
+            okr_ = hit & before2(Jr)
+            if row_reach is not None:
+                okr_ = okr_ & (_const(offs, dev) <= int(row_reach))[None, :]
+            idx += list(Jr.unbind(1))
+            val += list(okr_.unbind(1))
+            kind += [o_] * len(offs)
+            continue
         j0 = torch.searchsorted(key, fid_t.double() * 1000.0 + (laser_t - o_).double() * 10.0 + th_pred)
         Jr = j0[:, None] + _const(offs, dev, j0.dtype)[None, :]
         JrC = Jr.clamp(0, N - 1)

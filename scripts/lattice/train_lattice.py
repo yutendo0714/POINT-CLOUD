@@ -104,6 +104,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["row_reach"] = int(mcfg["row_reach"])
     if str(mcfg.get("fb_base", "")) == "geo":             # 2026-12-15: the neighbours' own errors, no base model
         ctx_kw["geo_surprise"] = True
+    if int(mcfg.get("grid", 0)):                         # HB-166b: the fixed range-image window control
+        ctx_kw["grid"] = int(mcfg["grid"])
     return model, ctx_kw
 
 

@@ -1,0 +1,9 @@
+base: configs/lattice/EXP-0225_lattice_dev_temporal_rows.yaml
+exp_id: EXP-0237
+description: "F4 on dev (ANA-0024, the 2026-12-17 review sections 4 / 5): EXP-0225 (0213 + 12 previous-scan slots) with 8 azimuth sectors, 8 laser bands and the neighbours' surprise from their own prediction errors - the configuration of the final F4 (0229) - and the previous scan as its occupied-voxel set (prev_dedup: the reference both the lattice and the octree reconstruct; 0225 evaluated so without retraining: +0.00 / +0.00 / +0.00 / +0.05 / +0.22%). Same seed, data order and budget; pair 0225 (eval_dedup) / 0222, evaluated on 08 every 10th scan."
+tags: [ANA-0024, HB-164, HB-119, lattice, tiles, temporal, inter, speed, dev-protocol]
+model:
+  sectors: 8
+  bands: [8, 16, 24, 32, 40, 48, 56]
+  fb_base: geo
+  prev_dedup: true

@@ -82,7 +82,15 @@ def main():
     ap.add_argument("--split", default="test")
     ap.add_argument("--prev", choices=["raw", "render", "both"], default=None,
                     help="previous-scan prior (inter; ICP poses on 11-21, +24 bytes of pose per scan that has one)")
+    ap.add_argument("--write-side", action="store_true",
+                    help="ANA-0024 check B (2026-12-18): the side information written in front of each stream "
+                         "(pcc.anypcc.side) and the model's inputs built from its dequantised values; inter: the "
+                         "reference is the previous scan's voxel set at this posQ and its side state as its own frame "
+                         "carries it. Without: floats to the model and SIDE_BYTES counted (the earlier tables)")
     args = ap.parse_args()
+    if args.write_side:
+        assert args.dataset in ("kitti", "kitti360"), "--write-side: the KITTI layout's side information"
+        from pcc.anypcc import side as side_io
     sd = torch.load(ROOT / args.weights, map_location="cpu")
     coder = AnyPcc_CoderIntra(model_path=str(CKPT), device="cuda:0", channels=64, kernel_size=5, posQ=1,
                               preprocess_scale=1.0, preprocess_shift=0.0, is_data_pre_quantized=True)
@@ -115,7 +123,20 @@ def main():
         for i, f in enumerate(files):
             xyz = lidar.read_points(f).astype(np.float64)
             vox = np.unique(np.round((xyz * 1000.0 + OFF) / q).astype(np.int64), axis=0).astype(np.float32)
-            wrap.sensor = sensor_any(f, 0.0, with_prev=bool(args.prev))
+            head = b""
+            if args.write_side:                  # the side information as bytes; the model sees what they decode to
+                s_raw = sensor_any(f, 0.0, with_prev=bool(args.prev))
+                ref = prev_side = T = None
+                if args.prev and s_raw is not None and s_raw.get("prev") is not None:
+                    ref, T = side_io.voxel_set(s_raw["prev"], q), s_raw["T"]
+                    prev_side = side_io.side_state(sensor_any(str(Path(f).with_name(f"{int(Path(f).stem) - 1:06d}.bin")),
+                                                              0.0))
+                head = side_io.side_encode(s_raw, T)
+                sd_, Tq, hl = side_io.side_decode(head)
+                assert hl == len(head)
+                wrap.sensor = side_io.model_sensor(sd_, Tq, ref, prev_side, float(q))
+            else:
+                wrap.sensor = sensor_any(f, 0.0, with_prev=bool(args.prev))
             if i < args.check:
                 ok, _, _, st = coder.test(vox)
                 nbytes = st["compressed_size_bytes"]
@@ -123,12 +144,14 @@ def main():
                 bs, _ = coder.compress(vox, return_metadata=True)
                 nbytes, ok = len(bs), None
             side = 0
-            if wrap.sensor is not None and wrap.sensor.get("valid", True):     # motion + the scan's cones (64 / 32)
+            if args.write_side:                                # the written header (pcc.anypcc.side)
+                side = len(head)
+            elif wrap.sensor is not None and wrap.sensor.get("valid", True):  # motion + the scan's cones (64 / 32)
                 side = 6 * 4 + int(np.isfinite(np.asarray(wrap.sensor["a"])).sum()) * 2 * 2
-            if args.prev and wrap.sensor is not None and wrap.sensor.get("prev") is not None:
+            if not args.write_side and args.prev and wrap.sensor is not None and wrap.sensor.get("prev") is not None:
                 side += 24                                    # the relative pose (6 x float32)
             rows.append(dict(file=f, posq=q, n_points=len(xyz), bytes=nbytes, side_bytes=side,
-                             bpp=8.0 * (nbytes + side) / len(xyz), lossless=ok))
+                             bpp=8.0 * (nbytes + side) / len(xyz), lossless=ok, written_side=args.write_side))
         rr = [r for r in rows if r["posq"] == q]
         chk = [r["lossless"] for r in rr if r["lossless"] is not None]
         print(f"posQ {q}: frames {len(rr)}, bpp {np.mean([r['bpp'] for r in rr]):.4f} (side info included), "
