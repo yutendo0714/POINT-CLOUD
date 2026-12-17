@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0213_lattice_dev_combo_center.yaml
+exp_id: EXP-0234
+description: "ANA-0024 (the 2026-12-17 review, section 3), the strict control of 'placing the peaks at the neighbours': EXP-0213 with the same output layer, validity masks and the 4 anchored hypothesis components, but the 32 neighbour components' centres free (base prediction + a learned offset) instead of the neighbours' depths. Same seed, data order and budget; pair 0213 / 0233, evaluated on 08 every 10th scan."
+tags: [ANA-0024, HB-114, lattice, anchors, control, dev-protocol]
+model:
+  anchor_free: true

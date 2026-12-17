@@ -133,7 +133,7 @@ class LatticeRangeModel(nn.Module):
 
     def __init__(self, n_slots: int, n_lasers: int = 64, width: int = 256, depth: int = 3, K: int = 5,
                  laser_emb: int = 16, anchors: bool = False, n_glob: int = 5, n_hyp: int = 0, slot_feats: int = 5,
-                 lateral: bool = False, anchor_ptr: bool = False, slot_groups: tuple = ()):
+                 lateral: bool = False, anchor_ptr: bool = False, slot_groups: tuple = (), anchor_free: bool = False):
         """n_hyp (EXP-0156): physical hypotheses from build_context(hyp=True), one anchored component each.
         slot_feats: 5 (build_context), 6 with the feedback feature of EXP-0157 (appended by the caller).
         lateral (EXP-0160): also code the voxel's lateral correction (per axis 15 classes, -7..7, axes in turn) from the
@@ -171,6 +171,10 @@ class LatticeRangeModel(nn.Module):
                 self.anchor_head.bias[:A] = -2.0
                 self.anchor_head.bias[2 * A:] = -5.0
         self.anchor_ptr = bool(anchor_ptr) and anchors
+        # ANA-0024 (2026-12-18): the neighbour components keep their masks, weights and scales, but their centres are
+        # free (the base prediction + a learned offset, as the free components) instead of the neighbours' depths -
+        # the control of 'where the peaks are put' at an equal number of components and output layer
+        self.anchor_free = bool(anchor_free) and anchors
         if self.anchor_ptr:
             # HB-160 (2026-12-15): a pointer over the graph neighbours. The anchor head is positional (one output per
             # slot index); this adds, per anchor, a term scored from the anchor's own features and its relations to the
@@ -190,6 +194,15 @@ class LatticeRangeModel(nn.Module):
             for m_ in (self.ptr_q, self.ptr_lin):
                 nn.init.zeros_(m_.weight)
                 nn.init.zeros_(m_.bias)
+
+    def anchor_mu(self, ha: torch.Tensor, lsA: torch.Tensor, lrhat: torch.Tensor) -> torch.Tensor:
+        """Centres (log depth) of the S anchored components from the anchor head's outputs ha: the anchor's log depth
+        + a bounded offset; with anchor_free the neighbour slots' centres are the base prediction + a free offset."""
+        S = self.n_slots + self.n_hyp
+        mu = lsA + 0.01 * torch.tanh(ha[:, S:2 * S])                       # within 1% of the anchor's range
+        if self.anchor_free:
+            mu = torch.cat([lrhat[:, None] + ha[:, S:S + self.n_slots], mu[:, self.n_slots:]], 1)
+        return mu
 
     def anchor_raw(self, z: torch.Tensor, ctx: dict, t: torch.Tensor | None = None) -> torch.Tensor:
         """The anchor head's outputs (N, 3S) float64 - logits, offsets, log scales of the S anchors (slots, then the
@@ -237,7 +250,7 @@ class LatticeRangeModel(nn.Module):
             okA = ctx["ok"] if self.n_hyp == 0 else torch.cat([ctx["ok"], ctx["ok_hyp"]], 1)
             lsA = ctx["ls_nb"] if self.n_hyp == 0 else torch.cat([ctx["ls_nb"], ctx["ls_hyp"]], 1)
             a_logit = ha[:, :S].masked_fill(~okA, float("-inf"))
-            a_mu = lsA + 0.01 * torch.tanh(ha[:, S:2 * S])                   # within 1% of the anchor's range
+            a_mu = self.anchor_mu(ha, lsA, ctx["lrhat"])
             logit = torch.cat([logit, a_logit], 1)
             mu = torch.cat([mu, a_mu], 1)
             log_s = torch.cat([log_s, ha[:, 2 * S:]], 1)

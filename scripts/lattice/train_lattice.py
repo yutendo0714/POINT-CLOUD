@@ -68,6 +68,7 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
                               n_glob=5 + (order != "raster") + 4 * planes + 3 * selfsim + 2 * n_hyp, n_hyp=n_hyp,
                               slot_feats=6 if mcfg.get("fb_base") else 5, lateral=bool(mcfg.get("lateral", False)),
                               anchor_ptr=bool(mcfg.get("anchor_ptr", False)),
+                              anchor_free=bool(mcfg.get("anchor_free", False)),
                               slot_groups=tuple([prev] + ([nxt] if nxt else []) + [len(offs) for _, offs in rows]
                                                 + ([temporal] * len(trows) if temporal else [])))
     ctx_kw = dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)), order=order, planes=planes, nxt=nxt)

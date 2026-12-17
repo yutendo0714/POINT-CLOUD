@@ -570,7 +570,7 @@ def mixture(model, ctx: dict, t: torch.Tensor):
         okA = ctx["ok"][t] if model.n_hyp == 0 else torch.cat([ctx["ok"][t], ctx["ok_hyp"][t]], 1)
         lsA = ctx["ls_nb"][t] if model.n_hyp == 0 else torch.cat([ctx["ls_nb"][t], ctx["ls_hyp"][t]], 1)
         a_logit = ha[:, :S].masked_fill(~okA, float("-inf"))
-        a_mu = lsA + 0.01 * torch.tanh(ha[:, S:2 * S])
+        a_mu = model.anchor_mu(ha, lsA, ctx["lrhat"][t])
         logit = torch.cat([logit, a_logit], 1)
         mu = torch.cat([mu, a_mu], 1)
         log_s = torch.cat([log_s, ha[:, 2 * S:]], 1)

@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0219_lattice_dev_noanchors.yaml
+exp_id: EXP-0233
+description: "ANA-0024 (the 2026-12-17 review, section 3): 0219 removed the anchored components (44 -> 8) and with them the number of peaks and the output layer's size. EXP-0219 with 44 free components (K = 44; 1,044,068 parameters, as 0213): the same number of peaks and output size as 0213, none placed at a neighbour's depth. Same seed, data order and budget; pair 0213 / 0219, evaluated on 08 every 10th scan."
+tags: [ANA-0024, HB-114, lattice, anchors, control, dev-protocol]
+model:
+  K: 44
