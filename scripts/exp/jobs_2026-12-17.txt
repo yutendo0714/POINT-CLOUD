@@ -4,6 +4,8 @@ EXP-0231 lattice configs/lattice/EXP-0231_lattice_dev_temporal8.yaml
 # 2026-12-18: HB-170 first - the rows-above windows by decoded azimuths (0223 + row_key decoded); a fix of the
 # graph's vertical edges, so it goes before the controls
 EXP-0238 lattice configs/lattice/EXP-0238_lattice_dev_rowkey_decoded.yaml
+# decode-only GPU profiles of F2 / F4, alone on the GPU (ANA-0024)
+ANA-DECPROF-lat cmd scripts/exp/jobs/ANA_decode_profile.sh
 EXP-0232 lattice configs/lattice/EXP-0232_lattice_dev_temporal_2scans.yaml
 # 2026-12-18: ANA-0024 - the anchored components at an equal number of peaks (0233: 44 free; 0234: the 32 neighbour
 # components' centres free, masks and output layer as 0213)
