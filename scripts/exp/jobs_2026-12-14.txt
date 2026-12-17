@@ -36,5 +36,7 @@ EXP-0215 lattice configs/lattice/EXP-0215_lattice_dev_combo_sectors16.yaml
 # 2026-12-17: real bitstreams of F2 / F4 on the 45 test frames (GPU path), alone on the GPU
 ANA-REALFAST-lat cmd scripts/exp/jobs/ANA_real_fast_45.sh
 ANA-GPUTIME3-lat cmd scripts/exp/jobs/ANA_gpu_time_final2.sh
+# 2026-12-17: profile of the GPU path (F2), alone on the GPU
+ANA-PROF-lat cmd scripts/exp/jobs/ANA_gpu_profile_f2.sh
 # 2026-12-17: the speed design on nuScenes (val decisions, ADR-0016)
 EXP-0230 lattice configs/lattice/EXP-0230_lattice_nusc_fast.yaml
