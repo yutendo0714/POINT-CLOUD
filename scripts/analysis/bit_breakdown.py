@@ -33,9 +33,13 @@ def main():
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--seqs", default="test", help="test (11-21) or a dev sequence list, e.g. 08 (ADR-0018: dev models on 08)")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--row-key", default=None, choices=["nominal", "decoded"],
+                    help="HB-170 (2026-12-18): the rows-above windows by nominal / decoded azimuths (default: the model's)")
     a = ap.parse_args()
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{a.run}_*.yaml"))))
     model, kw = make_model(cfg["model"])
+    if a.row_key:
+        kw = dict(kw, row_key=a.row_key)
     model.load_state_dict(torch.load(ROOT / "outputs/runs" / a.run / "ckpt_final.pt", map_location="cpu")["model"])
     model.to(a.device).eval()
     fb = load_fb_base(str(cfg["model"]["fb_base"]), a.device) if cfg["model"].get("fb_base") else None
