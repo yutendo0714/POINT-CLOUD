@@ -70,8 +70,9 @@ def frame_state(b: dict, lead: int) -> tuple[TileState, list[np.ndarray]]:
     return st, vt_flat
 
 
-def simulate(b: dict, S: int, starts: list[int], lead: int) -> int:
+def simulate(b: dict, S: int, starts: list[int], lead: int, row_key: str = "nominal") -> int:
     st, vt_flat = frame_state(b, lead)
+    st.row_key = row_key                       # HB-170: the rows-above windows by decoded azimuths
     if S > 1:
         st.set_sectors(S)
     if starts:
@@ -104,6 +105,8 @@ def main():
     ap.add_argument("--groups", type=int, nargs="+", default=[1, 2, 4, 8])
     ap.add_argument("--cuts", type=int, nargs="*", default=None, help="explicit band starts (one extra layout)")
     ap.add_argument("--lead", type=int, default=6)
+    ap.add_argument("--row-key", default="nominal", choices=["nominal", "decoded"],
+                    help="HB-170: the rows-above windows among the nominal or the decoded azimuths")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     files = lidar.semantickitti_files(ROOT / "data/semantickitti", [args.seq], 1)
@@ -119,11 +122,11 @@ def main():
         line = []
         for S in args.sectors:
             for name, starts in layouts.items():
-                n = simulate(b, S, starts, args.lead)
+                n = simulate(b, S, starts, args.lead, args.row_key)
                 res.setdefault(f"S{S}_{name}", []).append(n)
                 line.append(f"S{S}/{name} {n}")
         print(f"[{i + 1}/{len(ds)}] {Path(files[i]).parent.parent.name}/{Path(files[i]).stem}: " + "  ".join(line), flush=True)
-    print("mean steps per frame (lead %d):" % args.lead)
+    print("mean steps per frame (lead %d, row keys %s):" % (args.lead, args.row_key))
     for k, v in res.items():
         print(f"  {k:16s} {np.mean(v):8.1f}  (min {min(v)}, max {max(v)})")
     if args.out:
