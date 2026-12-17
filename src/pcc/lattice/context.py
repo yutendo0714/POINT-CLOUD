@@ -231,8 +231,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
     slots - (0,) = the same laser only (EXP-0159 onward); (-1, 0, 1) adds the previous scan's points on the cones
     above and below (the vertical neighbourhood of the previous scan, where an occlusion edge also shows).
     grid (2026-12-18, HB-166b, the review of 2026-12-17 section 3): the graph-free control with a fixed range-image
-    window - the same slots, but on a 64 x grid image (column = the nominal azimuth, side information, in 2 pi / grid)
-    instead of the acquisition graph: the "previous" slots are the pixels 1..prev to the left on the target's row and
+    window - the same slots, but on a 64 x grid image (a decoded row in the column of its decoded azimuth, the target
+    at the column of its predicted azimuth, in 2 pi / grid) instead of the acquisition graph: the "previous" slots are the pixels 1..prev to the left on the target's row and
     the rows-above slots the pixels at the target's column + the offsets on the rows above; a slot is valid only if
     its pixel holds a decoded return (an empty pixel stays empty; of two returns in one pixel the first counts). The
     graph instead links returns (a missing firing is skipped) and aligns the rows above at the target's predicted
@@ -387,12 +387,17 @@ def build_context(b: dict, posq: float, prev: int = 4,
     if grid:                                     # HB-166b: the fixed range-image window (pixels, not returns)
         assert full, "grid (HB-166b): training / estimate only"
         Wg = int(grid)
-        col = torch.floor(torch.remainder(nom, 2 * math.pi) * (Wg / (2 * math.pi))).long().clamp(0, Wg - 1)
+        # a decoded row sits in the column of its decoded azimuth, the target is looked up at the column of its
+        # predicted azimuth (2026-12-18: not the nominal azimuths, which drift between lasers - HB-170 - and would
+        # misalign the image's rows; so the control differs from the graph with row_key "decoded" only in pixels
+        # against returns)
+        cfac = Wg / (2 * math.pi)
+        col = torch.floor(torch.remainder(thd, 2 * math.pi) * cfac).long().clamp(0, Wg - 1)
         pk_s, ord_s = torch.sort((fid * 128 + laser) * Wg + col, stable=True)
         first = torch.ones_like(pk_s, dtype=torch.bool)
         first[1:] = pk_s[1:] != pk_s[:-1]
         gk, gi = pk_s[first], ord_s[first]        # occupied pixels (sorted keys) and their first return
-        col_t = T_(col)
+        col_t = torch.floor(torch.remainder(th_pred, 2 * math.pi) * cfac).long().clamp(0, Wg - 1)
 
         def pix(lz, cz):                          # (nq, W) lasers / columns -> the pixel's return, occupied
             key_ = (fid_t[:, None] * 128 + lz) * Wg + torch.remainder(cz, Wg)
