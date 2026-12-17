@@ -481,3 +481,35 @@ def test_roundtrip_row_key_decoded(S):
         est_nom = float(model.last_parts[0].sum())
     assert abs(st["est_bits"]["range"] / est - 1) < 1e-3
     assert abs(est_nom / est - 1) > 1e-3
+
+
+@pytest.mark.parametrize("posq", [64.0, 16.0])
+def test_roundtrip_free_final_features(posq):
+    """2026-12-18: the encoder's symbol choices (HB-144) with the final configurations' features together - 4 sectors +
+    laser bands, the neighbours' surprise from geometry, the previous scan (as its voxel set, prev_dedup) and the
+    rows-above windows by decoded azimuths (HB-170): the same decoder returns the voxel set, and the stream is not
+    longer than without the choices."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import frames_for, load_config, make_model
+
+    cfg = load_config(str(ROOT / "configs/lattice/EXP-0237_lattice_dev_fast_inter.yaml"))
+    cfg["model"]["row_key"] = "decoded"
+    torch.manual_seed(0)
+    model, kw = make_model(cfg["model"])
+    model.eval()
+    kw = dict(kw, sectors=4, bands=(3,))
+    assert kw.get("geo_surprise") and kw.get("prev_dedup") and kw.get("temporal")
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[401])
+    b = collate([frames_for([f], kw)[0]])
+    pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    keep = (b["laser"] < 6) & (b["u"] < 600)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    s0, _ = codec.encode(model, kw, b, posq, None, lead=6)
+    s1, st = codec.encode(model, kw, b, posq, None, free=True, lead=6)
+    vox, _ = codec.decode(model, kw, s1, None, lead=6, prev_vox=pv)
+    vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64), axis=0)
+    vout = np.unique(vox, axis=0)
+    assert vout.shape == vin.shape and (vout == vin).all()
+    assert len(s1) <= len(s0)
