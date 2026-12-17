@@ -644,6 +644,13 @@ def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None, st_lat: La
     return out
 
 
+def to_dev(v, dev):
+    """A local-batch entry on the device: tensors, and the tuple of tensors of the placed previous scan (b["prev_pre"],
+    moved once per frame in code_geometry; .to of a tensor already there is free). 2026-12-17: the GPU path failed on
+    the tuple."""
+    return tuple(x.to(dev) for x in v) if isinstance(v, tuple) else v.to(dev)
+
+
 # ------------------------------------------------------------------------------------- the previous scan (inter)
 def pose_side(T: np.ndarray) -> tuple[bytes, np.ndarray]:
     """The relative pose as side information (2026-12-15, the inter lattice HB-119): rotation vector and translation
@@ -1272,6 +1279,8 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
     S = int(kw.get("sectors", 0) or 0)
     if S > 1:                                      # HB-151: S independent chains per laser, all advanced each step
         st.set_sectors(S)
+    if st.prev_pre is not None and dev is not None:   # inter: the placed previous scan on the device, once per frame
+        st.prev_pre = to_dev(st.prev_pre, dev)
     if kw.get("bands"):                            # HB-164: laser bands advanced in parallel (the model's setting)
         st.set_bands(kw["bands"])
     n_done = 0
@@ -1287,7 +1296,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
         tg = st.off[tk] + ti                                   # flat indices of the targets
         b, tpos, (gl, gi) = local_batch(st, targets, rows, hist, with_ids=True)
         if dev is not None:
-            b = {k_: v_.to(dev) for k_, v_ in b.items()}
+            b = {k_: to_dev(v_, dev) for k_, v_ in b.items()}
             tpos = tpos.to(dev)
         with torch.no_grad():
             # the targets' rows only (2026-12-11: query; the rest of the local array is their decoded neighbours)
@@ -1486,7 +1495,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
             bkw = with_tiling(bkw, kw)             # 2026-12-14: under the main model's cuts (as training)
             bb, btpos = local_batch(st, targets, rows, hist, target_decoded=True)
             if dev is not None:
-                bb = {k_: v_.to(dev) for k_, v_ in bb.items()}
+                bb = {k_: to_dev(v_, dev) for k_, v_ in bb.items()}
                 btpos = btpos.to(dev)
             # the targets and their previous rows (lat_f's previous-firing correction, as the full computation)
             qb = torch.unique(torch.cat([btpos, (btpos - 1).clamp_min(0)]))
