@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0223_lattice_dev_geo_surprise.yaml
+exp_id: EXP-0238
+description: "HB-170 (2026-12-18, ANA-0024 section 4.4): the rows-above windows of the acquisition graph were placed by searching the target's predicted azimuth (true scale) among the row's nominal azimuths (start azimuth + 0.09 deg x the step classes' sum), which drift from the true azimuths by the cumulative rounding of the steps (08: rms 10.6 mrad in the median frame, up to 93 mrad; a firing is 2.9 mrad) - on most frames 15-20% of the windows miss the true vertical neighbour. EXP-0223 (0213 with the neighbours' surprise from geometry - no base network trained with the old windows) with the windows placed among the row's decoded azimuths (row_key decoded). Without retraining on 0213 the fix gave -1..-2% on frames with a median drift. Same seed, data order and budget; pair 0223 (and 0235, the fixed range-image window), evaluated on 08 every 10th scan."
+tags: [HB-170, ANA-0024, lattice, graph, rows-above, dev-protocol]
+model:
+  row_key: decoded

@@ -106,6 +106,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["geo_surprise"] = True
     if int(mcfg.get("grid", 0)):                         # HB-166b: the fixed range-image window control
         ctx_kw["grid"] = int(mcfg["grid"])
+    if mcfg.get("row_key", "nominal") != "nominal":      # HB-170: the rows-above windows by decoded azimuths
+        ctx_kw["row_key"] = str(mcfg["row_key"])
     return model, ctx_kw
 
 

@@ -44,7 +44,7 @@ def tproxy(phi: torch.Tensor) -> torch.Tensor:
 _CONST: dict = {}
 
 
-TILE_KEYS = ("sectors", "bands", "row_reach")
+TILE_KEYS = ("sectors", "bands", "row_reach", "row_key")
 
 
 def with_tiling(base_kw: dict, main_kw: dict | None) -> dict:
@@ -165,7 +165,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None,
                   ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None,
                   geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1,
-                  prev_dedup: bool = False, grid: int = 0) -> dict:
+                  prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal") -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -238,6 +238,14 @@ def build_context(b: dict, posq: float, prev: int = 4,
     graph instead links returns (a missing firing is skipped) and aligns the rows above at the target's predicted
     azimuth. The ray prediction (Kalman azimuth) and the chain features (self-similar copy, the previous firing's
     lateral correction) are unchanged. Training / estimate only (not the query mode of the codec). 0: the graph.
+    row_key (2026-12-18, HB-170): where the rows-above windows sit. "nominal" (EXP-0138 onward): the target's predicted
+    azimuth (true scale, from its decoded returns) is searched among the row's *nominal* azimuths (start azimuth +
+    0.09 deg x the step classes' sum) - but the sum of rounded steps drifts from the true azimuth (08: rms 10.6 mrad
+    in the median frame, up to 93 mrad; a firing is 2.9 mrad), so on most frames 15-20% of the windows are off by
+    several returns (the nearest row neighbour at the window's edge). "decoded": the row's returns ranked by their
+    decoded azimuths (the rows above are decoded before the target; exact up to the voxel's size) and the window
+    taken around the target's rank. Training / estimate only for now (the codec's schedule and local arrays use the
+    nominal keys).
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -409,6 +417,11 @@ def build_context(b: dict, posq: float, prev: int = 4,
         val.append(same(j) & before(jc))
         kind.append(100)                                          # same laser, next firing
     key = fid.double() * 1000.0 + laser.double() * 10.0 + nom
+    if row_key == "decoded":                     # HB-170: the rows ranked by their decoded azimuths
+        assert full, "row_key decoded: training / estimate only (the codec places the windows by nominal keys)"
+        rk_s, rk_perm = torch.sort(fid.double() * 10000.0 + laser.double() * 20.0 + thd)
+    elif row_key != "nominal":
+        raise ValueError(f"row_key {row_key!r}")
     for o_, offs in rows_above:
         if grid:                                  # HB-166b: the pixels at the target's column + offs on that row
             Jr, hit = pix((laser_t - o_)[:, None].expand(-1, len(offs)), col_t[:, None] + _const(offs, dev)[None, :])
@@ -419,9 +432,14 @@ def build_context(b: dict, posq: float, prev: int = 4,
             val += list(okr_.unbind(1))
             kind += [o_] * len(offs)
             continue
-        j0 = torch.searchsorted(key, fid_t.double() * 1000.0 + (laser_t - o_).double() * 10.0 + th_pred)
-        Jr = j0[:, None] + _const(offs, dev, j0.dtype)[None, :]
-        JrC = Jr.clamp(0, N - 1)
+        if row_key == "decoded":
+            j0 = torch.searchsorted(rk_s, fid_t.double() * 10000.0 + (laser_t - o_).double() * 20.0 + th_pred)
+            Jr = j0[:, None] + _const(offs, dev, j0.dtype)[None, :]          # ranks
+            JrC = rk_perm[Jr.clamp(0, N - 1)]                                 # the rows at those ranks
+        else:
+            j0 = torch.searchsorted(key, fid_t.double() * 1000.0 + (laser_t - o_).double() * 10.0 + th_pred)
+            Jr = j0[:, None] + _const(offs, dev, j0.dtype)[None, :]
+            JrC = Jr.clamp(0, N - 1)
         okr_ = ((Jr >= 0) & (Jr < N) & (fid[JrC] == fid_t[:, None]) & (laser[JrC] == (laser_t - o_)[:, None])
                 & before2(JrC))
         if row_reach is not None:                                 # HB-167: no slot past the reach (a shorter lead)
