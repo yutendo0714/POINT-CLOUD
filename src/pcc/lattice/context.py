@@ -93,7 +93,7 @@ def undo_motion(m: torch.Tensor, p: torch.Tensor, dt: torch.Tensor | None = None
     return rot_apply(t * m[:, 3:6], p - t * m[:, 0:3], inverse=True)
 
 
-def prev_placement(b: dict, posq: float, temporal_render: bool = False):
+def prev_placement(b: dict, posq: float, temporal_render: bool = False, dedup: bool = False):
     """The previous scan (HB-119, EXP-0159) placed on this scan's lasers: its points decoded at the same posQ (b["pp"],
     their frame b["fid_pp"]), moved by the relative pose b["T"] into this scan's frame and sensor frame (b["mF"]), each
     put on the laser whose cone (b["ca"], b["cc"]) is nearest, with its azimuth on that laser's branch (b["th0F"]);
@@ -105,12 +105,23 @@ def prev_placement(b: dict, posq: float, temporal_render: bool = False):
         e = pp.new_zeros((0,))
         return pp.new_zeros((0, 3)), fpp, fpp, e, fpp, e
     vpp = torch.round((pp * 1000.0 + OFF_MM) / posq)
+    if dedup:
+        # ANA-0024 (2026-12-18): the previous scan as the set of its occupied voxels in lexicographic order - the state
+        # that both coders reconstruct (the octree gives the set without duplicates or order; the lattice's output is
+        # reduced to it), per frame of the batch
+        u = torch.unique(torch.cat([fpp[:, None].to(vpp.dtype), vpp], 1), dim=0)
+        fpp, vpp = u[:, 0].to(fpp.dtype), u[:, 1:]
+        Np = vpp.shape[0]
     cpp = (vpp * posq - OFF_MM) / 1000.0                         # decoded previous scan, its own frame
     if "pp2" in b and b["pp2"].shape[0]:
         # HB-168 (2026-12-17): the scan before it, decoded in its own frame and moved into the previous scan's frame
         # (pose b["T2"]), merged into the same cloud (the slots then pick from both)
         f2 = b["fid_pp2"]
-        c2 = (torch.round((b["pp2"] * 1000.0 + OFF_MM) / posq) * posq - OFF_MM) / 1000.0
+        v2 = torch.round((b["pp2"] * 1000.0 + OFF_MM) / posq)
+        if dedup:
+            u2 = torch.unique(torch.cat([f2[:, None].to(v2.dtype), v2], 1), dim=0)
+            f2, v2 = u2[:, 0].to(f2.dtype), u2[:, 1:]
+        c2 = (v2 * posq - OFF_MM) / 1000.0
         T2 = b["T2"][f2]
         c2 = torch.einsum("nij,nj->ni", T2[:, :3, :3], c2) + T2[:, :3, 3]
         cpp, fpp = torch.cat([cpp, c2]), torch.cat([fpp, f2])
@@ -153,7 +164,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   azpred: str = "median", return_internal: bool = False, split: str = "point",
                   temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None,
                   ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None,
-                  geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1) -> dict:
+                  geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1,
+                  prev_dedup: bool = False) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -386,7 +398,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
             qpp, fpp, lpp, azpp, srt, ks = b["prev_pre"]
             fid_l = torch.zeros_like(fid_t)        # the local arrays number their targets as frames; one previous scan
         else:
-            qpp, fpp, lpp, azpp, srt, ks = prev_placement(b, posq, temporal_render)
+            qpp, fpp, lpp, azpp, srt, ks = prev_placement(b, posq, temporal_render, dedup=prev_dedup)
             fid_l = fid_t
         Np = qpp.shape[0]
         if Np:

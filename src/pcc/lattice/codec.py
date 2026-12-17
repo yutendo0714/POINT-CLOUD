@@ -677,17 +677,19 @@ def pose_from_side(v6: np.ndarray) -> np.ndarray:
     return T
 
 
-def prev_scan_state(st: "FrameState", prev_vox: np.ndarray | None, T: np.ndarray):
+def prev_scan_state(st: "FrameState", prev_vox: np.ndarray | None, T: np.ndarray, dedup: bool = False):
     """The previous scan, decoded at this frame's posQ (voxels prev_vox), placed on this frame's lasers once per frame
     with this frame's side information - as build_context places it in training (prev_placement)."""
-    pv = np.zeros((0, 3)) if prev_vox is None else np.asarray(prev_vox, dtype=np.int64)
+    pv = np.zeros((0, 3), dtype=np.int64) if prev_vox is None else np.asarray(prev_vox, dtype=np.int64)
+    if dedup and len(pv):                    # ANA-0024: the reference state = the occupied voxels, lexicographic order
+        pv = np.unique(pv, axis=0)
     K = st.K
     b = dict(pp=torch.from_numpy(st.cen(pv)), fid_pp=torch.zeros(len(pv), dtype=torch.int64),
              T=torch.from_numpy(np.asarray(T, dtype=np.float64))[None],
              mF=torch.from_numpy(st.m.astype(np.float64))[None],
              ca=torch.from_numpy(np.nan_to_num(st.a[:K]))[None], cc=torch.from_numpy(np.nan_to_num(st.c[:K]))[None],
              th0F=torch.from_numpy(st.th0[:K].astype(np.float64))[None])
-    return prev_placement(b, st.posq)
+    return prev_placement(b, st.posq, dedup=dedup)
 
 
 # --------------------------------------------------------------------------------------------- the frame coder
@@ -1583,7 +1585,7 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
         pose_b, Tq = pose_side(b["T"].numpy()[0])
         pp = b["pp"].numpy()
         pv = np.round((pp * 1000.0 + OFF_MM) / posq).astype(np.int64) if len(pp) else np.zeros((0, 3), dtype=np.int64)
-        st.prev_pre = prev_scan_state(st, pv, Tq)
+        st.prev_pre = prev_scan_state(st, pv, Tq, dedup=bool(kw.get("prev_dedup")))
     code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free, device=device, tol=tol, ray=ray)
     payload = cd.finish()
     if ray is None:
@@ -1673,7 +1675,7 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
         u_list = code_steps_xl(cd, None, counts, start_units(arrs[0])) if lat3 else code_steps(cd, None, counts)
     st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit, lead=lead, side_scale=(sc_ & 15, sc_ >> 4))
     if Tq is not None:                         # the previous scan as the caller decoded it (None: the first scan)
-        st.prev_pre = prev_scan_state(st, prev_vox, Tq)
+        st.prev_pre = prev_scan_state(st, prev_vox, Tq, dedup=bool(kw.get("prev_dedup")))
     stats: dict = {"progress": "dec"}
     code_geometry(cd, model, kw, st, None, stats, fb, device=device, ray=ray)
     if latr:

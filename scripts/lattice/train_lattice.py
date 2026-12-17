@@ -82,6 +82,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
             ctx_kw["temporal_rows"] = trows
         if int(mcfg.get("temporal_scans", 1)) > 1:      # HB-168: the scan before the previous one too (data side)
             ctx_kw["temporal_scans"] = int(mcfg["temporal_scans"])
+        if mcfg.get("prev_dedup", False):                # ANA-0024: the previous scan as its occupied-voxel set
+            ctx_kw["prev_dedup"] = True
     if mcfg.get("lateral", False):
         ctx_kw["lateral"] = True
     if mcfg.get("azpred", "median") != "median":
