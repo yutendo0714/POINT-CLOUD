@@ -75,11 +75,16 @@ def main():
     ap.add_argument("--n", type=int, default=6)
     ap.add_argument("--posq", type=float, default=16.0)
     ap.add_argument("--k", type=int, default=8, help="slot neighbours nearest to L1 for the LS plane")
+    ap.add_argument("--row-key", default=None, choices=["nominal", "decoded"],
+                    help="HB-170 (2026-12-18): place the rows-above windows by nominal / decoded azimuths (default: the "
+                         "model's setting)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{a.run}_*.yaml"))))
     assert cfg["data"]["train_seqs"] == "dev_train", "a dev model (ADR-0018)"
     model, kw = make_model(cfg["model"])
+    if a.row_key:
+        kw = dict(kw, row_key=a.row_key)
     model.load_state_dict(torch.load(ROOT / "outputs/runs" / a.run / "ckpt_final.pt", map_location="cpu")["model"])
     model.eval()
     fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
