@@ -1,0 +1,8 @@
+base: configs/lattice/EXP-0205_lattice_nusc_combo.yaml
+exp_id: EXP-0230
+description: "The speed design on another sensor (2026-12-17, ANA-0023 section 6; ADR-0016: decisions on val, test once later): EXP-0205 (the nuScenes intra lattice, 32 lasers) with 8 azimuth sectors, 4 laser bands of 8 (starts 8 / 16 / 24) and the neighbours' surprise from their own prediction errors instead of the base model 0196 (no second network per step) - the F2 recipe of KITTI. Same seed, data order and budget as 0205; pair 0205 on val every 20th keyframe."
+tags: [ADR-0016, nuscenes, lattice, tiles, speed, HB-164, HB-114]
+model:
+  sectors: 8
+  bands: [8, 16, 24]
+  fb_base: geo
