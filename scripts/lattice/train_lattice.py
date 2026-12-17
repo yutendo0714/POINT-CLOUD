@@ -79,6 +79,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["temporal"] = temporal
         if trows != (0,):
             ctx_kw["temporal_rows"] = trows
+        if int(mcfg.get("temporal_scans", 1)) > 1:      # HB-168: the scan before the previous one too (data side)
+            ctx_kw["temporal_scans"] = int(mcfg["temporal_scans"])
     if mcfg.get("lateral", False):
         ctx_kw["lateral"] = True
     if mcfg.get("azpred", "median") != "median":
@@ -163,7 +165,7 @@ def frames_for(files: list[str], ctx_kw: dict):
         from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
         assert not ctx_kw.get("temporal"), "nuScenes: intra only so far"
         return NuScenesLatticeFrames(files)
-    return LatticeFrames(files, temporal=ctx_kw.get("temporal", 0) > 0)
+    return LatticeFrames(files, temporal=ctx_kw.get("temporal", 0) > 0, scans=int(ctx_kw.get("temporal_scans", 1)))
 
 
 @torch.no_grad()

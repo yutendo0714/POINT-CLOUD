@@ -106,6 +106,14 @@ def prev_placement(b: dict, posq: float, temporal_render: bool = False):
         return pp.new_zeros((0, 3)), fpp, fpp, e, fpp, e
     vpp = torch.round((pp * 1000.0 + OFF_MM) / posq)
     cpp = (vpp * posq - OFF_MM) / 1000.0                         # decoded previous scan, its own frame
+    if "pp2" in b and b["pp2"].shape[0]:
+        # HB-168 (2026-12-17): the scan before it, decoded in its own frame and moved into the previous scan's frame
+        # (pose b["T2"]), merged into the same cloud (the slots then pick from both)
+        f2 = b["fid_pp2"]
+        c2 = (torch.round((b["pp2"] * 1000.0 + OFF_MM) / posq) * posq - OFF_MM) / 1000.0
+        T2 = b["T2"][f2]
+        c2 = torch.einsum("nij,nj->ni", T2[:, :3, :3], c2) + T2[:, :3, 3]
+        cpp, fpp = torch.cat([cpp, c2]), torch.cat([fpp, f2])
     Tm = b["T"][fpp]
     xpp = torch.einsum("nij,nj->ni", Tm[:, :3, :3], cpp) + Tm[:, :3, 3]
     if temporal_render and "paF" in b:
@@ -145,7 +153,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   azpred: str = "median", return_internal: bool = False, split: str = "point",
                   temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None,
                   ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None,
-                  geo_surprise: bool = False, temporal_rows: tuple = (0,)) -> dict:
+                  geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 

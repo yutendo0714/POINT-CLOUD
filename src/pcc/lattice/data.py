@@ -97,9 +97,10 @@ class LatticeFrames(torch.utils.data.Dataset):
     decoded at the same posQ) and the per-frame relative pose "T", this scan's motion "mF", cones "ca" / "cc" and the
     laser start azimuths "th0F" (to place the previous points on this scan's lasers)."""
 
-    def __init__(self, files: list[str], temporal: bool = False):
+    def __init__(self, files: list[str], temporal: bool = False, scans: int = 1):
         self.files = files
         self.temporal = temporal
+        self.scans = int(scans)          # HB-168 (2026-12-17): 2 = also the scan before the previous one (pp2, T2)
         self._cache: dict[str, dict] = {}
 
     def sensor(self, path: str):
@@ -145,17 +146,29 @@ class LatticeFrames(torch.utils.data.Dataset):
                 pm, pa, pc = np.zeros(6), np.full(K, np.nan), np.full(K, np.nan)
             d.update(pmF=np.asarray(pm, dtype=np.float64), paF=pa, pcF=pc,
                      caF=np.asarray(a[:K], dtype=np.float64), ccF=np.asarray(c[:K], dtype=np.float64))
+            if self.scans >= 2:          # scan i-2 in its own frame and its pose into scan i-1's (HB-168)
+                prev2 = Path(f).with_name(f"{int(Path(f).stem) - 2:06d}.bin")
+                T2 = rel_pose(str(prev)) if len(d["pp"]) and prev2.exists() else None
+                if T2 is not None:
+                    d["pp2"] = read_lattice(str(prev2))[0]
+                else:
+                    d["pp2"], T2 = np.zeros((0, 3)), np.eye(4)
+                d["T2"] = T2
         return {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in d.items()}
 
 
 def collate(batch: list[dict]) -> dict:
-    out = {k: torch.cat([b[k] for b in batch]) for k in batch[0] if k not in FRAME_KEYS and k != "pp"}
+    fkeys = FRAME_KEYS + ("T2",)
+    out = {k: torch.cat([b[k] for b in batch]) for k in batch[0] if k not in fkeys and k not in ("pp", "pp2")}
     out["fid"] = torch.cat([torch.full((len(b["p"]),), i, dtype=torch.int64) for i, b in enumerate(batch)])
+    for pk, fk in (("pp", "fid_pp"), ("pp2", "fid_pp2")):
+        if pk in batch[0]:
+            out[pk] = torch.cat([b[pk] for b in batch])
+            out[fk] = torch.cat([torch.full((len(b[pk]),), i, dtype=torch.int64) for i, b in enumerate(batch)])
     if "pp" in batch[0]:
-        out["pp"] = torch.cat([b["pp"] for b in batch])
-        out["fid_pp"] = torch.cat([torch.full((len(b["pp"]),), i, dtype=torch.int64) for i, b in enumerate(batch)])
-        for k in FRAME_KEYS:
-            out[k] = torch.stack([b[k] for b in batch])
+        for k in fkeys:
+            if k in batch[0]:
+                out[k] = torch.stack([b[k] for b in batch])
     return out
 
 

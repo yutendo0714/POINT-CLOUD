@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0225_lattice_dev_temporal_rows.yaml
+exp_id: EXP-0231
+description: "Control for HB-168 (2026-12-17): EXP-0225 (0213 + previous-scan slots on the target's laser and the cones above / below, dev) with 8 instead of 4 slots per laser (24 temporal slots) from the previous scan only. Pair 0225 and 0232 (the same with the scan before the previous one merged in): separates 'more slots' from 'a second previous scan'. Same seed, data order and budget; evaluated on 08 every 10th scan."
+tags: [HB-168, HB-119, ANA-0023, lattice, temporal, inter, dev-protocol]
+model:
+  temporal: 8

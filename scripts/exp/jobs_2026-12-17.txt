@@ -1,0 +1,4 @@
+# 2026-12-17 queue: id kind config
+# HB-168: a second previous scan (0232) and its control with the same number of slots from one scan (0231), dev
+EXP-0231 lattice configs/lattice/EXP-0231_lattice_dev_temporal8.yaml
+EXP-0232 lattice configs/lattice/EXP-0232_lattice_dev_temporal_2scans.yaml

@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0231_lattice_dev_temporal8.yaml
+exp_id: EXP-0232
+description: "HB-168 (2026-12-17): EXP-0231 (24 temporal slots) with the scan before the previous one merged into the previous scan's cloud (decoded in its own frame, moved by its relative pose; the slots pick from both). First pass: the oracle coverage within 2 cm inside +-0.3 deg rises from 44.6 / 38.5 / 35.0% to 56.7 / 52.9 / 47.4% (smooth / slope / step). Same seed, data order and budget as 0231; pair 0231, evaluated on 08 every 10th scan."
+tags: [HB-168, HB-119, ANA-0023, lattice, temporal, inter, dev-protocol]
+model:
+  temporal_scans: 2
