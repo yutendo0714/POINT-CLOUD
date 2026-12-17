@@ -26,10 +26,16 @@ need_mb() { case "$1" in lattice) echo 9500;; small) echo 2000;; *) echo 8000;; 
 running() { tmux ls 2>/dev/null | grep -c '^pcc-exp-'; }
 # any lattice session (2026-12-10: the pattern missed "0173b-lat", so 0181 / 0180 started next to it and ran out of memory)
 lattice_running() { tmux ls 2>/dev/null | grep -q '^pcc-exp-[a-z0-9-]*-lat:\|^pcc-exp-exp-016[2369]:\|^pcc-exp-exp-0166:'; }
+exclusive_running() { tmux ls 2>/dev/null | grep -q '^pcc-exp-ana-[a-z0-9-]*-lat:'; }
 pick() {   # the first unstarted line that can start now
   grep -v '^\s*#' "$JOBS_FILE" | grep -v '^\s*$' | while read -r id kind cfg; do
     grep -qx "$id" "$STARTED" && continue
     if [ "$kind" = lattice ] && lattice_running; then continue; fi
+    # 2026-12-17: a cmd job whose ID ends in -lat (timing / profiling, "alone on the GPU", session pcc-exp-ana-...-lat)
+    # starts only when no other job runs, and nothing starts next to it (before, a second -lat cmd job started next to
+    # one and overlapped a timing run)
+    if exclusive_running; then continue; fi
+    if [ "$kind" = cmd ]; then case "$id" in *-lat) [ "$(running)" -gt 0 ] && continue;; esac; fi
     if [ "$(running)" -gt 0 ] && [ "$(gpu_free_mb)" -lt "$(need_mb "$kind")" ]; then continue; fi
     echo "$id $kind $cfg"; break
   done
