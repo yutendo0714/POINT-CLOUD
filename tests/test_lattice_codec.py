@@ -445,3 +445,39 @@ def test_roundtrip_inter(run="EXP-0220"):
     vox, _ = codec.decode(model, kw, stream, fb, prev_vox=pv)
     vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
     assert vox.shape == vin.shape and (vox == vin).all()
+
+
+@pytest.mark.parametrize("S", [0, 4])
+def test_roundtrip_row_key_decoded(S):
+    """HB-170 (2026-12-18): the rows-above windows placed among the row's decoded azimuths (row_key "decoded") -
+    with and without sectors + bands - decode every return to its voxel, in order; the coder's ideal range bits match
+    the training path's (full-frame) estimate, so the codec's wavefront and local arrays place the windows as training
+    does; and the windows differ from the nominal ones on a frame whose nominal azimuths drift (08/002000)."""
+    from pcc.lattice import codec
+    from pcc.lattice.context import build_context
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    cfg = load_config(str(ROOT / "configs/lattice/EXP-0238_lattice_dev_rowkey_decoded.yaml"))
+    torch.manual_seed(0)
+    model, kw = make_model(cfg["model"])
+    model.eval()
+    assert kw.get("row_key") == "decoded"
+    if S:
+        kw = dict(kw, sectors=S, bands=(3,))
+    f = str(ROOT / "data/semantickitti/sequences/08/velodyne/002000.bin")
+    b = collate([LatticeFrames([f])[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 1500)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    stream, st = codec.encode(model, kw, b, 16.0, None, lead=6)
+    vox, _ = codec.decode(model, kw, stream, None, lead=6)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / 16.0).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
+    with torch.no_grad():
+        model(build_context(b, 16.0, **kw))
+        est = float(model.last_parts[0].sum())
+        model(build_context(b, 16.0, **dict(kw, row_key="nominal")))
+        est_nom = float(model.last_parts[0].sum())
+    assert abs(st["est_bits"]["range"] / est - 1) < 1e-3
+    assert abs(est_nom / est - 1) > 1e-3

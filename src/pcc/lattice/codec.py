@@ -748,6 +748,7 @@ class FrameState:
         self.sec = None
         self.grp = None                                                # laser bands (HB-164)
         self.prev_pre = None                                           # the placed previous scan (inter, HB-119)
+        self.row_key = "nominal"                                       # where the rows-above windows sit (HB-170)
 
     def set_sectors(self, S: int):
         """HB-151: each laser's returns cut into S azimuth sectors (from the nominal azimuth, as build_context), decoded
@@ -795,7 +796,11 @@ class FrameState:
 
     def row_window(self, k: int, i: int, o: int) -> tuple[int, int]:
         r = k - o
-        c0 = int(np.searchsorted(self.nom[r], self.est_azimuth(k, i)))
+        if self.row_key == "decoded":                            # HB-170
+            tsec = None if self.sec is None else np.array([int(self.sec[k][i])])
+            c0 = int(self.dec_c0(r, np.array([self.est_azimuth(k, i)]), tsec)[0])
+        else:
+            c0 = int(np.searchsorted(self.nom[r], self.est_azimuth(k, i)))
         return max(0, c0 - WIN), min(int(self.n[r]), c0 + self.lead)
 
     def est_azimuth_vec(self, tk: np.ndarray, ti: np.ndarray) -> np.ndarray:
@@ -815,8 +820,36 @@ class FrameState:
         out[rest] = self.thd_flat[gr - 1] + un * (self.u_flat[gr] - self.u_flat[gr - 1])
         return out
 
-    def windows(self, tk: np.ndarray, est: np.ndarray, o: int):
-        """row_window of laser k - o for every target: (valid, r, lo, hi); valid = the row exists and is not empty."""
+    def dec_keys(self, r: int) -> np.ndarray:
+        """HB-170: row r's azimuth keys in index order - a decoded return's decoded azimuth; an undecoded one's nominal
+        azimuth shifted by the deviation (decoded - nominal) of the last decoded return before it (0 if none)."""
+        s_ = slice(int(self.off[r]), int(self.off[r + 1]))
+        done, nom, thd = self.done_flat[s_], self.nom_flat[s_], self.thd_flat[s_]
+        last = np.maximum.accumulate(np.where(done, np.arange(len(nom)), -1))
+        corr = np.where(last >= 0, (thd - nom)[np.maximum(last, 0)], 0.0)
+        return np.where(done, thd, nom + corr)
+
+    def dec_c0(self, rr: int, ev: np.ndarray, tsec: np.ndarray | None) -> np.ndarray:
+        """HB-170: the window's index in row rr for targets at estimated azimuths ev - the number of the row's returns
+        (of the target's sector, with sectors) whose key is below ev, as build_context(row_key="decoded") ranks the
+        decoded rows; with sectors the rank within the sector's chain mapped back to the laser's index."""
+        keys = self.dec_keys(rr)
+        if self.sec is None:
+            return np.searchsorted(np.sort(keys), ev)
+        out = np.zeros(len(ev), dtype=np.int64)
+        for s_ in np.unique(tsec):
+            m_ = tsec == s_
+            ch = self.chains[rr][s_]
+            if not len(ch):
+                out[m_] = 0
+                continue
+            rank = np.searchsorted(np.sort(keys[ch]), ev[m_])
+            out[m_] = np.where(rank < len(ch), ch[np.minimum(rank, len(ch) - 1)], ch[-1] + 1)
+        return out
+
+    def windows(self, tk: np.ndarray, est: np.ndarray, o: int, ti: np.ndarray | None = None):
+        """row_window of laser k - o for every target: (valid, r, lo, hi); valid = the row exists and is not empty.
+        ti (the targets' indices) is needed with row_key "decoded" and sectors (the target's sector)."""
         r = tk - o
         valid = r >= 0
         valid[valid] = self.n[r[valid]] > 0
@@ -827,9 +860,16 @@ class FrameState:
         rv = r[valid]
         c0 = np.zeros(len(rv), dtype=np.int64)
         ev = est[valid]
+        tsec = None
+        if self.row_key == "decoded" and self.sec is not None:
+            assert ti is not None, "windows: row_key decoded with sectors needs the targets' indices"
+            tsec = self.sec_flat[self.off[tk[valid]] + ti[valid]]
         for rr in np.unique(rv):
             sel = rv == rr
-            c0[sel] = np.searchsorted(self.nom[rr], ev[sel])
+            if self.row_key == "decoded":
+                c0[sel] = self.dec_c0(int(rr), ev[sel], None if tsec is None else tsec[sel])
+            else:
+                c0[sel] = np.searchsorted(self.nom[rr], ev[sel])
         lo[valid] = np.maximum(0, c0 - WIN)
         hi[valid] = np.minimum(self.n[rv], c0 + self.lead)
         return valid, np.where(valid, r, 0), lo, hi
@@ -843,7 +883,7 @@ class FrameState:
             ok = np.ones(len(tk), dtype=bool)
             est = self.est_azimuth_vec(tk, ti)
             for o in rows:
-                valid, r, lo, hi = self.windows(tk, est, o)
+                valid, r, lo, hi = self.windows(tk, est, o, ti)
                 ok &= ~valid | (self.dec[r] >= hi)
             return list(zip(tk[ok].tolist(), ti[ok].tolist()))
         K, S = self.ptr.shape
@@ -853,7 +893,7 @@ class FrameState:
         ok = np.ones(len(kk), dtype=bool)
         est = self.est_azimuth_vec(kk, ti)
         for o in rows:
-            valid, r, lo, hi = self.windows(kk, est, o)
+            valid, r, lo, hi = self.windows(kk, est, o, ti)
             fu = cand[r, ss]                                     # row r's first undecoded return of sector s
             a = np.maximum(lo, fu)
             base = self.off[r] + r
@@ -928,7 +968,7 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int],
     est = st.est_azimuth_vec(tk, ti)
     R, LO, HI = [], [], []
     for o in sorted(rows, reverse=True):
-        valid, r, lo, hi = st.windows(tk, est, o)
+        valid, r, lo, hi = st.windows(tk, est, o, ti)
         R.append(r)
         LO.append(lo)
         HI.append(np.where(valid, hi, lo))
@@ -1285,6 +1325,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
         st.prev_pre = to_dev(st.prev_pre, dev)
     if kw.get("bands"):                            # HB-164: laser bands advanced in parallel (the model's setting)
         st.set_bands(kw["bands"])
+    st.row_key = str(kw.get("row_key", "nominal"))  # HB-170: the rows-above windows by decoded azimuths
     n_done = 0
     while n_done < int(st.n.sum()):
         if stats.get("progress") and n_steps % 500 == 0:

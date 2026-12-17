@@ -244,8 +244,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
     in the median frame, up to 93 mrad; a firing is 2.9 mrad), so on most frames 15-20% of the windows are off by
     several returns (the nearest row neighbour at the window's edge). "decoded": the row's returns ranked by their
     decoded azimuths (the rows above are decoded before the target; exact up to the voxel's size) and the window
-    taken around the target's rank. Training / estimate only for now (the codec's schedule and local arrays use the
-    nominal keys).
+    taken around the target's rank, within the target's tile (sectors / bands). The codec places its wavefront and
+    local arrays the same way (FrameState.dec_c0).
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -418,8 +418,11 @@ def build_context(b: dict, posq: float, prev: int = 4,
         kind.append(100)                                          # same laser, next firing
     key = fid.double() * 1000.0 + laser.double() * 10.0 + nom
     if row_key == "decoded":                     # HB-170: the rows ranked by their decoded azimuths
-        assert full, "row_key decoded: training / estimate only (the codec places the windows by nominal keys)"
-        rk_s, rk_perm = torch.sort(fid.double() * 10000.0 + laser.double() * 20.0 + thd)
+        # within the target's tile (sector / band): the codec's local arrays hold undecoded rows of other tiles, whose
+        # decoded azimuths are not known (they are never valid slots, but would shift the ranks)
+        tile = sec if sec is not None else torch.zeros_like(laser)
+        tile_t = T_(tile)
+        rk_s, rk_perm = torch.sort(fid.double() * 1e7 + laser.double() * 1e5 + tile.double() * 20.0 + thd)
     elif row_key != "nominal":
         raise ValueError(f"row_key {row_key!r}")
     for o_, offs in rows_above:
@@ -433,7 +436,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
             kind += [o_] * len(offs)
             continue
         if row_key == "decoded":
-            j0 = torch.searchsorted(rk_s, fid_t.double() * 10000.0 + (laser_t - o_).double() * 20.0 + th_pred)
+            j0 = torch.searchsorted(rk_s, fid_t.double() * 1e7 + (laser_t - o_).double() * 1e5 + tile_t.double() * 20.0
+                                    + th_pred)
             Jr = j0[:, None] + _const(offs, dev, j0.dtype)[None, :]          # ranks
             JrC = rk_perm[Jr.clamp(0, N - 1)]                                 # the rows at those ranks
         else:

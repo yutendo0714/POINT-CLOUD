@@ -45,8 +45,8 @@ class TileState(FrameState):
                 g[s:] += 1
         self.grp = g
 
-    def windows(self, tk, est, o):
-        valid, r, lo, hi = super().windows(tk, est, o)
+    def windows(self, tk, est, o, ti=None):
+        valid, r, lo, hi = super().windows(tk, est, o, ti)
         if self.grp is not None:
             valid = valid & (self.grp[np.where(valid, r, tk)] == self.grp[tk])
         return valid, r, lo, hi
