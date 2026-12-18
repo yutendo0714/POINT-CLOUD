@@ -27,6 +27,12 @@ EXP-0237 lattice configs/lattice/EXP-0237_lattice_dev_fast_inter.yaml
 # EXP-0248 lattice configs/lattice/EXP-0248_lattice_dev_fast_intra_stagger.yaml
 EXP-0241 lattice configs/lattice/EXP-0241_lattice_test_combo_center_rowkey.yaml
 EXP-0242 lattice configs/lattice/EXP-0242_lattice_test_combo_temporal_rows_rowkey.yaml
+# 2026-12-19 5:40: HB-181 messages on the acquisition graph (each slot reads its neighbour's posterior over its own
+# components per edge type, from a message-free first pass), pair 0238 - the new rate idea.
+# 2026-12-19 8:05: moved up before 0239 / 0240: the finals' end is set by the real-byte job (the untiled 0241 / 0242
+# take ~9-10 h each on the shared GPU, so 0239 / 0240 are not measured before ~3:00 tomorrow either way), and if HB-181
+# wins on dev the tiled finals would be trained with messages - its answer comes ~12 h earlier at no cost to the round
+EXP-0249 lattice configs/lattice/EXP-0249_lattice_dev_messages.yaml
 EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
 EXP-0240 lattice configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
 # the KITTI-360 estimates of the four finals and the tables (waits for the checkpoints)
@@ -36,9 +42,6 @@ ANA-FINAL1219 cmd scripts/exp/jobs/ANA_final_round_1219.sh
 # 2026-12-18 22h: the strong fixed-grid control (HB-166 b): 0235's columns from the voxel centres' azimuths were blurred at
 # coarse posQ (the laser's previous return kept 32% at posQ 64); smoothed columns reach the true-azimuth grid (84%)
 EXP-0246 lattice configs/lattice/EXP-0246_lattice_dev_grid_smoothed.yaml
-# 2026-12-19 5:40: HB-181 messages on the acquisition graph (each slot reads its neighbour's posterior over its own
-# components per edge type, from a message-free first pass), pair 0238 - the new rate idea after the control
-EXP-0249 lattice configs/lattice/EXP-0249_lattice_dev_messages.yaml
 # HB-154: the inter lattice on nuScenes (val), pair 0205
 EXP-0243 lattice configs/lattice/EXP-0243_lattice_nusc_inter.yaml
 # HB-154: the fast inter lattice on nuScenes (val), pair 0230
