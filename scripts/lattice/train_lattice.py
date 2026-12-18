@@ -117,6 +117,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["grid_src"] = str(mcfg["grid_src"])
     if float(mcfg.get("head_offsets", 0) or 0) > 0:     # HB-175: the chain heads' azimuth offsets (r_ref, m)
         ctx_kw["head_offsets"] = float(mcfg["head_offsets"])
+        if mcfg.get("head_ground"):                      # the step from the laser's ground range (elevation)
+            ctx_kw["head_ground"] = True
     return model, ctx_kw
 
 

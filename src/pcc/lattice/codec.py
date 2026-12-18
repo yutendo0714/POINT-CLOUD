@@ -48,7 +48,7 @@ import torch
 import torch.nn.functional as F
 
 from pathlib import Path
-from pcc.lattice.context import UNIT, build_context, geo_error, prev_placement, undo_motion, with_tiling
+from pcc.lattice.context import UNIT, build_context, geo_error, head_range, prev_placement, undo_motion, with_tiling
 from pcc.lattice.model import OFF_MM, wrap_pi
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")      # deterministic cuBLAS for the device path
@@ -1131,11 +1131,17 @@ def code_head_offsets(cd, st: "FrameState", heads, kv: np.ndarray | None) -> np.
     return out
 
 
-def set_head_offsets(st: "FrameState", heads, kv: np.ndarray, r_ref: float):
-    """The heads' offsets (rad) from their integer codes: k x posQ / r_ref."""
-    Dh = st.posq / 1000.0 / float(r_ref)
-    for (k, i, _, _), v in zip(heads, kv.tolist()):
-        st.head_off_flat[int(st.off[k]) + i] = v * Dh
+def head_steps(st: "FrameState", heads, r_ref: float, ground: bool) -> np.ndarray:
+    """The heads' offset steps (rad): posQ / the laser's reference range (context.head_range on the dequantised cone
+    slope a, as build_context sees it in the local arrays)."""
+    k_ = np.array([h[0] for h in heads], dtype=np.int64)
+    return st.posq / 1000.0 / np.broadcast_to(head_range(st.a[k_], r_ref, ground), (len(heads),))
+
+
+def set_head_offsets(st: "FrameState", heads, kv: np.ndarray, Dh: np.ndarray):
+    """The heads' offsets (rad) from their integer codes: k x step."""
+    for (k, i, _, _), v, d_ in zip(heads, kv.tolist(), Dh.tolist()):
+        st.head_off_flat[int(st.off[k]) + i] = v * d_
 
 
 # ------------------------------------------------------------------------------------ encoder choices (HB-144)
@@ -1783,10 +1789,10 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
         st.prev_pre = prev_scan_state(st, pv, Tq, dedup=bool(kw.get("prev_dedup")))
     if kw.get("head_offsets"):                 # HB-175: the chain heads' azimuth offsets, after the steps
         heads = head_index(st, int(kw.get("sectors", 0) or 0))
-        Dh = posq / 1000.0 / float(kw["head_offsets"])
+        Dh = head_steps(st, heads, float(kw["head_offsets"]), bool(kw.get("head_ground")))
         kv = np.round(head_true_offsets(st, heads, [p[ix] for ix in idx]) / Dh).astype(np.int64)
         code_head_offsets(cd, st, heads, kv)
-        set_head_offsets(st, heads, kv, float(kw["head_offsets"]))
+        set_head_offsets(st, heads, kv, Dh)
         stats["heads"] = len(heads)
     code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free, device=device, tol=tol, ray=ray)
     payload = cd.finish()
@@ -1878,7 +1884,8 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
     st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit, lead=lead, side_scale=(sc_ & 15, sc_ >> 4))
     if kw.get("head_offsets"):                 # HB-175: the chain heads' azimuth offsets, after the steps
         heads = head_index(st, int(kw.get("sectors", 0) or 0))
-        set_head_offsets(st, heads, code_head_offsets(cd, st, heads, None), float(kw["head_offsets"]))
+        set_head_offsets(st, heads, code_head_offsets(cd, st, heads, None),
+                         head_steps(st, heads, float(kw["head_offsets"]), bool(kw.get("head_ground"))))
     if Tq is not None:                         # the previous scan as the caller decoded it (None: the first scan)
         st.prev_pre = prev_scan_state(st, prev_vox, Tq, dedup=bool(kw.get("prev_dedup")))
     stats: dict = {"progress": "dec"}

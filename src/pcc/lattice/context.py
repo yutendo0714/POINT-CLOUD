@@ -64,6 +64,22 @@ def with_tiling(base_kw: dict, main_kw: dict | None) -> dict:
     return out
 
 
+SENSOR_HEIGHT = 1.73                 # m, the KITTI Velodyne above the ground (HB-175's range proxy)
+
+
+def head_range(a, r_max: float, ground: bool):
+    """HB-175: the reference range of a laser's chain-head offsets (their step is posQ / this). Constant r_max, or with
+    ground=True the laser's ground range from its elevation (tan = the cone slope a, side information): low lasers hit
+    the ground a few metres away, where the nominal drift (~14 mrad) is below a voxel - their offsets then cost almost
+    nothing - clamped to [4 m, r_max]. Works on tensors and arrays."""
+    if not ground:
+        return float(r_max)
+    if torch.is_tensor(a):
+        return (SENSOR_HEIGHT / (-a.double()).clamp_min(1e-3)).clamp(4.0, float(r_max))
+    import numpy as _np
+    return _np.clip(SENSOR_HEIGHT / _np.maximum(-_np.asarray(a, dtype=_np.float64), 1e-3), 4.0, float(r_max))
+
+
 def geo_error(qd: torch.Tensor, o: torch.Tensor, d: torch.Tensor, lshat: torch.Tensor) -> torch.Tensor:
     """A point's own prediction error (geo_surprise, 2026-12-15): log of its decoded depth along its predicted ray
     (o, d) minus its base prediction's log, clamped to +-3. Training computes it for every row; the codec once the
@@ -191,7 +207,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None,
                   geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1,
                   prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal", temporal_both: int = 0,
-                  az_feat: str = "decoded", grid_src: str = "decoded", head_offsets: float = 0.0) -> dict:
+                  az_feat: str = "decoded", grid_src: str = "decoded", head_offsets: float = 0.0,
+                  head_ground: bool = False) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -411,7 +428,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
         # lateral bits per head at posQ 4 / 16 / 64 (74 / 27 / 6% escapes). The codec passes the decoded offsets in
         # b["head_off"] (NaN elsewhere); training and the estimate take them from the true points.
         is_head = ~torch.stack(oks, 1).any(1)
-        Dh = posq / 1000.0 / float(head_offsets)
+        Dh = posq / 1000.0 / head_range(T_(b["a"]), head_offsets, head_ground)
         if "head_off" in b:
             ho = T_(b["head_off"].to(dev).double())
             th_pred = torch.where(is_head & torch.isfinite(ho), T_(nom) + torch.nan_to_num(ho), th_pred)
