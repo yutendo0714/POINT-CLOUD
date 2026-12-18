@@ -546,6 +546,43 @@ def test_roundtrip_lat_edge(posq, free):
         assert abs(st1["est_bits"]["range"] - st0["est_bits"]["range"]) < 1e-6
 
 
+def test_roundtrip_stagger():
+    """HB-179 (2026-12-19): brick-laid tiles (each band's sectors moved by band x stagger; a covered target reads the band
+    above's chain with its sector index, and the wavefront waits for it): every return decodes to its voxel, in order;
+    the coder's ideal range bits match the training path's estimate with the same tiles (the codec's windows, waits and
+    local arrays agree with build_context's cross-band rule), which differs from the unstaggered tiles. (The steps grow:
+    a band's bottom laser lags its top by more than (lasers - 1) x lead, and the waits cascade - ANA-0024 4.12.)"""
+    from pcc.lattice import codec
+    from pcc.lattice.context import build_context
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    cfg = load_config(str(ROOT / "configs/lattice/EXP-0238_lattice_dev_rowkey_decoded.yaml"))
+    torch.manual_seed(0)
+    model, kw = make_model(cfg["model"])
+    model.eval()
+    kw0 = dict(kw, sectors=4, bands=(4, 8))
+    kw = dict(kw0, stagger=6.0)                  # bands of 4, lead 6: >= 24 firings (4 deg) needed
+    f = str(ROOT / "data/semantickitti/sequences/08/velodyne/002000.bin")
+    b = collate([LatticeFrames([f])[0]])
+    keep = b["laser"] < 12
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    stream, st = codec.encode(model, kw, b, 16.0, None, lead=6)
+    vox, _ = codec.decode(model, kw, stream, None, lead=6)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / 16.0).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
+    _, st0 = codec.encode(model, kw0, b, 16.0, None, lead=6)
+    with torch.no_grad():
+        model(build_context(b, 16.0, **kw))
+        est = float(model.last_parts[0].sum())
+        model(build_context(b, 16.0, **kw0))
+        est0 = float(model.last_parts[0].sum())
+    assert abs(st["est_bits"]["range"] / est - 1) < 2e-3
+    assert abs(est0 / est - 1) > 1e-3
+    assert st["steps"] >= st0["steps"]
+
+
 @pytest.mark.parametrize("units,free", [({"mode": "round"}, False), ({"mode": "free", "delta": 0.3}, True),
                                         ({"mode": "free", "beta": 0.25}, False), ({"mode": "rel", "beta": 2.0}, True)])
 def test_roundtrip_units(units, free):

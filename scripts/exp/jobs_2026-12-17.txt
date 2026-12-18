@@ -21,6 +21,10 @@ EXP-0237 lattice configs/lattice/EXP-0237_lattice_dev_fast_inter.yaml
 # and the real-byte tables with the encoder's choices follow as separate jobs)
 # 2026-12-18 23h: the untiled finals first - HB-175 (the chain heads' azimuth offsets, ANA-0024 4.9) would change only
 # the tiled ones (0239 / 0240); its dev test decides whether they train with it
+# 2026-12-19 3:45: HB-179 brick-laid tiles on dev (0236 + stagger 9 deg) - taken out at 4:00 before it started: the
+# static layout stalls the wavefront (a band's bottom laser lags its top by ~74 returns, not 42, and the waits cascade
+# down the bands: 403 -> 692 steps at 9 deg; ~420 only at 30 deg with 34% of the band tops covered; ANA-0024 4.12)
+# EXP-0248 lattice configs/lattice/EXP-0248_lattice_dev_fast_intra_stagger.yaml
 EXP-0241 lattice configs/lattice/EXP-0241_lattice_test_combo_center_rowkey.yaml
 EXP-0242 lattice configs/lattice/EXP-0242_lattice_test_combo_temporal_rows_rowkey.yaml
 EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml

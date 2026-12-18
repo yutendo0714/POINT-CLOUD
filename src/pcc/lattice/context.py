@@ -45,7 +45,7 @@ def tproxy(phi: torch.Tensor) -> torch.Tensor:
 _CONST: dict = {}
 
 
-TILE_KEYS = ("sectors", "bands", "row_reach", "row_key")
+TILE_KEYS = ("sectors", "bands", "row_reach", "row_key", "stagger")
 
 
 def with_tiling(base_kw: dict, main_kw: dict | None) -> dict:
@@ -208,7 +208,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1,
                   prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal", temporal_both: int = 0,
                   az_feat: str = "decoded", grid_src: str = "decoded", head_offsets: float = 0.0,
-                  head_ground: bool = False, lat_edge: bool = False, units: dict | None = None) -> dict:
+                  head_ground: bool = False, lat_edge: bool = False, units: dict | None = None,
+                  stagger: float = 0.0) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -298,6 +299,14 @@ def build_context(b: dict, posq: float, prev: int = 4,
     here (the model is trained on the clamped classes either way).
     units (HB-177, 2026-12-19): the real encoder's choice of the returns' 0.09-deg units (codec.choose_units) - codec
     only, ignored here (the context reads whatever units the batch carries).
+    stagger (HB-179, 2026-12-19): with sectors and bands, brick-laid tiles - band b's sector boundaries moved earlier in
+    azimuth by b * stagger (degrees; no wrap, so a band's tail is one more short tile), and a target may read the rows of
+    the band above (b - 1) in the tile with the same sector index, where its nominal azimuth lies in that tile (not in a
+    tile's first `stagger`): that tile starts `stagger` later, and in the lock-step
+    wavefront (every tile advances one return per laser per step, a band's bottom laser lags its top by (lasers - 1) *
+    lead) it is decoded past the target's window wherever the target lies in it, if stagger >= (band lasers - 1 + 1) *
+    lead firings (KITTI, bands of 8, lead 6: 48 firings = 8.0 deg). The band's top laser then has its rows above for
+    ~80% of its returns instead of none, with the same number of steps. 0: the tiles of HB-151 / HB-164.
     head_offsets (HB-175, 2026-12-18): r_ref in m (0: off) - the chain heads' rays at nominal + their sent offsets
     (quantised to posQ / r_ref); see the code. Training computes the offsets from the true points.
     temporal_both (2026-12-18, HB-173): that many more temporal slots (kind 201) on the target's laser from the previous
@@ -358,17 +367,37 @@ def build_context(b: dict, posq: float, prev: int = 4,
     # sectors (HB-151, 2026-12-11): the scan cut into S azimuth wedges (from the nominal azimuth, side information),
     # decoded independently and in parallel (like video slices / tiles) - a neighbour in another wedge is not decoded
     sec = None
-    if sectors and sectors > 1:
-        sec = torch.floor(sectors * torch.remainder(nom - math.pi, 2 * math.pi) / (2 * math.pi)).long().clamp(0, sectors - 1)
-
-    # laser bands (HB-164, 2026-12-14): a neighbour in another band is not decoded either; tile = (sector, band)
+    bnd = None
     if bands:
         b_st = torch.as_tensor(sorted(int(x) for x in bands), dtype=laser.dtype, device=dev)
         bnd = (laser[:, None] >= b_st[None, :]).sum(1)
+    stag = bool(stagger) and bool(sectors) and sectors > 1 and bnd is not None
+    cov = None
+    if sectors and sectors > 1:
+        rel = torch.remainder(nom - math.pi, 2 * math.pi)
+        if stag:                                  # HB-179: brick-laid tiles (no clamp: a band's tail is one more tile)
+            sh = math.radians(float(stagger))
+            sec = torch.floor(sectors * (rel + bnd.to(rel.dtype) * sh) / (2 * math.pi)).long()
+            # covered: the return's nominal azimuth lies in the band above's tile with its own sector index (that tile
+            # started `stagger` later); elsewhere (a tile's first `stagger`) the band above is not read - it would be
+            # the far start of that tile, and the codec would wait for it
+            # and that tile really starts `stagger` after the target's own (not where both are cut by the scan start)
+            Lp, bd = 2 * math.pi / sectors, bnd.to(rel.dtype)
+            gap = (sec.to(rel.dtype) * Lp - (bd - 1) * sh).clamp_min(0) - (sec.to(rel.dtype) * Lp - bd * sh).clamp_min(0)
+            cov = ((bnd > 0) & (torch.floor(sectors * (rel + (bd - 1) * sh) / (2 * math.pi)).long() == sec)
+                   & (gap >= sh - 1e-9))
+        else:
+            sec = torch.floor(sectors * rel / (2 * math.pi)).long().clamp(0, sectors - 1)
+    sec_s = sec                                   # the sector index alone
+
+    # laser bands (HB-164, 2026-12-14): a neighbour in another band is not decoded either; tile = (sector, band)
+    if bands:
         sec = bnd if sec is None else sec * (len(b_st) + 1) + bnd
 
     pas_t, seq_t = T_(pas), T_(seq_in_pass)
     sec_t = None if sec is None else T_(sec)
+    if stag:
+        secs_t, bnd_t, cov_t = T_(sec_s), T_(bnd), T_(cov)
 
     def _before(jc):
         return (pas[jc] < pas_t) | ((pas[jc] == pas_t) & ((laser[jc] < laser_t) |
@@ -376,7 +405,12 @@ def build_context(b: dict, posq: float, prev: int = 4,
 
     def before(jc):
         b_ = _before(jc)
-        return b_ if sec is None else b_ & (sec[jc] == sec_t)
+        if sec is None:
+            return b_
+        ok_ = sec[jc] == sec_t
+        if stag:                                  # HB-179: the band above's tile with the same sector index
+            ok_ = ok_ | (cov_t & (sec_s[jc] == secs_t) & (bnd[jc] == bnd_t - 1))
+        return b_ & ok_
 
     # (N, W) versions of same / before (2026-12-09: one call per slot block instead of one per slot; same values)
     def same2(J):
@@ -387,7 +421,12 @@ def build_context(b: dict, posq: float, prev: int = 4,
         pc, lc = pas_t[:, None], laser_t[:, None]
         b_ = (pas[JC] < pc) | ((pas[JC] == pc) & ((laser[JC] < lc) |
                                                   ((laser[JC] == lc) & (JC < q[:, None]) & seq_t[:, None])))
-        return b_ if sec is None else b_ & (sec[JC] == sec_t[:, None])
+        if sec is None:
+            return b_
+        ok_ = sec[JC] == sec_t[:, None]
+        if stag:
+            ok_ = ok_ | (cov_t[:, None] & (sec_s[JC] == secs_t[:, None]) & (bnd[JC] == bnd_t[:, None] - 1))
+        return b_ & ok_
 
     # predicted azimuth of each firing from the M decoded points of the laser nearest in firing order
     shifts = list(range(1, M + 1)) if order == "raster" else [s_ for k in range(1, M + 1) for s_ in (k, -k)][: 2 * M]
@@ -528,11 +567,15 @@ def build_context(b: dict, posq: float, prev: int = 4,
             kind += [o_] * len(offs)
             continue
         if row_key in ("decoded", "smoothed"):
-            j0 = torch.searchsorted(rk_s, fid_t.double() * 1e7 + (laser_t - o_).double() * 1e5 + tile_t.double() * 20.0
+            tt_ = tile_t
+            if stag:                              # HB-179: the row's own band, the target's sector index
+                tt_ = secs_t * (len(b_st) + 1) + ((laser_t - o_)[:, None] >= b_st[None, :]).sum(1)
+            j0 = torch.searchsorted(rk_s, fid_t.double() * 1e7 + (laser_t - o_).double() * 1e5 + tt_.double() * 20.0
                                     + th_pred)
             Jr = j0[:, None] + _const(offs, dev, j0.dtype)[None, :]          # ranks
             JrC = rk_perm[Jr.clamp(0, N - 1)]                                 # the rows at those ranks
         else:
+            assert not stag, "stagger (HB-179): row_key decoded / smoothed"
             j0 = torch.searchsorted(key, fid_t.double() * 1000.0 + (laser_t - o_).double() * 10.0 + th_pred)
             Jr = j0[:, None] + _const(offs, dev, j0.dtype)[None, :]
             JrC = Jr.clamp(0, N - 1)

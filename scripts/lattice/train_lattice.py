@@ -103,6 +103,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["ray_tol"] = float(mcfg["ray_tol"])
     if mcfg.get("bands"):                                # HB-164: laser bands decoded in parallel (starts)
         ctx_kw["bands"] = tuple(int(x) for x in mcfg["bands"])
+    if float(mcfg.get("stagger", 0) or 0) > 0:          # HB-179: brick-laid tiles (degrees per band)
+        ctx_kw["stagger"] = float(mcfg["stagger"])
     if mcfg.get("row_reach") is not None:                # HB-167: rows-above slots at most this far ahead (lead)
         ctx_kw["row_reach"] = int(mcfg["row_reach"])
     if str(mcfg.get("fb_base", "")) == "geo":             # 2026-12-15: the neighbours' own errors, no base model

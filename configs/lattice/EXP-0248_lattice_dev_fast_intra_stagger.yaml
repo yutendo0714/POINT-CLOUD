@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0236_lattice_dev_fast_intra.yaml
+exp_id: EXP-0248
+description: "HB-179 (2026-12-19, ANA-0024 4.12): brick-laid tiles. EXP-0236 (F2 on dev: 8 azimuth sectors x 8 laser bands, 408 sequential steps, geometric surprise, rows-above windows by decoded azimuths) with each band's sector boundaries moved earlier by 9 deg per band, so that the band above's tile with the same sector index starts 9 deg (54 firings) later and, in the lock-step wavefront (a band's bottom laser lags its top by 7 x lead 6 = 42 returns), is decoded past a target's window wherever the target lies in it: the band's top laser keeps its rows above for ~80% of its returns (none in 0236) at the same number of steps; the bands cost +0.55..1.29% over the sectors alone (0217 against 0214). Untrained on the untiled 0238 the staggered tiles recover ~70% of the bands' cost (stagger_estimate.py). Same seed, data order and budget; pair 0236, evaluated on 08 every 10th scan. Decides whether the speed finals (F2'' 0239 / F4'' 0240) train with it."
+tags: [ANA-0024, HB-179, HB-164, HB-151, lattice, tiles, speed, dev-protocol]
+model:
+  stagger: 9.0

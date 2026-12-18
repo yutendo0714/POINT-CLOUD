@@ -917,17 +917,37 @@ class FrameState:
         self.dec = np.zeros(self.K, dtype=np.int64)
         self.sec = None
         self.grp = None                                                # laser bands (HB-164)
+        self.stagger = 0.0                                             # brick-laid tiles (HB-179)
+        self.cov_flat = None
         self.prev_pre = None                                           # the placed previous scan (inter, HB-119)
         self.row_key = "nominal"                                       # where the rows-above windows sit (HB-170)
         self.dsorted: dict = {}                                        # (row, chain) -> [buffer, n]: sorted decoded azimuths
         self.head_off_flat = np.full(N, np.nan)                        # HB-175: the chain heads' sent azimuth offsets
 
-    def set_sectors(self, S: int):
+    def set_sectors(self, S: int, stagger: float = 0.0):
         """HB-151: each laser's returns cut into S azimuth sectors (from the nominal azimuth, as build_context), decoded
-        as independent chains; the chain of (laser, sector) lists its returns in firing order."""
+        as independent chains; the chain of (laser, sector) lists its returns in firing order. stagger (HB-179, degrees,
+        after set_bands): band b's boundaries moved earlier by b * stagger, without wrap (up to S + 1 + (bands - 1) *
+        stagger / sector chains per laser), and
+        cov marks the returns whose nominal azimuth lies in the band above's chain with the same index (the codec waits
+        for, and the context reads, that band's rows there - build_context(stagger=...))."""
+        self.stagger = float(stagger) if (stagger and self.grp is not None) else 0.0
+        rel = [np.mod(self.nom[k] - np.pi, 2 * np.pi) for k in range(self.K)]
+        if self.stagger:
+            sh = math.radians(self.stagger)
+            self.sec = [np.floor(S * (rel[k] + self.grp[k] * sh) / (2 * np.pi)).astype(np.int64) for k in range(self.K)]
+            Lp = 2 * np.pi / S
+            self.cov = []
+            for k in range(self.K):
+                g_, s_ = self.grp[k], self.sec[k].astype(np.float64)
+                gap = np.maximum(s_ * Lp - (g_ - 1) * sh, 0.0) - np.maximum(s_ * Lp - g_ * sh, 0.0)
+                self.cov.append((g_ > 0) & (np.floor(S * (rel[k] + (g_ - 1) * sh) / (2 * np.pi)).astype(np.int64)
+                                            == self.sec[k]) & (gap >= sh - 1e-9))
+            self.cov_flat = np.concatenate(self.cov) if self.cov else np.zeros(0, dtype=bool)
+            S = max([S] + [int(x.max()) + 1 for x in self.sec if len(x)])     # the shifted indices (both sides agree)
+        else:
+            self.sec = [np.clip(np.floor(S * rel[k] / (2 * np.pi)).astype(np.int64), 0, S - 1) for k in range(self.K)]
         self.S = int(S)
-        self.sec = [np.clip(np.floor(S * np.mod(self.nom[k] - np.pi, 2 * np.pi) / (2 * np.pi)).astype(np.int64), 0, S - 1)
-                    for k in range(self.K)]
         self.chains = [[np.where(self.sec[k] == s_)[0] for s_ in range(S)] for k in range(self.K)]
         self.ptr = np.zeros((self.K, S), dtype=np.int64)
         self.sec_flat = np.concatenate(self.sec) if self.sec else np.zeros(0, dtype=np.int64)
@@ -1063,7 +1083,11 @@ class FrameState:
         valid = r >= 0
         valid[valid] = self.n[r[valid]] > 0
         if self.grp is not None:                                 # HB-164: a row of another band is not waited for
-            valid[valid] = self.grp[r[valid]] == self.grp[tk[valid]]
+            same = self.grp[r[valid]] == self.grp[tk[valid]]
+            if self.stagger:                                     # HB-179: the band above where the target is covered
+                assert ti is not None, "windows: stagger needs the targets' indices"
+                same |= (self.grp[r[valid]] == self.grp[tk[valid]] - 1) & self.cov_flat[self.off[tk[valid]] + ti[valid]]
+            valid[valid] = same
         lo = np.zeros(len(tk), dtype=np.int64)
         hi = np.zeros(len(tk), dtype=np.int64)
         rv = r[valid]
@@ -1115,6 +1139,7 @@ class FrameState:
         if i >= self.n[k]:
             return False
         for o in rows:
+            assert not self.stagger, "ready: stagger (HB-179) with ready_targets only"
             if k - o < 0 or self.n[k - o] == 0 or (self.grp is not None and self.grp[k - o] != self.grp[k]):
                 continue
             if self.dec[k - o] < self.row_window(k, i, o)[1]:
@@ -1127,6 +1152,7 @@ class FrameState:
         if self.ptr[k, s] >= len(c):
             return -1
         i = int(c[self.ptr[k, s]])
+        assert not self.stagger, "ready_sector: stagger (HB-179) with ready_targets only"
         for o in rows:
             r = k - o
             if r < 0 or self.n[r] == 0 or (self.grp is not None and self.grp[r] != self.grp[k]):
@@ -1226,6 +1252,7 @@ def head_index(st: "FrameState", S: int) -> list[tuple[int, int, int, int]]:
         if n == 0:
             continue
         if S > 1:
+            assert not st.stagger, "head_index (HB-175): not with stagger (HB-179)"
             sk = np.clip(np.floor(S * np.mod(st.nom[k] - np.pi, 2 * np.pi) / (2 * np.pi)).astype(np.int64), 0, S - 1)
             idx = np.where(np.r_[True, sk[1:] != sk[:-1]])[0]
         else:
@@ -1653,12 +1680,12 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
     n_steps = 0
     t_start = time.perf_counter()
     S = int(kw.get("sectors", 0) or 0)
-    if S > 1:                                      # HB-151: S independent chains per laser, all advanced each step
-        st.set_sectors(S)
-    if st.prev_pre is not None and dev is not None:   # inter: the placed previous scan on the device, once per frame
-        st.prev_pre = to_dev(st.prev_pre, dev)
     if kw.get("bands"):                            # HB-164: laser bands advanced in parallel (the model's setting)
         st.set_bands(kw["bands"])
+    if S > 1:                                      # HB-151: S independent chains per laser, all advanced each step
+        st.set_sectors(S, float(kw.get("stagger", 0.0) or 0.0))   # HB-179: brick-laid with bands
+    if st.prev_pre is not None and dev is not None:   # inter: the placed previous scan on the device, once per frame
+        st.prev_pre = to_dev(st.prev_pre, dev)
     st.row_key = str(kw.get("row_key", "nominal"))  # HB-170: the rows-above windows by decoded azimuths
     n_done = 0
     while n_done < int(st.n.sum()):
