@@ -38,6 +38,8 @@ def main():
     ap.add_argument("--stride", type=int, default=800)
     ap.add_argument("--posq", type=float, nargs="+", default=[4.0, 16.0, 64.0])
     ap.add_argument("--staggers", type=float, nargs="+", default=[8.0, 10.0])
+    ap.add_argument("--opp", type=float, nargs="*", default=[],
+                    help="HB-179 opportunistic: staggers whose cover comes from the schedule (stagger_free_cover.py)")
     ap.add_argument("--tiles", action="store_true",
                     help="impose F2's tiles (8 sectors, bands of 8) on an untiled model (neutral to band positions)")
     ap.add_argument("--out", default="outputs/runs/ANA-0024/stagger_estimate.json")
@@ -58,6 +60,11 @@ def main():
     variants.update({"tiles": dict(kw), "nobands": dict(kw, bands=None)})
     for sv in a.staggers:
         variants[f"stagger{sv:g}"] = dict(kw, stagger=sv)
+    for sv in a.opp:
+        variants[f"opp{sv:g}"] = dict(kw, stagger=sv)
+    if a.opp:
+        sys.path.insert(0, str(ROOT / "scripts" / "analysis"))
+        from stagger_free_cover import cover_mask
     files = [str(f) for f in lidar.semantickitti_files(ROOT / "data/semantickitti", ["08"], a.stride)][: a.n]
     acc = {q: {v: [0.0, 0.0] for v in variants} for q in a.posq}       # all points, band tops
     npts = {q: [0, 0] for q in a.posq}
@@ -69,10 +76,13 @@ def main():
             npts[q][0] += len(top)
             npts[q][1] += int(top.sum())
             for v, kv in variants.items():
+                bb = b
+                if v.startswith("opp"):
+                    bb = dict(b, xcov=torch.from_numpy(cover_mask(b, float(kv["stagger"]))))
                 with torch.no_grad():
-                    ctx = build_context(b, q, **kv)
+                    ctx = build_context(bb, q, **kv)
                     if fb is not None:
-                        ctx = with_feedback(ctx, fb, b, q, kv)
+                        ctx = with_feedback(ctx, fb, bb, q, kv)
                     model(ctx)
                     bits = sum(x.double() for x in model.last_parts).numpy()
                 acc[q][v][0] += float(bits.sum())

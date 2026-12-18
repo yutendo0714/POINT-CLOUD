@@ -386,6 +386,9 @@ def build_context(b: dict, posq: float, prev: int = 4,
             gap = (sec.to(rel.dtype) * Lp - (bd - 1) * sh).clamp_min(0) - (sec.to(rel.dtype) * Lp - bd * sh).clamp_min(0)
             cov = ((bnd > 0) & (torch.floor(sectors * (rel + (bd - 1) * sh) / (2 * math.pi)).long() == sec)
                    & (gap >= sh - 1e-9))
+            if "xcov" in b:                       # HB-179 opportunistic form: the cover from a schedule (estimate only)
+                assert full, "xcov: training / estimate only"
+                cov = b["xcov"].to(dev).bool() & (bnd > 0)
         else:
             sec = torch.floor(sectors * rel / (2 * math.pi)).long().clamp(0, sectors - 1)
     sec_s = sec                                   # the sector index alone
@@ -398,6 +401,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
     sec_t = None if sec is None else T_(sec)
     if stag:
         secs_t, bnd_t, cov_t = T_(sec_s), T_(bnd), T_(cov)
+    xany = stag and "xcov" in b                   # the opportunistic cover: the band above in whichever tile
+    if xany:                                      # the band above's sector index at each target's nominal azimuth
+        sabove_t = torch.floor(sectors * (T_(rel) + (bnd_t.to(rel.dtype) - 1) * math.radians(float(stagger)))
+                               / (2 * math.pi)).long()
 
     def _before(jc):
         return (pas[jc] < pas_t) | ((pas[jc] == pas_t) & ((laser[jc] < laser_t) |
@@ -409,7 +416,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
             return b_
         ok_ = sec[jc] == sec_t
         if stag:                                  # HB-179: the band above's tile with the same sector index
-            ok_ = ok_ | (cov_t & (sec_s[jc] == secs_t) & (bnd[jc] == bnd_t - 1))
+            ok_ = ok_ | (cov_t & ((sec_s[jc] == secs_t) | xany) & (bnd[jc] == bnd_t - 1))
         return b_ & ok_
 
     # (N, W) versions of same / before (2026-12-09: one call per slot block instead of one per slot; same values)
@@ -425,7 +432,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
             return b_
         ok_ = sec[JC] == sec_t[:, None]
         if stag:
-            ok_ = ok_ | (cov_t[:, None] & (sec_s[JC] == secs_t[:, None]) & (bnd[JC] == bnd_t[:, None] - 1))
+            ok_ = ok_ | (cov_t[:, None] & ((sec_s[JC] == secs_t[:, None]) | xany) & (bnd[JC] == bnd_t[:, None] - 1))
         return b_ & ok_
 
     # predicted azimuth of each firing from the M decoded points of the laser nearest in firing order
@@ -569,7 +576,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
         if row_key in ("decoded", "smoothed"):
             tt_ = tile_t
             if stag:                              # HB-179: the row's own band, the target's sector index
-                tt_ = secs_t * (len(b_st) + 1) + ((laser_t - o_)[:, None] >= b_st[None, :]).sum(1)
+                brow = ((laser_t - o_)[:, None] >= b_st[None, :]).sum(1)
+                tt_ = secs_t * (len(b_st) + 1) + brow
+                if xany:                          # opportunistic: the band above's tile at the target's azimuth
+                    tt_ = torch.where(brow == bnd_t - 1, sabove_t * (len(b_st) + 1) + brow, tt_)
             j0 = torch.searchsorted(rk_s, fid_t.double() * 1e7 + (laser_t - o_).double() * 1e5 + tt_.double() * 20.0
                                     + th_pred)
             Jr = j0[:, None] + _const(offs, dev, j0.dtype)[None, :]          # ranks

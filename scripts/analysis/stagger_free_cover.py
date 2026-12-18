@@ -68,6 +68,7 @@ def run(b: dict, S: int, starts: list[int], lead: int, stagger: float):
     first = {int(g): int(np.where(grp == g)[0][0]) for g in np.unique(grp)}
     thd = [st.thd_flat[st.off[k]:st.off[k] + st.n[k]] for k in range(K)]
     res = {}
+    xcov = np.zeros(len(p), dtype=bool)                # per point of b (its order): the opportunistic cover
     for pos in (0, 1, 2):
         tot = cov = 0
         for k in range(K):
@@ -93,8 +94,16 @@ def run(b: dict, S: int, starts: list[int], lead: int, stagger: float):
                 continue
             tot += int(st.n[k])
             cov += int(ok.sum())
+            xcov[idx[k]] = ok
         res[pos] = cov / max(tot, 1)
+    run.xcov = xcov
     return steps, res
+
+
+def cover_mask(b: dict, stagger: float, S: int = 8, starts=(8, 16, 24, 32, 40, 48, 56), lead: int = 6) -> np.ndarray:
+    """The opportunistic cover of every point of b (bool, b's order) for build_context(..., stagger) via b["xcov"]."""
+    run(b, S, list(starts), lead, stagger)
+    return run.xcov
 
 
 def main():
