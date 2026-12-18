@@ -31,18 +31,20 @@ EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
 EXP-0240 lattice configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
 # the KITTI-360 estimates of the four finals and the tables (waits for the checkpoints)
 ANA-FINAL1219 cmd scripts/exp/jobs/ANA_final_round_1219.sh
-# 2026-12-19 1:30: HB-175 after the finals - on top of the adopted HB-176 edge mode the untrained offsets lose
-# (+0.08 / +0.24 / +0.30%), so the finals do not wait for it; the retrained test still runs
-EXP-0247 lattice configs/lattice/EXP-0247_lattice_dev_fast_intra_heads.yaml
-# HB-154: the inter lattice on nuScenes (val), pair 0205
-EXP-0243 lattice configs/lattice/EXP-0243_lattice_nusc_inter.yaml
-# HB-173: the rendered previous scan next to the raw one in the temporal slots (dev), pair 0237
-EXP-0244 lattice configs/lattice/EXP-0244_lattice_dev_fast_inter_both.yaml
-# HB-154: the fast inter lattice on nuScenes (val), pair 0230
-EXP-0245 lattice configs/lattice/EXP-0245_lattice_nusc_fast_inter.yaml
+# 2026-12-19 4:10: after the finals, the controls and generalisation first - the strong fixed-grid control 0246 (the
+# paper's graph-against-grid claim), nuScenes inter 0243 / 0245 - then the improvements 0247 (HB-175) and 0244 (HB-173)
 # 2026-12-18 22h: the strong fixed-grid control (HB-166 b): 0235's columns from the voxel centres' azimuths were blurred at
 # coarse posQ (the laser's previous return kept 32% at posQ 64); smoothed columns reach the true-azimuth grid (84%)
 EXP-0246 lattice configs/lattice/EXP-0246_lattice_dev_grid_smoothed.yaml
+# HB-154: the inter lattice on nuScenes (val), pair 0205
+EXP-0243 lattice configs/lattice/EXP-0243_lattice_nusc_inter.yaml
+# HB-154: the fast inter lattice on nuScenes (val), pair 0230
+EXP-0245 lattice configs/lattice/EXP-0245_lattice_nusc_fast_inter.yaml
+# 2026-12-19 1:30: HB-175 after the finals - on top of the adopted HB-176 edge mode the untrained offsets lose
+# (+0.08 / +0.24 / +0.30%), so the finals do not wait for it; the retrained test still runs
+EXP-0247 lattice configs/lattice/EXP-0247_lattice_dev_fast_intra_heads.yaml
+# HB-173: the rendered previous scan next to the raw one in the temporal slots (dev), pair 0237
+EXP-0244 lattice configs/lattice/EXP-0244_lattice_dev_fast_inter_both.yaml
 # the real-byte tables of the four finals with the encoder's choices (waits for the checkpoints)
 # 2026-12-18 22h: ANA-REAL1219 runs outside the queue (session pcc-ana-real1219; the 8 GB rule would hold it until the trainings end)
 # ANA-REAL1219 cmd scripts/exp/jobs/ANA_real_tables_1219.sh
