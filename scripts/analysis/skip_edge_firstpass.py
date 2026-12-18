@@ -34,10 +34,15 @@ def main():
     ap.add_argument("--seqs", default="08")
     ap.add_argument("--far", type=int, default=64)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--ground", action="store_true",
+                    help="HB-186: also whether the point lies on the frame's ground plane (RANSAC on the true points, "
+                         "an upper bound of a ground hypothesis: the ray's crossing with one plane per frame)")
+    ap.add_argument("--ground-h", type=float, default=0.0, help="on the ground = within this height of the plane (m)")
     a = ap.parse_args()
     files = [str(f) for f in lidar.semantickitti_files(ROOT / "data" / "semantickitti", a.seqs.split(","), a.stride)]
     ds = LatticeFrames(files)
-    acc = {k: [] for k in ("kind", "h8", "hrow", "hfar", "hskip", "r")}
+    acc = {k: [] for k in ("kind", "h8", "hrow", "hfar", "hskip", "r", "gnd")}
+    rs = np.random.default_rng(0)
     for i in range(len(ds)):
         b = ds[i]
         p = b["p"].numpy() if hasattr(b["p"], "numpy") else np.asarray(b["p"])
@@ -91,7 +96,38 @@ def main():
                     hskip[t] = True
             if jump[t]:
                 last_jump = t
-        for k, v in (("kind", kind), ("h8", h8), ("hrow", hrow), ("hfar", hfar), ("hskip", hskip), ("r", r)):
+        gnd = np.zeros(n, bool)
+        if a.ground:
+            # RANSAC plane on the low points (z < -1.2 m, range < 40 m), refined by least squares on its inliers;
+            # a point is on the ground if its ray's crossing with the plane is within tol of its range
+            cand = np.where((p[:, 2] < -1.2) & (r < 40.0))[0]
+            best, bn = None, -1
+            for _ in range(200):
+                tri = p[rs.choice(cand, 3, replace=False)]
+                nv = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+                if np.linalg.norm(nv) < 1e-9:
+                    continue
+                nv /= np.linalg.norm(nv)
+                if abs(nv[2]) < 0.9:
+                    continue
+                dd = -nv @ tri[0]
+                inl = np.abs(p[cand] @ nv + dd) < 0.05
+                if inl.sum() > bn:
+                    best, bn = (nv, dd), inl.sum()
+            nv, dd = best
+            inl = cand[np.abs(p[cand] @ nv + dd) < 0.05]
+            A = np.c_[p[inl, 0], p[inl, 1], np.ones(len(inl))]
+            cz, *_ = np.linalg.lstsq(A, p[inl, 2], rcond=None)        # z = c0 x + c1 y + c2
+            nv = np.array([cz[0], cz[1], -1.0]); dd = cz[2]
+            nn = np.linalg.norm(nv); nv, dd = nv / nn, dd / nn
+            dirs = p / r[:, None]
+            den = dirs @ nv
+            t_ = np.where(np.abs(den) > 1e-6, -dd / np.where(np.abs(den) > 1e-6, den, 1.0), np.inf)
+            gnd = (t_ > 0) & (np.abs(t_ - r) <= tol)
+            if a.ground_h:                  # looser: within ground_h (m) of the plane, whatever the angle
+                gnd = np.abs(p @ nv + dd) <= a.ground_h
+        for k, v in (("kind", kind), ("h8", h8), ("hrow", hrow), ("hfar", hfar), ("hskip", hskip), ("r", r),
+                     ("gnd", gnd)):
             acc[k].append(v)
         print(i, n, flush=True)
     c = {k: np.concatenate(v) for k, v in acc.items()}
@@ -102,6 +138,12 @@ def main():
         row = dict(points=float(m.mean()), chain8=float(c["h8"][m].mean()), rows=float(c["hrow"][m].mean()),
                    windows=float(win[m].mean()), far_only=float((c["hfar"] & ~win)[m].mean()),
                    skip_only=float((c["hskip"] & ~win)[m].mean()), skip=float(c["hskip"][m].mean()))
+        if a.ground:
+            row["ground"] = float(c["gnd"][m].mean())
+            row["ground_unmatched"] = float((c["gnd"] & ~win)[m].mean())
+            row["unmatched"] = float((~win)[m].mean())
+            print(f"        on the ground plane {row['ground']:6.1%}; unmatched by the windows {row['unmatched']:6.1%}, of which "
+                  f"on the ground plane {row['ground_unmatched']:6.1%} of the kind")
         out[name] = row
         print(f"{name:6s} {m.mean():6.1%} of points: matched by chain 8 {row['chain8']:6.1%}, rows above {row['rows']:6.1%}, "
               f"either {row['windows']:6.1%} | only 9-{a.far} back {row['far_only']:6.1%} | skip edge {row['skip']:6.1%} "
