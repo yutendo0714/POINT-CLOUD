@@ -35,6 +35,7 @@ EXP-0245 lattice configs/lattice/EXP-0245_lattice_nusc_fast_inter.yaml
 # coarse posQ (the laser's previous return kept 32% at posQ 64); smoothed columns reach the true-azimuth grid (84%)
 EXP-0246 lattice configs/lattice/EXP-0246_lattice_dev_grid_smoothed.yaml
 # the real-byte tables of the four finals with the encoder's choices (waits for the checkpoints)
-ANA-REAL1219 cmd scripts/exp/jobs/ANA_real_tables_1219.sh
+# 2026-12-18 22h: ANA-REAL1219 runs outside the queue (session pcc-ana-real1219; the 8 GB rule would hold it until the trainings end)
+# ANA-REAL1219 cmd scripts/exp/jobs/ANA_real_tables_1219.sh
 # decode-only GPU times of F2'' / F4'' alone on the GPU (after everything else)
 ANA-DECPROF2-lat cmd scripts/exp/jobs/ANA_decode_profile_1219.sh
