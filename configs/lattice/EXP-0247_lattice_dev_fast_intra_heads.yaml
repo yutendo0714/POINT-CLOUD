@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0236_lattice_dev_fast_intra.yaml
+exp_id: EXP-0247
+description: "HB-175 (2026-12-18, ANA-0024 section 4.9): EXP-0236 (the F2 dev: 8 sectors + 8 bands + geometric surprise + decoded windows) with the chain heads' azimuth offsets. A chain head (the first return of a (laser, sector) chain) aims its ray at the nominal azimuth, which drifts (~14 mrad rms at the heads, HB-169); the real codec paid 21 / 9 / 4 lateral bits per head (74 / 27 / 6% escapes at posQ 4 / 16 / 64, 0228 on 08/000400), hidden by the estimate's +16 bits per escape. Each head's offset is sent (quantised to posQ / 10 m, as the residual against the laser's previous head + the laser above's increment: 41 dev frames 14.0 -> 5.3 mrad rms) and the head aims at nominal + offset (training: from the true point). Without retraining on a 24-laser crop of 08/000400 (0228, real codec, lossless): -0.43 / -0.33 / -0.02% at posQ 4 / 16 / 64 (r_ref 10 m). Same seed, data order and budget as 0236; the decision on dev from real bytes (the estimate lacks the offsets and undercounts escapes), r_ref swept in the codec."
+tags: [HB-175, HB-169, ANA-0024, lattice, tiles, dev-protocol]
+model:
+  head_offsets: 10.0

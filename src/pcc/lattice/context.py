@@ -191,7 +191,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None,
                   geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1,
                   prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal", temporal_both: int = 0,
-                  az_feat: str = "decoded", grid_src: str = "decoded") -> dict:
+                  az_feat: str = "decoded", grid_src: str = "decoded", head_offsets: float = 0.0) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -277,6 +277,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
     az_feat (HB-174): "decoded" (default) or "smoothed" - the azimuth of the frame's own neighbours in the slot feature
     dphi and in the choice of U / UL of the base prediction. grid_src (HB-166b / HB-174): the grid's columns from the
     decoded (default) or the smoothed azimuths. Training / estimate only.
+    head_offsets (HB-175, 2026-12-18): r_ref in m (0: off) - the chain heads' rays at nominal + their sent offsets
+    (quantised to posQ / r_ref); see the code. Training computes the offsets from the true points.
     temporal_both (2026-12-18, HB-173): that many more temporal slots (kind 201) on the target's laser from the previous
     scan rendered from this scan's sensor (prev_placement(temporal_render=True): where this scan's lasers meet the
     previous surface), next to the raw previous points - the two cues cover different points. Training / estimate
@@ -402,6 +404,22 @@ def build_context(b: dict, posq: float, prev: int = 4,
     # sectors; at a sector's first returns (HB-151) th0 pointed the ray to the wrong azimuth (+7 bits per point)
     unit_t = T_(unit) if torch.is_tensor(unit) else unit
     th_pred = torch.where(torch.stack(oks, 1).any(1), med + unit_t * T_(u), T_(nom))
+    if head_offsets:
+        # HB-175 (2026-12-18): a chain head (no decoded earlier return of its laser in its tile - the nominal fallback
+        # above) aims at nominal + its own offset, sent per head quantised to D = posQ / head_offsets (one voxel at that
+        # range, m). The nominal azimuth drifts (HB-169, ~14 mrad rms at the heads): the real codec paid 21 / 9 / 4
+        # lateral bits per head at posQ 4 / 16 / 64 (74 / 27 / 6% escapes). The codec passes the decoded offsets in
+        # b["head_off"] (NaN elsewhere); training and the estimate take them from the true points.
+        is_head = ~torch.stack(oks, 1).any(1)
+        Dh = posq / 1000.0 / float(head_offsets)
+        if "head_off" in b:
+            ho = T_(b["head_off"].to(dev).double())
+            th_pred = torch.where(is_head & torch.isfinite(ho), T_(nom) + torch.nan_to_num(ho), th_pred)
+        else:
+            assert full, "head_offsets (HB-175): the query mode reads b['head_off'] (sent by the codec)"
+            qh = undo_motion(b["m"], p, dtp, ttp)
+            ho = torch.round(wrap_pi(torch.atan2(qh[:, 1], qh[:, 0]) - nom) / Dh) * Dh
+            th_pred = torch.where(is_head, nom + ho, th_pred)
     # HB-174 (2026-12-18): each return's smoothed azimuth, the Kalman posterior = its prior th_pred updated with its own
     # decoded azimuth (decodable). At coarse posQ a voxel centre's azimuth is blurred (6.4 cm at 10 m = 0.37 deg, four
     # firing steps), so ranks of decoded azimuths misplace the rows-above window's centre (the true straddling pair of

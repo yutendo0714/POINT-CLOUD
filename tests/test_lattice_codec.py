@@ -483,6 +483,39 @@ def test_roundtrip_row_key_decoded(S):
     assert abs(est_nom / est - 1) > 1e-3
 
 
+@pytest.mark.parametrize("S", [4, 8])
+def test_roundtrip_head_offsets(S):
+    """HB-175 (2026-12-18): the chain heads' azimuth offsets (sent after the steps, the heads aim at nominal + offset)
+    with sectors + bands and decoded windows: every return decodes to its voxel, in order; the offsets are coded
+    ("head" bits); and the coder's ideal range bits match the training path's estimate with the same offsets taken from
+    the true points (the codec's heads and local arrays agree with build_context's fallback)."""
+    from pcc.lattice import codec
+    from pcc.lattice.context import build_context
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    cfg = load_config(str(ROOT / "configs/lattice/EXP-0238_lattice_dev_rowkey_decoded.yaml"))
+    torch.manual_seed(0)
+    model, kw = make_model(cfg["model"])
+    model.eval()
+    kw = dict(kw, sectors=S, bands=(3,), head_offsets=10.0)
+    f = str(ROOT / "data/semantickitti/sequences/08/velodyne/002000.bin")
+    b = collate([LatticeFrames([f])[0]])
+    keep = b["laser"] < 6
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    stream, st = codec.encode(model, kw, b, 16.0, None, lead=6)
+    vox, _ = codec.decode(model, kw, stream, None, lead=6)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / 16.0).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
+    assert 6 * S <= st["heads"] <= 6 * (S + 1)                      # each chain's first return (+ a wrapped sector's)
+    assert st["est_bits"].get("head", 0) > 0
+    with torch.no_grad():
+        model(build_context(b, 16.0, **kw))
+        est = float(model.last_parts[0].sum())
+    assert abs(st["est_bits"]["range"] / est - 1) < 2e-3
+
+
 @pytest.mark.parametrize("posq", [64.0, 16.0])
 def test_roundtrip_free_final_features(posq):
     """2026-12-18: the encoder's symbol choices (HB-144) with the final configurations' features together - 4 sectors +

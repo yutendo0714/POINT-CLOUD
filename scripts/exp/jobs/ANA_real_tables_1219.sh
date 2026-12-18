@@ -14,7 +14,7 @@ source env/activate.sh
 export OMP_NUM_THREADS=1
 while tmux has-session -t pcc-ana-realnusc 2>/dev/null; do sleep 60; done
 SEQS="11 12 13 14 15 16 17 18 19 20 21"
-for r in EXP-0239 EXP-0240 EXP-0241 EXP-0242; do
+for r in EXP-0241 EXP-0242 EXP-0239 EXP-0240; do   # the queue trains the untiled finals first (HB-175, 2026-12-18)
   while [ ! -f outputs/runs/$r/ckpt_final.pt ] || [ ! -f outputs/runs/$r/eval_final.json ]; do sleep 300; done
   lead=""; case $r in EXP-0239|EXP-0240) lead="--lead 6";; esac
   python scripts/lattice/real_codec.py --run $r --seqs $SEQS --stride 500 --frames 10 --posq 4 8 16 32 64 $lead \

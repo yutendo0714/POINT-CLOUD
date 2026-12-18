@@ -115,6 +115,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["az_feat"] = str(mcfg["az_feat"])
     if mcfg.get("grid_src", "decoded") != "decoded":    # HB-166b / HB-174: the grid's columns from the smoothed azimuths
         ctx_kw["grid_src"] = str(mcfg["grid_src"])
+    if float(mcfg.get("head_offsets", 0) or 0) > 0:     # HB-175: the chain heads' azimuth offsets (r_ref, m)
+        ctx_kw["head_offsets"] = float(mcfg["head_offsets"])
     return model, ctx_kw
 
 

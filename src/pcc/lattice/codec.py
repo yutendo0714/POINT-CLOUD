@@ -752,6 +752,7 @@ class FrameState:
         self.prev_pre = None                                           # the placed previous scan (inter, HB-119)
         self.row_key = "nominal"                                       # where the rows-above windows sit (HB-170)
         self.dsorted: dict = {}                                        # (row, chain) -> [buffer, n]: sorted decoded azimuths
+        self.head_off_flat = np.full(N, np.nan)                        # HB-175: the chain heads' sent azimuth offsets
 
     def set_sectors(self, S: int):
         """HB-151: each laser's returns cut into S azimuth sectors (from the nominal azimuth, as build_context), decoded
@@ -790,6 +791,9 @@ class FrameState:
         return (v.astype(np.float64) * self.posq - OFF_MM) / 1000.0
 
     def est_azimuth(self, k: int, i: int) -> float:
+        ho = self.head_off_flat[int(self.off[k]) + i]
+        if np.isfinite(ho):                                         # HB-175: a chain head with its sent offset
+            return float(self.nom[k][i] + ho)
         if i == 0:
             return float(self.th0[k])
         if self.sec is not None and not self.done[k][i - 1]:       # a sector's first return: the nominal azimuth
@@ -821,6 +825,9 @@ class FrameState:
         un = UNIT if self.unit is None else self.unit
         gr = g[rest]
         out[rest] = self.thd_flat[gr - 1] + un * (self.u_flat[gr] - self.u_flat[gr - 1])
+        ho = self.head_off_flat[g]
+        hh = np.isfinite(ho)                                         # HB-175: the chain heads with their sent offsets
+        out[hh] = self.nom_flat[g[hh]] + ho[hh]
         return out
 
     def note_decoded(self, g: np.ndarray):
@@ -1026,7 +1033,8 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int],
              u=torch.from_numpy(st.u_flat[g].astype(np.float64)), th0=torch.from_numpy(st.th0[lr]),
              a=torch.from_numpy(st.a[lr]), c=torch.from_numpy(st.c[lr]), fid=torch.from_numpy(fid.astype(np.int64)),
              m=torch.from_numpy(np.broadcast_to(st.m, (M, 6)).copy()),
-             geo_res=torch.from_numpy(st.res_flat[g]))           # read only by geo_surprise models (2026-12-15)
+             geo_res=torch.from_numpy(st.res_flat[g]),           # read only by geo_surprise models (2026-12-15)
+             head_off=torch.from_numpy(st.head_off_flat[g]))     # read only by head_offsets models (HB-175)
     if st.prev_pre is not None:                              # inter: the previous scan, placed once per frame
         b["prev_pre"] = st.prev_pre
     if st.unit is not None:                                  # nuScenes: firing units and side-information times
@@ -1036,6 +1044,98 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int],
     if with_ids:
         return b, tpos, (lr, li)
     return b, tpos
+
+
+# ------------------------------------------------------------------------------- the chain heads' offsets (HB-175)
+def head_index(st: "FrameState", S: int) -> list[tuple[int, int, int, int]]:
+    """The chain heads (laser k, index i, sector s, occurrence of s along the laser) in coding order: laser by laser,
+    along each laser in firing order. A head is a return with no earlier return of its laser in its sector chain: the
+    first return, and with S > 1 sectors (from the nominal azimuth, as set_sectors / build_context) every change of
+    sector - build_context's fallback to the nominal azimuth (no decoded earlier return in the tile)."""
+    out = []
+    for k in range(st.K):
+        n = int(st.n[k])
+        if n == 0:
+            continue
+        if S > 1:
+            sk = np.clip(np.floor(S * np.mod(st.nom[k] - np.pi, 2 * np.pi) / (2 * np.pi)).astype(np.int64), 0, S - 1)
+            idx = np.where(np.r_[True, sk[1:] != sk[:-1]])[0]
+        else:
+            sk = np.zeros(n, dtype=np.int64)
+            idx = np.array([0])
+        occ: dict = {}
+        for i in idx.tolist():
+            s_ = int(sk[i])
+            out.append((k, i, s_, occ.get(s_, 0)))
+            occ[s_] = occ.get(s_, 0) + 1
+    return out
+
+
+def head_true_offsets(st: "FrameState", heads, p_true: list[np.ndarray]) -> np.ndarray:
+    """Encoder: each head's true azimuth (motion undone, as the decoded azimuths) minus its nominal azimuth (rad)."""
+    if not heads:
+        return np.zeros(0)
+    k_ = np.array([h[0] for h in heads])
+    i_ = np.array([h[1] for h in heads])
+    g = st.off[k_] + i_
+    pt = torch.from_numpy(np.stack([p_true[k][i] for k, i, _, _ in heads]))
+    m = torch.from_numpy(np.broadcast_to(st.m, (len(heads), 6)).copy())
+    tt = None if st.tt_flat is None else torch.from_numpy(st.tt_flat[g])
+    q = undo_motion(m, pt, tt=tt)
+    nom = torch.from_numpy(st.nom_flat[g])
+    return wrap_pi(torch.atan2(q[:, 1], q[:, 0]) - nom).numpy()
+
+
+def code_head_offsets(cd, st: "FrameState", heads, kv: np.ndarray | None) -> np.ndarray:
+    """HB-175: the heads' quantised offsets (integers in units of posQ / r_ref), each as the residual against the same
+    laser's previous head + the laser above's increment between the same two chains (decodable: the laser above comes
+    first; 41 dev frames: 14.0 -> 5.3 mrad rms), as an adaptive bit-length symbol (0: residual 0), the sign and the low
+    bits uniform. kv: the encoder's values in head order; returns the values (the decoder's)."""
+    n = len(heads)
+    out = np.zeros(n, dtype=np.int64)
+    pos = {(k, s_, o_): j for j, (k, _, s_, o_) in enumerate(heads)}
+    cnt = np.ones(16, dtype=np.int64)
+    HALF = cdf_from_probs(torch.full((1, 2), 0.5, dtype=torch.float64))
+    last: dict = {}                                                # laser -> its previous head's position
+    for j, (k, i, s_, o_) in enumerate(heads):
+        pred = 0
+        jp = last.get(k)
+        if jp is not None:
+            pred = int(out[jp])
+            _, _, sp, op = heads[jp]
+            a1, a0 = pos.get((k - 1, s_, o_)), pos.get((k - 1, sp, op))
+            if a1 is not None and a0 is not None and a1 < j and a0 < j:
+                pred += int(out[a1] - out[a0])
+        r = None if kv is None else int(kv[j]) - pred
+        ar = None if r is None else abs(r)
+        bl = None if r is None else min(int(ar).bit_length(), 15)
+        bl = int(cd.code(cdf_from_counts(cnt), None if bl is None else torch.tensor([bl]), "head")[0])
+        cnt[bl] += 24
+        if cnt.sum() > 60000:
+            np.maximum(cnt // 2, 1, out=cnt)
+        val = 0
+        if bl > 0:
+            sg = int(cd.code(HALF, None if r is None else torch.tensor([int(r < 0)]), "head")[0])
+            if bl == 15:                                            # very large: the magnitude raw
+                mg = int(code_uint(cd, None if ar is None else torch.tensor([ar]), 1, "head")[0])
+            else:
+                low = None if ar is None else ar - (1 << (bl - 1))
+                mg_low = 0
+                for b_ in range(bl - 1):
+                    bit = None if low is None else torch.tensor([(low >> b_) & 1])
+                    mg_low |= int(cd.code(HALF, bit, "head")[0]) << b_
+                mg = (1 << (bl - 1)) + mg_low
+            val = -mg if sg else mg
+        out[j] = pred + val
+        last[k] = j
+    return out
+
+
+def set_head_offsets(st: "FrameState", heads, kv: np.ndarray, r_ref: float):
+    """The heads' offsets (rad) from their integer codes: k x posQ / r_ref."""
+    Dh = st.posq / 1000.0 / float(r_ref)
+    for (k, i, _, _), v in zip(heads, kv.tolist()):
+        st.head_off_flat[int(st.off[k]) + i] = v * Dh
 
 
 # ------------------------------------------------------------------------------------ encoder choices (HB-144)
@@ -1681,6 +1781,13 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
         pp = b["pp"].numpy()
         pv = np.round((pp * 1000.0 + OFF_MM) / posq).astype(np.int64) if len(pp) else np.zeros((0, 3), dtype=np.int64)
         st.prev_pre = prev_scan_state(st, pv, Tq, dedup=bool(kw.get("prev_dedup")))
+    if kw.get("head_offsets"):                 # HB-175: the chain heads' azimuth offsets, after the steps
+        heads = head_index(st, int(kw.get("sectors", 0) or 0))
+        Dh = posq / 1000.0 / float(kw["head_offsets"])
+        kv = np.round(head_true_offsets(st, heads, [p[ix] for ix in idx]) / Dh).astype(np.int64)
+        code_head_offsets(cd, st, heads, kv)
+        set_head_offsets(st, heads, kv, float(kw["head_offsets"]))
+        stats["heads"] = len(heads)
     code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free, device=device, tol=tol, ray=ray)
     payload = cd.finish()
     if ray is None:
@@ -1769,6 +1876,9 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
     else:
         u_list = code_steps_xl(cd, None, counts, start_units(arrs[0])) if lat3 else code_steps(cd, None, counts)
     st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit, lead=lead, side_scale=(sc_ & 15, sc_ >> 4))
+    if kw.get("head_offsets"):                 # HB-175: the chain heads' azimuth offsets, after the steps
+        heads = head_index(st, int(kw.get("sectors", 0) or 0))
+        set_head_offsets(st, heads, code_head_offsets(cd, st, heads, None), float(kw["head_offsets"]))
     if Tq is not None:                         # the previous scan as the caller decoded it (None: the first scan)
         st.prev_pre = prev_scan_state(st, prev_vox, Tq, dedup=bool(kw.get("prev_dedup")))
     stats: dict = {"progress": "dec"}
