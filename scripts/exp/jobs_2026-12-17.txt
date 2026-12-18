@@ -27,5 +27,7 @@ EXP-0242 lattice configs/lattice/EXP-0242_lattice_test_combo_temporal_rows_rowke
 ANA-FINAL1219 cmd scripts/exp/jobs/ANA_final_round_1219.sh
 # HB-154: the inter lattice on nuScenes (val), pair 0205
 EXP-0243 lattice configs/lattice/EXP-0243_lattice_nusc_inter.yaml
+# HB-173: the rendered previous scan next to the raw one in the temporal slots (dev), pair 0237
+EXP-0244 lattice configs/lattice/EXP-0244_lattice_dev_fast_inter_both.yaml
 # the real-byte tables of the four finals with the encoder's choices (waits for the checkpoints)
 ANA-REAL1219 cmd scripts/exp/jobs/ANA_real_tables_1219.sh

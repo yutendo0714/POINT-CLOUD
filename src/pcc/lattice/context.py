@@ -18,6 +18,7 @@ and that log position itself.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import torch
 
@@ -93,6 +94,22 @@ def undo_motion(m: torch.Tensor, p: torch.Tensor, dt: torch.Tensor | None = None
     return rot_apply(t * m[:, 3:6], p - t * m[:, 0:3], inverse=True)
 
 
+_RENDER = None
+
+
+def _render_module():
+    """pcc/models/context/render.py loaded from its file (2026-12-18): the package pcc.models.context imports the octree
+    models (torchsparse, which needs a CUDA device at import), which the lattice coder does not need."""
+    global _RENDER
+    if _RENDER is None:
+        import importlib.util
+        f = Path(__file__).resolve().parents[1] / "models" / "context" / "render.py"
+        spec = importlib.util.spec_from_file_location("pcc_lattice_render", f)
+        _RENDER = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_RENDER)
+    return _RENDER
+
+
 def prev_placement(b: dict, posq: float, temporal_render: bool = False, dedup: bool = False):
     """The previous scan (HB-119, EXP-0159) placed on this scan's lasers: its points decoded at the same posQ (b["pp"],
     their frame b["fid_pp"]), moved by the relative pose b["T"] into this scan's frame and sensor frame (b["mF"]), each
@@ -131,7 +148,7 @@ def prev_placement(b: dict, posq: float, temporal_render: bool = False, dedup: b
         # HB-143 (2026-12-10): the slots come from the previous scan rendered from this scan's sensor (its
         # acquisition graph's vertical edges cut by this scan's cones: points where this scan's lasers meet the
         # previous surface) instead of the raw moved points; frames without usable cones keep the raw points
-        from pcc.models.context.render import render_prev_torch
+        render_prev_torch = _render_module().render_prev_torch
         xs, fs = [], []
         for f_ in range(b["T"].shape[0]):
             sel = fpp == f_
@@ -173,7 +190,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None,
                   ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None,
                   geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1,
-                  prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal") -> dict:
+                  prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal", temporal_both: int = 0) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -254,6 +271,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
     decoded azimuths (the rows above are decoded before the target; exact up to the voxel's size) and the window
     taken around the target's rank, within the target's tile (sectors / bands). The codec places its wavefront and
     local arrays the same way (FrameState.dec_c0).
+    temporal_both (2026-12-18, HB-173): that many more temporal slots (kind 201) on the target's laser from the previous
+    scan rendered from this scan's sensor (prev_placement(temporal_render=True): where this scan's lasers meet the
+    previous surface), next to the raw previous points - the two cues cover different points. Training / estimate
+    only (the codec would need the previous frame's side state for the rendering).
     """
     p, laser, fid, u = b["p"], b["laser"], b["fid"], b["u"]
     N = p.shape[0]
@@ -492,6 +513,27 @@ def build_context(b: dict, posq: float, prev: int = 4,
                 idx.append(torch.zeros_like(q))
                 val.append(torch.zeros_like(laser_t, dtype=torch.bool))
                 kind.append(200)
+        if temporal_both:                         # HB-173: the rendered previous scan as well, on the target's laser
+            assert "prev_pre" not in b, "temporal_both: training / estimate only"
+            qpr, fpr, lpr, azpr, srtr, ksr = prev_placement(b, posq, True, dedup=prev_dedup)
+            Nr = qpr.shape[0]
+            if Nr:
+                base_ = qd_all.shape[0]
+                j0 = torch.searchsorted(ksr, fid_l.double() * 1000.0 + laser_t.double() * 10.0 + th_pred)
+                for a_ in range(-(temporal_both // 2), temporal_both - temporal_both // 2):
+                    j = (j0 + a_).clamp(0, Nr - 1)
+                    jj = srtr[j]
+                    okr = (fpr[jj] == fid_l) & (lpr[jj] == laser_t) & ((azpr[jj] - th_pred).abs() < 4 * unit_t)
+                    idx.append(base_ + jj)
+                    val.append(okr)
+                    kind.append(201)
+                qd_all = torch.cat([qd_all, qpr])
+                thd_all = torch.cat([thd_all, azpr])
+            else:
+                for _ in range(temporal_both):
+                    idx.append(torch.zeros_like(q))
+                    val.append(torch.zeros_like(laser_t, dtype=torch.bool))
+                    kind.append(201)
     nb = torch.stack(idx, 1)
     ok = torch.stack(val, 1)
     kind_l = list(kind)                                           # host copy: the column groups without a sync

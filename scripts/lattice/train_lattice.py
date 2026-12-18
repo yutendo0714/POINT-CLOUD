@@ -57,7 +57,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
     nxt = int(mcfg.get("next", 0))
     temporal = int(mcfg.get("temporal", 0))
     trows = tuple(int(x) for x in mcfg.get("temporal_rows", [0]))          # 2026-12-16: previous-scan lasers
-    n_slots = prev + nxt + sum(len(offs) for _, offs in rows) + temporal * len(trows)
+    tboth = int(mcfg.get("temporal_both", 0)) if temporal else 0     # HB-173: rendered previous-scan slots too
+    n_slots = prev + nxt + sum(len(offs) for _, offs in rows) + temporal * len(trows) + tboth
     order = str(mcfg.get("order", "raster"))
     planes = bool(mcfg.get("planes", False))
     selfsim = bool(mcfg.get("selfsim", False))
@@ -70,7 +71,7 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
                               anchor_ptr=bool(mcfg.get("anchor_ptr", False)),
                               anchor_free=bool(mcfg.get("anchor_free", False)),
                               slot_groups=tuple([prev] + ([nxt] if nxt else []) + [len(offs) for _, offs in rows]
-                                                + ([temporal] * len(trows) if temporal else [])))
+                                                + ([temporal] * len(trows) if temporal else []) + ([tboth] if tboth else [])))
     ctx_kw = dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)), order=order, planes=planes, nxt=nxt)
     if selfsim:
         ctx_kw["selfsim"] = True
@@ -84,6 +85,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
             ctx_kw["temporal_scans"] = int(mcfg["temporal_scans"])
         if mcfg.get("prev_dedup", False):                # ANA-0024: the previous scan as its occupied-voxel set
             ctx_kw["prev_dedup"] = True
+        if tboth:                                        # HB-173: the rendered previous scan as well
+            ctx_kw["temporal_both"] = tboth
     if mcfg.get("lateral", False):
         ctx_kw["lateral"] = True
     if mcfg.get("azpred", "median") != "median":
