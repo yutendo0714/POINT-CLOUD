@@ -49,7 +49,7 @@ import torch.nn.functional as F
 
 from pathlib import Path
 from pcc.lattice.context import UNIT, build_context, geo_error, head_range, prev_placement, undo_motion, with_tiling
-from pcc.lattice.model import OFF_MM, wrap_pi
+from pcc.lattice.model import MSG_G, OFF_MM, log_bin_prob, msg_groups, wrap_pi
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")      # deterministic cuBLAS for the device path
 
@@ -923,6 +923,7 @@ class FrameState:
         self.row_key = "nominal"                                       # where the rows-above windows sit (HB-170)
         self.dsorted: dict = {}                                        # (row, chain) -> [buffer, n]: sorted decoded azimuths
         self.head_off_flat = np.full(N, np.nan)                        # HB-175: the chain heads' sent azimuth offsets
+        self.msg_flat = np.zeros((N, MSG_G))                           # HB-181: the decoded returns' messages
 
     def set_sectors(self, S: int, stagger: float = 0.0):
         """HB-151: each laser's returns cut into S azimuth sectors (from the nominal azimuth, as build_context), decoded
@@ -1679,7 +1680,6 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
     posq = st.posq
     n_steps = 0
     t_start = time.perf_counter()
-    assert not getattr(model, "messages", False), "HB-181 messages: not in the real codec yet (estimate only)"
     S = int(kw.get("sectors", 0) or 0)
     if kw.get("bands"):                            # HB-164: laser bands advanced in parallel (the model's setting)
         st.set_bands(kw["bands"])
@@ -1716,6 +1716,20 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                 f = np.where(ctx["ok"].cpu().numpy() & inside, np.clip(vals / 8.0, 0, 4), 0.0).astype(np.float32)
                 ctx = dict(ctx)
                 ctx["f_slot"] = torch.cat([ctx["f_slot"], torch.from_numpy(f)[..., None].to(ctx["f_slot"].device)], 2)
+            msg = bool(getattr(model, "messages", False))
+            if msg:                                # HB-181: each slot reads its neighbour's stored message
+                nb_ = ctx["nb"].cpu().numpy()
+                Mloc = len(gl)
+                inside = nb_ < Mloc
+                vals = st.msg_flat[st.off[gl] + gi][np.clip(nb_, 0, Mloc - 1)]
+                fm = np.where((ctx["ok"].cpu().numpy() & inside)[..., None], vals, 0.0).astype(np.float32)
+                fs_ = ctx["f_slot"]
+                ctx0 = dict(ctx)
+                ctx0["f_slot"] = torch.cat([fs_, torch.zeros(fs_.shape[0], fs_.shape[1], MSG_G, dtype=fs_.dtype,
+                                                             device=fs_.device)], 2)
+                ctx = dict(ctx)
+                ctx["f_slot"] = torch.cat([fs_, torch.from_numpy(fm).to(fs_.device)], 2)
+                mix0, _ = mixture(mdl, ctx0, tq)   # the message-free pass: the targets' own messages after decoding
             mix, z = mixture(mdl, ctx, tq)
             it = ctx["int"]
             o_f, d_f, spread = it["o_f"], it["d_f"], it["spread"]
@@ -1890,6 +1904,17 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
         st.vp_flat[tg] = vp.to(torch.int64).numpy()
         st.vt_flat[tg] = vt.numpy()
         st.set_thd_flat(tg)
+        if msg:                                    # HB-181: the targets' messages from their decoded ray voxels
+            assert ray is None, "HB-181 messages: not with the ray mode"
+            tin_m, tout_m = seg_of(vp.double()[:, None], o_f, d_f, posq)
+            lo_m = torch.log(tin_m[:, 0].clamp_min(1e-4))
+            hi_m = torch.maximum(torch.log(tout_m[:, 0].clamp_min(2e-4)), lo_m + 1e-9)
+            lw0, mu0, sc0 = mix0
+            dvm = lw0.device
+            lp0 = log_bin_prob(lo_m.to(dvm), hi_m.to(dvm), mu0, torch.log(sc0))
+            post = torch.softmax(lw0 + lp0, 1) @ msg_groups(model, ctx["slot_kind"]).to(dvm, lw0.dtype)
+            post = torch.nan_to_num(post, nan=0.0)                 # an escaped return's segment may be empty
+            st.msg_flat[tg] = post.cpu().numpy()
         if kw.get("geo_surprise"):                 # the points' own prediction errors (as build_context computes them)
             mm_ = torch.from_numpy(np.broadcast_to(st.m, (len(tg), 6)).copy())
             tt_ = None if st.tt_flat is None else torch.from_numpy(st.tt_flat[tg])

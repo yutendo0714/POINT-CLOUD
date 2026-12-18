@@ -546,6 +546,50 @@ def test_roundtrip_lat_edge(posq, free):
         assert abs(st1["est_bits"]["range"] - st0["est_bits"]["range"]) < 1e-6
 
 
+def test_roundtrip_messages():
+    """HB-181 (2026-12-19): messages on the acquisition graph in the real codec (each slot reads its neighbour's stored
+    message; a decoded return's message from the message-free pass and its decoded ray voxel): every return decodes to
+    its voxel, in order, and the coder's ideal range bits match the training path's estimate with the same messages
+    (with_messages), which differs from the estimate without them."""
+    from pcc.lattice import codec
+    from pcc.lattice.context import build_context
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import MSG_G
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model, with_messages
+
+    cfg = load_config(str(ROOT / "configs/lattice/EXP-0249_lattice_dev_messages.yaml"))
+    torch.manual_seed(0)
+    model, kw = make_model(cfg["model"])
+    model.eval()
+    F0 = 6
+    with torch.no_grad():                         # messages that matter (the message inputs and the output heads
+        W = model.mlp[0].weight                   # start at zero weight)
+        for s_ in range(model.n_slots):
+            W[:, s_ * (F0 + MSG_G) + F0:(s_ + 1) * (F0 + MSG_G)] = 2.0 * torch.randn(W.shape[0], MSG_G)
+        model.head.weight.normal_(0.0, 0.1)
+        model.anchor_head.weight.normal_(0.0, 0.1)
+    kw = dict(kw, sectors=4, bands=(3,))
+    f = str(ROOT / "data/semantickitti/sequences/08/velodyne/002000.bin")
+    b = collate([LatticeFrames([f])[0]])
+    keep = b["laser"] < 6
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    stream, st = codec.encode(model, kw, b, 16.0, None, lead=6)
+    vox, _ = codec.decode(model, kw, stream, None, lead=6)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / 16.0).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
+    with torch.no_grad():
+        ctx = build_context(b, 16.0, **kw)
+        model(with_messages(ctx, model))
+        est = float(model.last_parts[0].sum())
+        ctx0 = dict(ctx)
+        ctx0["f_slot"] = torch.cat([ctx["f_slot"], torch.zeros(*ctx["f_slot"].shape[:2], MSG_G)], 2)
+        model(ctx0)
+        est0 = float(model.last_parts[0].sum())
+    assert abs(st["est_bits"]["range"] / est - 1) < 2e-3, (st["est_bits"]["range"], est)
+    assert abs(est0 / est - 1) > 2e-2, (est0, est)
+
+
 def test_roundtrip_stagger():
     """HB-179 (2026-12-19): brick-laid tiles (each band's sectors moved by band x stagger; a covered target reads the band
     above's chain with its sector index, and the wavefront waits for it): every return decodes to its voxel, in order;

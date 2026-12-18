@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from pcc.data import lidar  # noqa: E402
 from pcc.lattice.context import build_context, with_tiling  # noqa: E402
 from pcc.lattice.data import LatticeFrames, collate, full_lattice_only  # noqa: E402
-from pcc.lattice.model import OFF_MM, LatticeRangeModel  # noqa: E402
+from pcc.lattice.model import MSG_G, msg_groups, OFF_MM, LatticeRangeModel  # noqa: E402
 from pcc.utils.tracking import init_wandb  # noqa: E402
 
 SEQS = {"dev_train": lidar.KITTI_DEV_TRAIN, "dev_val": lidar.KITTI_DEV_VAL, "train": lidar.KITTI_TRAIN,
@@ -191,21 +191,6 @@ def with_feedback(ctx: dict, fb, batch: dict | None = None, q: float | None = No
 # components (given its decoded bin) summed per edge type - free, same laser, rows above 1 / 2 / 3, previous scan,
 # physical hypotheses - computed by a first pass of the same model without messages (no recursion); the second pass
 # reads each slot neighbour's message as 7 more slot features (0 for invalid slots and the previous scan's points).
-MSG_G = 7
-_MSG_KIND = {0: 1, 100: 1, 1: 2, 2: 3, 3: 4, 200: 5}
-
-
-def msg_groups(model, kinds) -> torch.Tensor:
-    """(C, MSG_G) 0/1: the components (K free, the slots by their edge kind, the hypotheses) to the message groups."""
-    C = model.K + len(kinds) + model.n_hyp
-    G = torch.zeros(C, MSG_G, dtype=torch.float64)
-    G[:model.K, 0] = 1.0
-    for j, k in enumerate(kinds):
-        G[model.K + j, _MSG_KIND.get(int(k), 0)] = 1.0
-    G[model.K + len(kinds):, 6] = 1.0
-    return G
-
-
 def with_messages(ctx: dict, model, drop: float = 0.0, gen: torch.Generator | None = None) -> dict:
     """Append each slot neighbour's message (HB-181). Training / estimate (true bins of every row); drop: the share of
     targets whose messages are zeroed (training), so that the first, message-free pass stays in distribution."""

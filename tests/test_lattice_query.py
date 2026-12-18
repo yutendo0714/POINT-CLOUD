@@ -35,9 +35,15 @@ def _compare(full: dict, part: dict, q: torch.Tensor, lat_rows: torch.Tensor):
             continue
         if key == "int":
             for k2, v2 in v.items():
+                if not torch.is_tensor(v2):              # metadata (the slots' edge kinds): the same in both
+                    assert v2 == part["int"][k2], k2
+                    continue
                 assert torch.allclose(v2[q], part["int"][k2], rtol=0, atol=1e-9), k2
             continue
         w = part[key]
+        if not torch.is_tensor(v):                       # metadata (slot_kind, HB-181): the same in both
+            assert v == w, key
+            continue
         if key == "lat_f":                    # the previous-firing correction: rows whose r - 1 is queried too
             assert torch.allclose(v[q][lat_rows], w[lat_rows], rtol=0, atol=1e-6), key
             continue

@@ -117,6 +117,23 @@ def build_context(xyz: torch.Tensor, laser: torch.Tensor, fid: torch.Tensor, pos
     return dict(f_slot=f_slot.float(), f_glob=f_glob.float(), laser=laser, lrhat=lrhat, lo=lo, hi=hi, n=N)
 
 
+# HB-181 (2026-12-19): the message groups - a decoded return's posterior over its range components summed per edge type:
+# free, same laser (and next), rows above 1 / 2 / 3, previous scan, physical hypotheses
+MSG_G = 7
+_MSG_KIND = {0: 1, 100: 1, 1: 2, 2: 3, 3: 4, 200: 5}
+
+
+def msg_groups(model, kinds) -> torch.Tensor:
+    """(C, MSG_G) 0/1: the components (K free, the slots by their edge kind, the hypotheses) to the message groups."""
+    C = model.K + len(kinds) + model.n_hyp
+    G = torch.zeros(C, MSG_G, dtype=torch.float64)
+    G[:model.K, 0] = 1.0
+    for j, k in enumerate(kinds):
+        G[model.K + j, _MSG_KIND.get(int(k), 0)] = 1.0
+    G[model.K + len(kinds):, 6] = 1.0
+    return G
+
+
 def log_bin_prob(lo: torch.Tensor, hi: torch.Tensor, mu: torch.Tensor, log_s: torch.Tensor) -> torch.Tensor:
     """log(sigmoid((hi - mu) / s) - sigmoid((lo - mu) / s)), stable (float64)."""
     s = torch.exp(log_s)
