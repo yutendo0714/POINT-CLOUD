@@ -67,6 +67,9 @@ def main():
     ap.add_argument("--stride", type=int, default=400)
     ap.add_argument("--seqs", default="08")
     ap.add_argument("--ks", type=int, nargs="+", default=[2, 4, 8, 16])
+    ap.add_argument("--oracle", action="store_true",
+                    help="also the ceiling of a precise surface prior (diagnostic only, not decodable): the mean of the "
+                         "true ranges of the laser's previous and next returns (k = 0 in the output)")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
@@ -103,6 +106,13 @@ def main():
                 for k in a.ks:
                     mu, rms, lev, ok = ls_line(u, s_dec, laser, k)
                     fr[f"k{k}"] = (mu, rms, lev, ok)
+                if a.oracle:
+                    s_true = np.linalg.norm(p - o_f, axis=1)
+                    n_ = len(p)
+                    ip, inx = np.clip(np.arange(n_) - 1, 0, n_ - 1), np.clip(np.arange(n_) + 1, 0, n_ - 1)
+                    ok = (laser[ip] == laser) & (laser[inx] == laser) & (np.arange(n_) > 0) & (np.arange(n_) < n_ - 1)
+                    mu = 0.5 * (s_true[ip] + s_true[inx])
+                    fr["k0"] = (mu, np.zeros(n_), np.zeros(n_), ok)
                 rec[f"{q:g}"].append(fr)
             print(i, len(p), flush=True)
     out = {}
@@ -113,7 +123,7 @@ def main():
         te = [f for f in frs if f["frame"] % 2 == 1] or tr
         cat = lambda fs, key: np.concatenate([f[key] for f in fs])                     # noqa: E731
         out[qs] = {}
-        for k in a.ks:
+        for k in ([0] if a.oracle else []) + list(a.ks):
             def bits_mix(fs, s0, lam, w):
                 rng = cat(fs, "rng")
                 pm = np.exp2(-rng)
@@ -123,14 +133,15 @@ def main():
                 ok = np.concatenate([f[f"k{k}"][3] for f in fs])
                 tin, tout = cat(fs, "tin"), cat(fs, "tout")
                 sig = np.sqrt((s0 / 1000.0) ** 2 + (lam * rms) ** 2 * (1.0 + lev)) if k > 2 else \
-                    np.sqrt((s0 / 1000.0) ** 2 + (lam * q / 1000.0) ** 2 * (1.0 + lev))
+                    np.sqrt((s0 / 1000.0) ** 2 + (lam * q / 1000.0) ** 2 * (1.0 + lev)) if k == 2 else \
+                    np.full_like(rms, s0 / 1000.0 * lam)
                 pl = ndtr((tout - mu) / sig) - ndtr((tin - mu) / sig)
                 pmix = np.where(ok, w * pm + (1 - w) * np.clip(pl, 0, 1), pm)
                 return -np.log2(np.maximum(pmix, 1e-30)), rng, ok
             best = None
             for s0 in (5, 10, 15, 20, 30, 45):
-                for lam in ((0.5, 1.0, 1.5, 2.0) if k > 2 else (0.5, 1.0, 2.0)):
-                    for w in (0.5, 0.7, 0.8, 0.9, 0.95):
+                for lam in ((0.5, 1.0, 1.5, 2.0) if k > 2 else (0.5, 1.0, 2.0) if k == 2 else (0.7, 1.0, 1.4)):
+                    for w in ((0.5, 0.7, 0.8, 0.9, 0.95) if k else (0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9)):
                         bm, rng, _ = bits_mix(tr, s0, lam, w)
                         if best is None or bm.mean() < best[0]:
                             best = (bm.mean(), s0, lam, w)
