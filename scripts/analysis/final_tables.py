@@ -12,6 +12,7 @@ Per frame and rate (bpp = bits per input point):
 BD = geometric mean over posQ 4 / 8 / 16 / 32 / 64 of the bpp ratios (identical distortion: lossless at each posQ).
 
   python scripts/analysis/final_tables.py --out outputs/runs/ANA-0022/final_tables.json
+  python scripts/analysis/final_tables.py --round 1219 --out outputs/runs/ANA-0024/final_tables_1219.json   # after HB-170
 """
 from __future__ import annotations
 
@@ -50,6 +51,18 @@ CONFIGS = [  # name, lattice run, inter
     ("F3' inter, rate (0227: + previous scan, 12 slots)", "EXP-0227", True),
     ("F4 inter, speed (0229)", "EXP-0229", True),
 ]
+# the round after HB-170 (2026-12-18, ANA-0024 4.4): the rows-above windows by decoded azimuths, the inter reference as the
+# previous scan's voxel set (prev_dedup), the octree with its side information written (pcc.anypcc.side), and the
+# lattice header's side_scales byte counted
+CONFIGS_1219 = [
+    ("F1'' intra, rate (0241: 0192 + decoded windows)", "EXP-0241", False),
+    ("F2'' intra, speed (0239: 0228 + decoded windows)", "EXP-0239", False),
+    ("F3''' inter, rate (0242: 0227 + decoded windows + prev_dedup)", "EXP-0242", True),
+    ("F4'' inter, speed (0240: 0229 + decoded windows + prev_dedup)", "EXP-0240", True),
+]
+OCTREE_1219 = {"test": {"intra": "outputs/runs/EXP-0202w/per_frame.json", "inter": "outputs/runs/EXP-0203w/per_frame.json"},
+               "kitti360": {"intra": "outputs/runs/EXP-0202wk/per_frame.json",
+                            "inter": "outputs/runs/EXP-0203wk/per_frame.json"}}
 
 
 def key(path: str) -> str:
@@ -75,9 +88,15 @@ def bd(a: dict, b: dict) -> float:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="outputs/runs/ANA-0022/final_tables.json")
+    ap.add_argument("--round", default="1217", choices=["1217", "1219"],
+                    help="1217: the final confirmation of 2026-12-17 (unchanged); 1219: the round after HB-170")
     a = ap.parse_args()
+    configs = CONFIGS if a.round == "1217" else CONFIGS_1219
+    hdr_byte = 0.0 if a.round == "1217" else 8.0                 # the side_scales byte (bits per frame)
     out = {}
     for sname, S in SETS.items():
+        if a.round == "1219":
+            S = dict(S, octree=OCTREE_1219[sname])
         val_files = [str(f) for f in lidar.semantickitti_files(ROOT / S["root"], S["seqs"], S["val_stride"])]
         frames = [key(f) for f in val_files if int(Path(f).stem) % S["frame_stride"] == 0]
         steps = {key(r["file"]): (r["lat2"] + r["header_bpp"], r["n"]) for r in json.loads((ROOT / S["steps"]).read_text())}
@@ -95,14 +114,15 @@ def main():
             per[name] = {q: {f: d[(f, float(q))] for f in frames if (f, float(q)) in d} for q in RATES}
             means[name] = {q: float(np.mean(list(per[name][q].values()))) for q in RATES}
         # the lattice configurations and the systems
-        for cname, run, inter in CONFIGS:
+        for cname, run, inter in configs:
             ev = json.loads((ROOT / "outputs/runs" / run / f"eval_{S['tag']}.json").read_text())["val"]
             lat = {}
             for q in RATES:
                 pf = ev[str(q)]["per_frame"]
                 assert len(pf) == len(val_files), (run, sname, len(pf), len(val_files))
                 m = dict(zip([key(f) for f in val_files], pf))
-                lat[q] = {f: m[f] + steps[f][0] + ESC[q] + (24 * 8.0 / steps[f][1] if inter else 0.0) for f in frames}
+                lat[q] = {f: m[f] + steps[f][0] + ESC[q] + (24 * 8.0 / steps[f][1] if inter else 0.0)
+                          + hdr_byte / steps[f][1] for f in frames}
             per[f"lattice {cname}"] = lat
             means[f"lattice {cname}"] = {q: float(np.mean(list(lat[q].values()))) for q in RATES}
             octn = "octree inter (+ previous scan, 0203)" if inter else "octree intra (AnyPcc + cone 512, 0202)"
@@ -125,8 +145,12 @@ def main():
             res["bd"][name] = bds
             print(f"{name:80s} " + " ".join(f"{m[q]:7.3f}" for q in RATES) + "   " + "  ".join(f"{bds[r]:+9.1f}%" for r in refs))
         out[sname] = res
-    # real bitstreams of F1 on the 45 test frames: the composite estimate vs the coder
+    # real bitstreams of F1 on the 45 test frames: the composite estimate vs the coder (the 2026-12-17 round)
     rr = []
+    if a.round != "1217":
+        (ROOT / a.out).parent.mkdir(parents=True, exist_ok=True)
+        (ROOT / a.out).write_text(json.dumps(out, indent=1))
+        return
     for part in "abcd":
         f = ROOT / f"outputs/runs/EXP-0192/real45_{part}.json"
         if f.exists():
