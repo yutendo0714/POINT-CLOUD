@@ -1679,6 +1679,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
     posq = st.posq
     n_steps = 0
     t_start = time.perf_counter()
+    assert not getattr(model, "messages", False), "HB-181 messages: not in the real codec yet (estimate only)"
     S = int(kw.get("sectors", 0) or 0)
     if kw.get("bands"):                            # HB-164: laser bands advanced in parallel (the model's setting)
         st.set_bands(kw["bands"])

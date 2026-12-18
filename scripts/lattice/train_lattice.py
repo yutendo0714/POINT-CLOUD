@@ -64,14 +64,33 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
     selfsim = bool(mcfg.get("selfsim", False))
     hyp = bool(mcfg.get("hyp", False))
     n_hyp = 4 if hyp else 0
+    n_msg = MSG_G if mcfg.get("messages", False) else 0   # HB-181: the neighbours' messages per slot
     model = LatticeRangeModel(n_slots, width=int(mcfg.get("width", 256)), depth=int(mcfg.get("depth", 3)),
                               K=int(mcfg.get("K", 5)), anchors=bool(mcfg.get("anchors", False)),
                               n_glob=5 + (order != "raster") + 4 * planes + 3 * selfsim + 2 * n_hyp, n_hyp=n_hyp,
-                              slot_feats=6 if mcfg.get("fb_base") else 5, lateral=bool(mcfg.get("lateral", False)),
+                              slot_feats=6 if mcfg.get("fb_base") else 5,
+                              lateral=bool(mcfg.get("lateral", False)),
                               anchor_ptr=bool(mcfg.get("anchor_ptr", False)),
                               anchor_free=bool(mcfg.get("anchor_free", False)),
                               slot_groups=tuple([prev] + ([nxt] if nxt else []) + [len(offs) for _, offs in rows]
                                                 + ([temporal] * len(trows) if temporal else []) + ([tboth] if tboth else [])))
+    model.messages = bool(n_msg)
+    if n_msg:
+        # HB-181: the message features enter the first layer with zero weights, so the model starts exactly as the same
+        # configuration without messages (same seed: the same initial values); the RNG state is kept
+        assert not mcfg.get("anchor_ptr"), "messages: not with anchor_ptr (its slot features)"
+        F0 = 6 if mcfg.get("fb_base") else 5
+        lin = model.mlp[0]
+        st_ = torch.get_rng_state()
+        new = torch.nn.Linear(lin.in_features + n_slots * n_msg, lin.out_features)
+        torch.set_rng_state(st_)
+        with torch.no_grad():
+            new.weight.zero_()
+            new.bias.copy_(lin.bias)
+            for s_ in range(n_slots):
+                new.weight[:, s_ * (F0 + n_msg):s_ * (F0 + n_msg) + F0] = lin.weight[:, s_ * F0:(s_ + 1) * F0]
+            new.weight[:, n_slots * (F0 + n_msg):] = lin.weight[:, n_slots * F0:]
+        model.mlp[0] = new
     ctx_kw = dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)), order=order, planes=planes, nxt=nxt)
     if selfsim:
         ctx_kw["selfsim"] = True
@@ -168,6 +187,47 @@ def with_feedback(ctx: dict, fb, batch: dict | None = None, q: float | None = No
     return ctx
 
 
+# HB-181 (2026-12-19): messages on the acquisition graph. A decoded return leaves its posterior over its own range
+# components (given its decoded bin) summed per edge type - free, same laser, rows above 1 / 2 / 3, previous scan,
+# physical hypotheses - computed by a first pass of the same model without messages (no recursion); the second pass
+# reads each slot neighbour's message as 7 more slot features (0 for invalid slots and the previous scan's points).
+MSG_G = 7
+_MSG_KIND = {0: 1, 100: 1, 1: 2, 2: 3, 3: 4, 200: 5}
+
+
+def msg_groups(model, kinds) -> torch.Tensor:
+    """(C, MSG_G) 0/1: the components (K free, the slots by their edge kind, the hypotheses) to the message groups."""
+    C = model.K + len(kinds) + model.n_hyp
+    G = torch.zeros(C, MSG_G, dtype=torch.float64)
+    G[:model.K, 0] = 1.0
+    for j, k in enumerate(kinds):
+        G[model.K + j, _MSG_KIND.get(int(k), 0)] = 1.0
+    G[model.K + len(kinds):, 6] = 1.0
+    return G
+
+
+def with_messages(ctx: dict, model, drop: float = 0.0, gen: torch.Generator | None = None) -> dict:
+    """Append each slot neighbour's message (HB-181). Training / estimate (true bins of every row); drop: the share of
+    targets whose messages are zeroed (training), so that the first, message-free pass stays in distribution."""
+    if not getattr(model, "messages", False):
+        return ctx
+    N, S = ctx["ok"].shape
+    dev = ctx["f_slot"].device
+    ctx0 = dict(ctx)
+    ctx0["f_slot"] = torch.cat([ctx["f_slot"], torch.zeros(N, S, MSG_G, dtype=ctx["f_slot"].dtype, device=dev)], 2)
+    with torch.no_grad():
+        r = model.responsibilities(ctx0, msg_groups(model, ctx["slot_kind"]).to(dev)).float()
+    nb = ctx["nb"]
+    inside = nb < N
+    m = r[nb.clamp(max=N - 1)]
+    m = torch.where((ctx["ok"] & inside)[..., None], m, torch.zeros_like(m))
+    if drop > 0:
+        m = m * (torch.rand(N, device=dev, generator=gen) >= drop).to(m.dtype)[:, None, None]
+    out = dict(ctx)
+    out["f_slot"] = torch.cat([ctx["f_slot"], m], 2)
+    return out
+
+
 def ctx_noise(p: torch.Tensor, ncfg: dict, gen: torch.Generator) -> torch.Tensor:
     """HB-122 ray mode (2026-12-11): the decoder's positions of the points, as the ray mode places them - off the true
     point by up to +-radial (m) along the sensor ray and +-lateral (m) horizontally across it, uniformly."""
@@ -203,7 +263,8 @@ def evaluate(model, ctx_kw, files, posqs, device, fb=None) -> dict:
             b = collate([ds[i]])
             bd = {k: v.to(device) for k, v in b.items()}
             for q in posqs:
-                per[q].append(float(model(with_feedback(build_context(bd, q, **ctx_kw), fb, bd, q, ctx_kw)).mean()))
+                per[q].append(float(model(with_messages(with_feedback(build_context(bd, q, **ctx_kw), fb, bd, q, ctx_kw),
+                                                        model)).mean()))
                 if getattr(model, "last_parts", None) is not None:
                     parts[q].append([float(x.mean()) for x in model.last_parts])
     out = {}
@@ -265,6 +326,7 @@ def main():
         val_files = val_files[: int(dcfg.get("val_max_frames", 200))]
         ana_files = lidar.semantickitti_files(root, ["08"], 400)[:10]      # the 10 frames of ANA-0009 / ANA-0010
     model, ctx_kw = make_model(cfg["model"])
+    mcfg_msg_drop = float(cfg["model"].get("msg_drop", 0.25)) if cfg["model"].get("messages") else 0.0   # HB-181
     if cfg["model"].get("init_from") and not args.eval_only:     # fine-tuning (2026-12-11)
         src = ROOT / "outputs/runs" / str(cfg["model"]["init_from"]) / "ckpt_final.pt"
         model.load_state_dict(torch.load(src, map_location="cpu")["model"])
@@ -304,6 +366,8 @@ def main():
     noise_cfg = tcfg.get("ctx_noise")
     gnoise = torch.Generator(device=device)
     gnoise.manual_seed(seed + 2)
+    gmsg = torch.Generator(device=device)                 # HB-181: the messages' dropout
+    gmsg.manual_seed(seed + 3)
     log_every, val_every = int(tcfg.get("log_every", 100)), int(tcfg.get("val_every", 5000))
     ema = {}
     step, t0 = 0, time.time()
@@ -316,6 +380,7 @@ def main():
             if noise_cfg:                                        # HB-122 ray mode: decoded positions off the true ones
                 bd["p_dec"] = ctx_noise(bd["p"], noise_cfg, gnoise)
             ctx = with_feedback(build_context(bd, q, **ctx_kw), fb, bd, q, ctx_kw)
+            ctx = with_messages(ctx, model, float(mcfg_msg_drop), gmsg)     # HB-181 (no-op without messages)
             bits = model(ctx)
             loss = bits.mean()
             opt.zero_grad(set_to_none=True)

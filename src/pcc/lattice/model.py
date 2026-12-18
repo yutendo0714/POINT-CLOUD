@@ -236,8 +236,9 @@ class LatticeRangeModel(nn.Module):
         P = torch.einsum("ncr,nsr->ncs", q, k) + self.ptr_lin(Fs).permute(0, 2, 1)  # (N, 3, S)
         return ha + P.reshape(N, -1).double()
 
-    def forward(self, ctx: dict) -> torch.Tensor:
-        """Bits per point (float64, (N,))."""
+    def mixture(self, ctx: dict):
+        """The range mixture: (z, logit with -inf for invalid anchors, mu, log_s clamped) - the components are the K free
+        ones, then the anchors (slots, then the physical hypotheses)."""
         x = torch.cat([ctx["f_slot"].flatten(1), ctx["f_glob"], self.emb(ctx["laser"].clamp(0, self.emb.num_embeddings - 1))], 1)
         z = self.mlp(x)
         h = self.head(z).double()
@@ -254,7 +255,19 @@ class LatticeRangeModel(nn.Module):
             logit = torch.cat([logit, a_logit], 1)
             mu = torch.cat([mu, a_mu], 1)
             log_s = torch.cat([log_s, ha[:, 2 * S:]], 1)
-        log_s = log_s.clamp(-14.0, 3.0)
+        return z, logit, mu, log_s.clamp(-14.0, 3.0)
+
+    def responsibilities(self, ctx: dict, groups: torch.Tensor) -> torch.Tensor:
+        """HB-181: each point's posterior over its range components given its true bin (lo, hi), summed per group
+        (groups: (C, G) 0/1, components to groups) -> (N, G). Float64."""
+        _, logit, mu, log_s = self.mixture(ctx)
+        lp = log_bin_prob(ctx["lo"], ctx["hi"], mu, log_s)
+        post = torch.softmax(F.log_softmax(logit, 1) + lp, 1)
+        return post @ groups.to(post.dtype)
+
+    def forward(self, ctx: dict) -> torch.Tensor:
+        """Bits per point (float64, (N,))."""
+        z, logit, mu, log_s = self.mixture(ctx)
         lp = log_bin_prob(ctx["lo"], ctx["hi"], mu, log_s)
         lp = torch.logsumexp(F.log_softmax(logit, 1) + lp, 1)
         bits = -lp.clamp_min(-30.0 * math.log(2)) / math.log(2)

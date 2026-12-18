@@ -881,7 +881,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
         if target == "voxseg" and lateral:
             internal.update(o_f=o_f, d_f=d_f, spread=spread)
     out = dict(f_slot=f_slot.float(), f_glob=f_glob.float(), laser=laser_t, lrhat=lshat, lo=lo, hi=hi, n=N,
-               ls_nb=ls_nb, ok=ok, nb=nb, th_err=wrap_pi(th_pred - torch.atan2(qt[:, 1], qt[:, 0])))
+               ls_nb=ls_nb, ok=ok, nb=nb, th_err=wrap_pi(th_pred - torch.atan2(qt[:, 1], qt[:, 0])),
+               slot_kind=tuple(int(k_) for k_ in kind))      # each slot's edge (HB-181's message groups)
     if hyp:
         out["ls_hyp"], out["ok_hyp"] = ls_hyp, ok_hyp
     if lateral:
