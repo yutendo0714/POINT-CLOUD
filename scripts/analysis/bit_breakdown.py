@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
 from pcc.data import lidar  # noqa: E402
 from pcc.lattice.context import build_context  # noqa: E402
 from pcc.lattice.data import collate  # noqa: E402
-from train_lattice import frames_for, load_config, load_fb_base, make_model, with_feedback  # noqa: E402
+from train_lattice import frames_for, load_config, load_fb_base, make_model, with_feedback, with_messages  # noqa: E402
 
 
 def main():
@@ -76,7 +76,7 @@ def main():
             klpar = kind * 2 + laser % 2                         # kind x laser parity (the passes of EXP-0166)
             bd = {k: v.to(a.device) for k, v in b.items()}
             for q in a.posq:
-                bits = model(with_feedback(build_context(bd, q, **kw), fb, bd, q, kw))
+                bits = model(with_messages(with_feedback(build_context(bd, q, **kw), fb, bd, q, kw), model))
                 if model.last_parts is None:                      # models without the lateral part (0142 / 0143)
                     rng, lat = bits.detach().double().cpu().numpy(), np.zeros(len(p))
                 else:

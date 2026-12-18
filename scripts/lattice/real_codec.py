@@ -88,7 +88,8 @@ def main():
                 ctx_e = build_context(b, q, **kw)
                 if fb is not None:
                     ctx_e = with_feedback(ctx_e, fb, b, q, kw)
-                est = model(ctx_e).double()
+                from train_lattice import with_messages
+                est = model(with_messages(ctx_e, model)).double()          # HB-181 (a no-op for other models)
                 est_range, est_lat = (x.sum().item() for x in model.last_parts)
             stream, se = codec.encode(model, kw, b, q, fb, free=args.free, lead=args.lead, device=args.device)
             if args.decode_first is None or fi < args.decode_first:
