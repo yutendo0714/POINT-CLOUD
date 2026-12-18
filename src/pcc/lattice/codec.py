@@ -751,6 +751,7 @@ class FrameState:
         self.grp = None                                                # laser bands (HB-164)
         self.prev_pre = None                                           # the placed previous scan (inter, HB-119)
         self.row_key = "nominal"                                       # where the rows-above windows sit (HB-170)
+        self.dsorted: dict = {}                                        # (row, chain) -> [buffer, n]: sorted decoded azimuths
 
     def set_sectors(self, S: int):
         """HB-151: each laser's returns cut into S azimuth sectors (from the nominal azimuth, as build_context), decoded
@@ -822,22 +823,49 @@ class FrameState:
         out[rest] = self.thd_flat[gr - 1] + un * (self.u_flat[gr] - self.u_flat[gr - 1])
         return out
 
-    def dec_keys(self, r: int) -> np.ndarray:
-        """HB-170: row r's azimuth keys in index order - a decoded return's decoded azimuth; an undecoded one's nominal
-        azimuth shifted by the deviation (decoded - nominal) of the last decoded return before it (0 if none)."""
-        s_ = slice(int(self.off[r]), int(self.off[r + 1]))
-        done, nom, thd = self.done_flat[s_], self.nom_flat[s_], self.thd_flat[s_]
-        last = np.maximum.accumulate(np.where(done, np.arange(len(nom)), -1))
-        corr = np.where(last >= 0, (thd - nom)[np.maximum(last, 0)], 0.0)
-        return np.where(done, thd, nom + corr)
+    def note_decoded(self, g: np.ndarray):
+        """HB-170: keep, per (row, sector chain), the sorted decoded azimuths of its decoded returns (flat indices g just
+        decoded, their thd set) - so dec_c0 counts the returns below an azimuth with two binary searches instead of a
+        sort of the whole row per call (2026-12-18: the sort cost ~20% of the encode time on a CPU crop). A buffer per
+        chain sized to the chain; the azimuths arrive almost in order, so an insertion is usually an append."""
+        if self.row_key != "decoded":
+            return
+        lz = np.searchsorted(self.off, g, side="right") - 1                        # the laser of each flat index
+        sz = self.sec_flat[g] if self.sec is not None else np.zeros(len(g), dtype=np.int64)
+        for gi, r, s_ in zip(g.tolist(), lz.tolist(), sz.tolist()):
+            key = (r, s_)
+            buf = self.dsorted.get(key)
+            if buf is None:
+                cap = len(self.chains[r][s_]) if self.sec is not None else int(self.n[r])
+                buf = self.dsorted[key] = [np.empty(cap), 0]
+            a, n_ = buf
+            v = self.thd_flat[gi]
+            if n_ == 0 or v >= a[n_ - 1]:
+                a[n_] = v
+            else:
+                pos = int(np.searchsorted(a[:n_], v))
+                a[pos + 1:n_ + 1] = a[pos:n_].copy()
+                a[pos] = v
+            buf[1] = n_ + 1
+
+    def _dsorted(self, key) -> np.ndarray | None:
+        buf = self.dsorted.get(key)
+        return None if buf is None else buf[0][:buf[1]]
 
     def dec_c0(self, rr: int, ev: np.ndarray, tsec: np.ndarray | None) -> np.ndarray:
         """HB-170: the window's index in row rr for targets at estimated azimuths ev - the number of the row's returns
-        (of the target's sector, with sectors) whose key is below ev, as build_context(row_key="decoded") ranks the
-        decoded rows; with sectors the rank within the sector's chain mapped back to the laser's index."""
-        keys = self.dec_keys(rr)
+        (of the target's sector chain, with sectors) below ev: the decoded ones by their decoded azimuths (sorted,
+        note_decoded), the undecoded rest of the chain (a suffix: chains decode in order) by their nominal azimuths
+        shifted by the chain's last decoded deviation (monotone). When a target is ready, the returns around its window
+        are decoded, so the count is the rank build_context(row_key="decoded") gives on the local array. With sectors
+        the rank within the chain is mapped back to the laser's index."""
+        nom, thd = self.nom[rr], self.thd[rr]
         if self.sec is None:
-            return np.searchsorted(np.sort(keys), ev)
+            p = int(self.dec[rr])
+            corr = float(thd[p - 1] - nom[p - 1]) if p > 0 else 0.0
+            D = self._dsorted((rr, 0))
+            nd = np.searchsorted(D, ev) if D is not None else np.zeros(len(ev), dtype=np.int64)
+            return nd + np.searchsorted(nom[p:], ev - corr)
         out = np.zeros(len(ev), dtype=np.int64)
         for s_ in np.unique(tsec):
             m_ = tsec == s_
@@ -845,7 +873,11 @@ class FrameState:
             if not len(ch):
                 out[m_] = 0
                 continue
-            rank = np.searchsorted(np.sort(keys[ch]), ev[m_])
+            p = int(self.ptr[rr, s_])
+            corr = float(thd[ch[p - 1]] - nom[ch[p - 1]]) if p > 0 else 0.0
+            D = self._dsorted((rr, int(s_)))
+            nd = np.searchsorted(D, ev[m_]) if D is not None else np.zeros(int(m_.sum()), dtype=np.int64)
+            rank = nd + np.searchsorted(nom[ch[p:]], ev[m_] - corr)
             out[m_] = np.where(rank < len(ch), ch[np.minimum(rank, len(ch) - 1)], ch[-1] + 1)
         return out
 
@@ -1549,6 +1581,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                 bits_b = bits_b[torch.searchsorted(qb, btpos)].cpu().numpy()
             st.fbb_flat[tg] = bits_b
         st.done_flat[tg] = True
+        st.note_decoded(tg)                        # HB-170: the decoded azimuths for the window placement
         if S > 1:
             np.add.at(st.ptr, (tk, np.array([int(st.sec[k][i]) for k, i in targets], dtype=np.int64)), 1)
         else:

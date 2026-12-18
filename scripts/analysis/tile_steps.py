@@ -89,6 +89,7 @@ def simulate(b: dict, S: int, starts: list[int], lead: int, row_key: str = "nomi
         st.vt_flat[tg] = vt_flat[tg]
         st.set_thd_flat(tg)
         st.done_flat[tg] = True
+        st.note_decoded(tg)
         if S > 1:
             np.add.at(st.ptr, (tk, st.sec_flat[tg]), 1)
         else:
