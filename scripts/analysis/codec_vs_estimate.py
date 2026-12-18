@@ -51,6 +51,7 @@ def main():
     ap.add_argument("--max-laser", type=int, default=24)
     ap.add_argument("--lead", type=int, default=6)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--save-points", default=None, help="npz of the per-point costs (rows, types, codec / estimate)")
     a = ap.parse_args()
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{a.run}_*.yaml"))))
     model, kw = make_model(cfg["model"])
@@ -218,6 +219,10 @@ def main():
         print(f"    dv codec {rec['dv'][int(gs[w])]} full {dv_f[r_].numpy()}  true point {b['p'][r_].numpy()}")
         print("    codec lat_f", LF[w])
         print("    full  lat_f", LFf[w])
+    if a.save_points:
+        Path(a.save_points).parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(a.save_points, rows=rows, typ=typ, rc=rc, re=re_, lc=lc, le=le_, laser=laser[rows],
+                            u=u[rows], sec=sec[rows], thc=thc_all, thf=thf_all)
     if a.out:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         json.dump(out, open(a.out, "w"), indent=1)

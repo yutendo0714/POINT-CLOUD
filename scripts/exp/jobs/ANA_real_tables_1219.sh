@@ -12,13 +12,15 @@ set -e
 cd /workspace/POINT-CLOUD
 source env/activate.sh
 export OMP_NUM_THREADS=1
+# codec settings decided on dev (2026-12-19: HB-176, the lateral escape from the edge classes; ANA-0024 4.10)
+CODEC_KW=${CODEC_KW:-'{"lat_edge":true}'}
 while tmux has-session -t pcc-ana-realnusc 2>/dev/null; do sleep 60; done
 SEQS="11 12 13 14 15 16 17 18 19 20 21"
 for r in EXP-0241 EXP-0242 EXP-0239 EXP-0240; do   # the queue trains the untiled finals first (HB-175, 2026-12-18)
   while [ ! -f outputs/runs/$r/ckpt_final.pt ] || [ ! -f outputs/runs/$r/eval_final.json ]; do sleep 300; done
   lead=""; case $r in EXP-0239|EXP-0240) lead="--lead 6";; esac
   python scripts/lattice/real_codec.py --run $r --seqs $SEQS --stride 500 --frames 10 --posq 4 8 16 32 64 $lead \
-    --device cuda --free --decode-first 3 --out outputs/runs/$r/real45_free_gpu.json
+    --device cuda --free --decode-first 3 --kw "$CODEC_KW" --out outputs/runs/$r/real45_free_gpu.json
 done
 python scripts/analysis/real_tables.py --lattice outputs/runs/EXP-0239/real45_free_gpu.json \
   --octree outputs/runs/EXP-0202w/per_frame.json --set test --out outputs/runs/ANA-0024/real_table_F2_45.json
