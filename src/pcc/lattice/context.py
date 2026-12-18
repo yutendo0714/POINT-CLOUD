@@ -208,7 +208,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1,
                   prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal", temporal_both: int = 0,
                   az_feat: str = "decoded", grid_src: str = "decoded", head_offsets: float = 0.0,
-                  head_ground: bool = False, lat_edge: bool = False) -> dict:
+                  head_ground: bool = False, lat_edge: bool = False, units: dict | None = None) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -296,6 +296,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
     decoded (default) or the smoothed azimuths. Training / estimate only.
     lat_edge (HB-176, 2026-12-18): the real codec's lateral escape from the model's edge classes - codec only, ignored
     here (the model is trained on the clamped classes either way).
+    units (HB-177, 2026-12-19): the real encoder's choice of the returns' 0.09-deg units (codec.choose_units) - codec
+    only, ignored here (the context reads whatever units the batch carries).
     head_offsets (HB-175, 2026-12-18): r_ref in m (0: off) - the chain heads' rays at nominal + their sent offsets
     (quantised to posQ / r_ref); see the code. Training computes the offsets from the true points.
     temporal_both (2026-12-18, HB-173): that many more temporal slots (kind 201) on the target's laser from the previous

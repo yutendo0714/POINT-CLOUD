@@ -398,6 +398,130 @@ def code_steps_xl_py(cd, u_list: list[np.ndarray] | None, counts: list[int], a0:
     return out
 
 
+def unit_positions(p: np.ndarray, idx: list[np.ndarray], m: np.ndarray) -> list[np.ndarray]:
+    """Continuous 0.09-deg unit positions of each laser's returns from its first one: the sensor-frame azimuths of
+    data.frame_inputs before its rounding (encoder only)."""
+    from pcc.lattice.sensor import tproxy as tproxy_np, undo_motion as undo_motion_np
+    q = undo_motion_np(m, p, tproxy_np(np.arctan2(p[:, 1], p[:, 0])))
+    th = np.mod(np.arctan2(q[:, 1], q[:, 0]), 2 * np.pi)
+    out = []
+    for ix in idx:
+        tk = np.unwrap(th[ix]) if len(ix) else np.zeros(0)
+        out.append((tk - tk[0]) / UNIT if len(ix) else tk)
+    return out
+
+
+def _sym_bits(c: np.ndarray, s: int) -> float:
+    """Code length of symbol s under cdf_from_counts(c)."""
+    cum = np.concatenate([[0], np.cumsum(c)]).astype(np.int64)
+    cdf = (cum * (65536 - 16)) // int(cum[-1]) + np.arange(17)
+    cdf[16] = 65536
+    return 16.0 - math.log2(int(cdf[s + 1] - cdf[s]))
+
+
+def cands_abs(uc: list[np.ndarray], slack: list[np.ndarray]):
+    """HB-177 candidates: the units within 0.5 + slack of the continuous position (above the previous unit); err =
+    distance to it."""
+    def cand(k, j, up):
+        x, d = float(uc[k][j]), 0.5 + float(slack[k][j])
+        lo, hi = max(math.ceil(x - d - 1e-9), up + 1), math.floor(x + d + 1e-9)
+        vs = list(range(lo, hi + 1)) or [max(up + 1, int(round(x)))]
+        return [(v, abs(v - x)) for v in vs]
+    return cand
+
+
+def cands_rel(ut: list[np.ndarray], allow: list[np.ndarray]):
+    """HB-177 candidates: +-1 of the data's unit where allow (else the unit itself), above the previous unit; err =
+    distance to the data's unit (ties keep it)."""
+    def cand(k, j, up):
+        t = int(ut[k][j])
+        vs = [v for v in ((t - 1, t, t + 1) if allow[k][j] else (t,)) if v > up] or [max(up + 1, t)]
+        return [(v, abs(v - t)) for v in vs]
+    return cand
+
+
+def lat3_choose(cand, counts: list[int], a0: list[int], R: int = 6) -> tuple[list[np.ndarray], float]:
+    """HB-177: the LAT3 step coder (code_steps_xl_py) run by the encoder with a choice per return: among cand(k, j,
+    previous unit) -> [(unit, err)], the cheapest symbol under the coder's current counts, ties to the smaller err.
+    Returns the chosen units per laser and their LAT3 bits (the coder then codes them as usual; any increasing units
+    decode)."""
+    cnt_l = np.ones((16, 16, 16), dtype=np.int64)
+    cnt_x = np.ones((23, 5, 16), dtype=np.int64)
+    evs: list[np.ndarray] = []
+    out, bits = [], 0.0
+    for k, n_k in enumerate(counts):
+        u = np.zeros(n_k, dtype=np.int64)
+        refs = [_Aligner(evs[k - r]) for r in range(1, R + 1) if k - r >= 0 and len(evs[k - r]) > 3]
+        A: list[int] = []
+        since, period, pos, last_odd = 0, 0, 0, None
+        for j in range(1, n_k):
+            here = a0[k] + int(u[j - 1])
+            best, bkey = None, None
+            for al in refs:
+                if al.pred is not None:
+                    key = (sum(al.hits[-8:]), al.conf())
+                    if bkey is None or key > bkey:
+                        best, bkey = al, key
+            if best is not None and best.conf() >= 2:
+                c = cnt_x[int(np.clip(best.pred - here, -2, 20)) + 2, best.conf()]
+            else:
+                c = cnt_l[min(since, 15), period]
+            up = int(u[j - 1])
+            best_n, best_key = None, None
+            for v, err in cand(k, j, up):
+                n = v - up
+                b = _sym_bits(c, min(n, 16) - 1) + (4.0 * (1 + max(1, math.ceil(math.log2(n - 15) / 4))) if n >= 16 else 0.0)
+                key = (round(b, 9), err)
+                if best_key is None or key < best_key:
+                    best_n, best_key = n, key
+            n_j = best_n
+            s = min(n_j, 16) - 1
+            bits += best_key[0]
+            c[s] += 24
+            if c.sum() > 60000:
+                np.maximum(c // 2, 1, out=c)
+            u[j] = u[j - 1] + n_j
+            pos += n_j
+            if n_j % 2 == 1:
+                if last_odd is not None:
+                    period = min(pos - last_odd, 15)
+                last_odd, since = pos, 0
+                A.append(a0[k] + (int(u[j]) if n_j == 1 else int(u[j - 1]) + 1))
+                for al in refs:
+                    al.update(A)
+            else:
+                since += n_j
+        evs.append(np.asarray(A, dtype=np.int64))
+        out.append(u)
+    return out, bits
+
+
+def choose_units(p: np.ndarray, idx: list[np.ndarray], m: np.ndarray, counts: list[int], a0: list[int], units: dict,
+                 posq: float, u_list: list[np.ndarray] | None = None) -> list[np.ndarray]:
+    """HB-177 (2026-12-19): the encoder's units (the acquisition graph's node positions along the azimuth). The decoder
+    needs only the voxel set, so any increasing unit sequence is a valid stream; a return's ray is aimed from its unit.
+    units {"mode": "round"}: each return at the unit nearest its azimuth (counted from its laser's first return; the
+    data's u sums rounded differences and drifts - ~14 mrad rms at the chain heads, HB-169); {"mode": "free", "delta":
+    d} or {"mode": "free", "beta": b[, "max": m]}: lat3_choose with the slack d, or b * posQ / (range * UNIT) per return
+    (at most m, default 0.5); {"mode": "rel", "beta": b}: +-1 of the data's units u_list where range * UNIT <= b * posQ
+    (the first pass: these keep the cross-laser beat that makes the data's units cheap, HB-137)."""
+    mode = units.get("mode", "round")
+    r = np.linalg.norm(p, axis=1)
+    if mode == "rel":
+        allow = [r[ix] * 1000.0 * UNIT <= float(units.get("beta", 0.5)) * posq for ix in idx]
+        return lat3_choose(cands_rel(u_list, allow), counts, a0)[0]
+    uc = unit_positions(p, idx, m)
+    if mode == "round":
+        return [np.maximum.accumulate(np.round(x).astype(np.int64) - np.arange(len(x))) + np.arange(len(x)) for x in uc]
+    assert mode == "free", f"units mode {mode}"
+    if "beta" in units:
+        slack = [np.clip(float(units["beta"]) * posq / (np.maximum(r[ix], 0.5) * 1000.0 * UNIT), 0.0,
+                         float(units.get("max", 0.5))) for ix in idx]
+    else:
+        slack = [np.full(len(ix), float(units.get("delta", 0.2))) for ix in idx]
+    return lat3_choose(cands_abs(uc, slack), counts, a0)[0]
+
+
 def start_units(th0_codes: np.ndarray) -> list[int]:
     """Each laser's start azimuth in 0.09-deg units, from the quantised header (the same on both sides)."""
     return [int(round(float(c) * Q_TH0 / UNIT)) for c in np.asarray(th0_codes, dtype=np.int64)]
@@ -1805,6 +1929,13 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
     u_list = [b["u"].numpy()[ix].astype(np.int64) for ix in idx]
     unit = float(b["unit"].numpy()[0]) if "unit" in b else None       # nuScenes (ADR-0016): stream LATN
     ka, kc = side_scales(a, c)
+    if kw.get("units") and unit is None:       # HB-177: the encoder's units (KITTI; nuScenes sends firing units)
+        u_true = u_list
+        u_list = choose_units(p, idx, m, counts, start_units(quant_side(th0, a, c, ka, kc)[0]), kw["units"], posq,
+                              u_list)
+        stats_units = dict(units_changed=int(sum(int((x != y).sum()) for x, y in zip(u_list, u_true))))
+    else:
+        stats_units = {}
     st = FrameState(posq, counts, *quant_side(th0, a, c, ka, kc), m, u_list, unit=unit, lead=lead, side_scale=(ka, kc))
     # step classes: LAT3 (cross-laser beat) unless LAT2's contexts are cheaper on this frame (2 of 20 dev frames, many
     # gaps); the magic tells the decoder which - no extra bits. nuScenes: firing units, no beat - LAT2 only
@@ -1822,7 +1953,7 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
             code_steps_xl(cd, u_list, counts, a0)
         else:
             code_steps(cd, u_list, counts)
-    stats: dict = {"progress": "enc"}
+    stats: dict = {"progress": "enc", **stats_units}
     if os.environ.get("PCC_RAY_DEBUG"):
         stats["debug"] = []
     ray = None

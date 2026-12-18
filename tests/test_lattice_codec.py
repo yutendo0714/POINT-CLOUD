@@ -546,6 +546,34 @@ def test_roundtrip_lat_edge(posq, free):
         assert abs(st1["est_bits"]["range"] - st0["est_bits"]["range"]) < 1e-6
 
 
+@pytest.mark.parametrize("units,free", [({"mode": "round"}, False), ({"mode": "free", "delta": 0.3}, True),
+                                        ({"mode": "free", "beta": 0.25}, False), ({"mode": "rel", "beta": 2.0}, True)])
+def test_roundtrip_units(units, free):
+    """HB-177 (2026-12-19): the encoder's units (rounded from the azimuths, or chosen by the step coder's costs within
+    a slack) are coded as usual and the unchanged decoder reproduces every voxel - with the encoder's choices too."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    cfg = load_config(str(ROOT / "configs/lattice/EXP-0238_lattice_dev_rowkey_decoded.yaml"))
+    torch.manual_seed(0)
+    model, kw = make_model(cfg["model"])
+    model.eval()
+    kw = dict(kw, sectors=4, bands=(3,), lat_edge=True)
+    f = str(ROOT / "data/semantickitti/sequences/08/velodyne/002000.bin")
+    b = collate([LatticeFrames([f])[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 1500)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    ku = dict(kw, units=units)
+    s1, st1 = codec.encode(model, ku, b, 16.0, None, free=free, lead=6)
+    assert st1["units_changed"] > 0
+    vox, _ = codec.decode(model, ku, s1, None, lead=6)
+    vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / 16.0).astype(np.int64), axis=0)
+    vout = np.unique(vox, axis=0)
+    assert vout.shape == vin.shape and (vout == vin).all()
+
+
 @pytest.mark.parametrize("posq", [64.0, 16.0])
 def test_roundtrip_free_final_features(posq):
     """2026-12-18: the encoder's symbol choices (HB-144) with the final configurations' features together - 4 sectors +
