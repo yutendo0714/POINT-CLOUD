@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0235_lattice_dev_grid2048.yaml
+exp_id: EXP-0246
+description: "HB-166 (b), the strong fixed-grid control (2026-12-18, ANA-0024 section 4.7): EXP-0235 (the 64 x 2048 range-image window instead of the acquisition graph) with each decoded return's column from its smoothed azimuth (the Kalman posterior: its predicted azimuth updated with its own decoded azimuth; decodable) instead of the voxel centre's azimuth. 0235's columns were blurred by the voxel at coarse posQ (6.4 cm at 10 m = 0.37 deg, two columns), so its chain pixels kept the laser's previous return for only 70 / 32% of the points at posQ 16 / 64 and its rows-above window 85 / 66% of the graph's straddling pair; with smoothed columns 84 / 84% and 92 / 91% - the same as columns from the true azimuths (oracle), the best a 2048-column grid can do (what remains is two returns in one pixel and empty pixels). Same seed, data order and budget; pairs 0238 (graph, decoded windows) and 0235, evaluated on 08 every 10th scan."
+tags: [HB-166, HB-174, ANA-0024, lattice, graph-free-control, range-image, dev-protocol]
+model:
+  grid_src: smoothed

@@ -190,7 +190,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   temporal_render: bool = False, sectors: int = 0, query: torch.Tensor | None = None,
                   ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None,
                   geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1,
-                  prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal", temporal_both: int = 0) -> dict:
+                  prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal", temporal_both: int = 0,
+                  az_feat: str = "decoded", grid_src: str = "decoded") -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -270,7 +271,12 @@ def build_context(b: dict, posq: float, prev: int = 4,
     several returns (the nearest row neighbour at the window's edge). "decoded": the row's returns ranked by their
     decoded azimuths (the rows above are decoded before the target; exact up to the voxel's size) and the window
     taken around the target's rank, within the target's tile (sectors / bands). The codec places its wavefront and
-    local arrays the same way (FrameState.dec_c0).
+    local arrays the same way (FrameState.dec_c0). "smoothed" (HB-174): ranked by each return's smoothed azimuth (the
+    Kalman posterior: its predicted azimuth updated with its own decoded azimuth), which keeps the firing order where
+    the voxel blurs the decoded azimuth (coarse posQ). Training / estimate only.
+    az_feat (HB-174): "decoded" (default) or "smoothed" - the azimuth of the frame's own neighbours in the slot feature
+    dphi and in the choice of U / UL of the base prediction. grid_src (HB-166b / HB-174): the grid's columns from the
+    decoded (default) or the smoothed azimuths. Training / estimate only.
     temporal_both (2026-12-18, HB-173): that many more temporal slots (kind 201) on the target's laser from the previous
     scan rendered from this scan's sensor (prev_placement(temporal_render=True): where this scan's lasers meet the
     previous surface), next to the raw previous points - the two cues cover different points. Training / estimate
@@ -396,6 +402,17 @@ def build_context(b: dict, posq: float, prev: int = 4,
     # sectors; at a sector's first returns (HB-151) th0 pointed the ray to the wrong azimuth (+7 bits per point)
     unit_t = T_(unit) if torch.is_tensor(unit) else unit
     th_pred = torch.where(torch.stack(oks, 1).any(1), med + unit_t * T_(u), T_(nom))
+    # HB-174 (2026-12-18): each return's smoothed azimuth, the Kalman posterior = its prior th_pred updated with its own
+    # decoded azimuth (decodable). At coarse posQ a voxel centre's azimuth is blurred (6.4 cm at 10 m = 0.37 deg, four
+    # firing steps), so ranks of decoded azimuths misplace the rows-above window's centre (the true straddling pair of
+    # the row above at ranks -1 / 0: 97 / 90 / 65% at posQ 4 / 16 / 64, smoothed 98 / 95 / 90%, 08); the smoothed
+    # azimuth keeps the firing order and the laser's filtered phase.
+    ths = None
+    if row_key == "smoothed" or az_feat == "smoothed" or (grid and grid_src == "smoothed"):
+        assert full and azpred == "kalman", "smoothed azimuths (HB-174): training / estimate only, Kalman azimuth"
+        ths = th_pred + Kg * (thd - th_pred)
+    if az_feat not in ("decoded", "smoothed") or grid_src not in ("decoded", "smoothed"):
+        raise ValueError(f"az_feat {az_feat!r} / grid_src {grid_src!r}")
 
     # target ray (sensor frame) and the symbol
     a, c = T_(b["a"]), T_(b["c"])
@@ -421,7 +438,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
         # misalign the image's rows; so the control differs from the graph with row_key "decoded" only in pixels
         # against returns)
         cfac = Wg / (2 * math.pi)
-        col = torch.floor(torch.remainder(thd, 2 * math.pi) * cfac).long().clamp(0, Wg - 1)
+        th_col = ths if grid_src == "smoothed" else thd   # HB-174: smoothed columns reach the true azimuth's
+        col = torch.floor(torch.remainder(th_col, 2 * math.pi) * cfac).long().clamp(0, Wg - 1)
         pk_s, ord_s = torch.sort((fid * 128 + laser) * Wg + col, stable=True)
         first = torch.ones_like(pk_s, dtype=torch.bool)
         first[1:] = pk_s[1:] != pk_s[:-1]
@@ -451,12 +469,13 @@ def build_context(b: dict, posq: float, prev: int = 4,
         val.append(same(j) & before(jc))
         kind.append(100)                                          # same laser, next firing
     key = fid.double() * 1000.0 + laser.double() * 10.0 + nom
-    if row_key == "decoded":                     # HB-170: the rows ranked by their decoded azimuths
+    if row_key in ("decoded", "smoothed"):       # HB-170: the rows ranked by their decoded (HB-174 smoothed) azimuths
         # within the target's tile (sector / band): the codec's local arrays hold undecoded rows of other tiles, whose
         # decoded azimuths are not known (they are never valid slots, but would shift the ranks)
         tile = sec if sec is not None else torch.zeros_like(laser)
         tile_t = T_(tile)
-        rk_s, rk_perm = torch.sort(fid.double() * 1e7 + laser.double() * 1e5 + tile.double() * 20.0 + thd)
+        rk_s, rk_perm = torch.sort(fid.double() * 1e7 + laser.double() * 1e5 + tile.double() * 20.0
+                                   + (ths if row_key == "smoothed" else thd))
     elif row_key != "nominal":
         raise ValueError(f"row_key {row_key!r}")
     for o_, offs in rows_above:
@@ -469,7 +488,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
             val += list(okr_.unbind(1))
             kind += [o_] * len(offs)
             continue
-        if row_key == "decoded":
+        if row_key in ("decoded", "smoothed"):
             j0 = torch.searchsorted(rk_s, fid_t.double() * 1e7 + (laser_t - o_).double() * 1e5 + tile_t.double() * 20.0
                                     + th_pred)
             Jr = j0[:, None] + _const(offs, dev, j0.dtype)[None, :]          # ranks
@@ -485,7 +504,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
         idx += list(JrC.unbind(1))
         val += list(okr_.unbind(1))
         kind += [o_] * len(offs)
-    qd_all, thd_all = qd, thd
+    tha = ths if az_feat == "smoothed" else thd                  # HB-174: the slots' azimuths (dphi, U / UL)
+    qd_all, thd_all = qd, tha
     if temporal:
         if "prev_pre" in b:                       # the codec: one previous scan, placed once per frame (prev_placement)
             qpp, fpp, lpp, azpp, srt, ks = b["prev_pre"]
@@ -507,7 +527,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                     val.append(okt)
                     kind.append(200)
             qd_all = torch.cat([qd, qpp])
-            thd_all = torch.cat([thd, azpp])
+            thd_all = torch.cat([thd_all, azpp])
         else:
             for _ in range(temporal * len(temporal_rows)):
                 idx.append(torch.zeros_like(q))
@@ -570,7 +590,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
         sU = s_nb[:, row1].gather(1, iU)[:, 0]
         U_ok = okr.any(1)
         nbL = nb.gather(1, iL[:, None])[:, 0]
-        dl = wrap_pi(thd[nb[:, row1]] - thd[nbL][:, None]).abs().masked_fill(~okr, float("inf"))
+        dl = wrap_pi(tha[nb[:, row1]] - tha[nbL][:, None]).abs().masked_fill(~okr, float("inf"))
         iUL = dl.argmin(1, keepdim=True)
         sUL = s_nb[:, row1].gather(1, iUL)[:, 0]
         PU = qd[nb[:, row1].gather(1, iU)[:, 0]]

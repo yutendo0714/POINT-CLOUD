@@ -111,6 +111,10 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["grid"] = int(mcfg["grid"])
     if mcfg.get("row_key", "nominal") != "nominal":      # HB-170: the rows-above windows by decoded azimuths
         ctx_kw["row_key"] = str(mcfg["row_key"])
+    if mcfg.get("az_feat", "decoded") != "decoded":     # HB-174: the slots' azimuths from the smoothed azimuths
+        ctx_kw["az_feat"] = str(mcfg["az_feat"])
+    if mcfg.get("grid_src", "decoded") != "decoded":    # HB-166b / HB-174: the grid's columns from the smoothed azimuths
+        ctx_kw["grid_src"] = str(mcfg["grid_src"])
     return model, ctx_kw
 
 
