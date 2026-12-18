@@ -15,12 +15,32 @@ export OMP_NUM_THREADS=1
 # codec settings decided on dev (2026-12-19: HB-176, the lateral escape from the edge classes; ANA-0024 4.10)
 CODEC_KW=${CODEC_KW:-'{"lat_edge":true}'}
 while tmux has-session -t pcc-ana-realnusc 2>/dev/null; do sleep 60; done
-SEQS="11 12 13 14 15 16 17 18 19 20 21"
+# 2026-12-19 04:00: three shards per model in parallel (the untiled models take ~4-5 min per frame and rate on the GPU,
+# mostly the per-step fixed cost, so 45 x 5 in one process was ~16 h per model; the shards overlap well). Same 45 frames
+# (every 500th of 11-21, at most 10 per sequence), one frame per rate and shard decoded and compared (3 per rate), merged.
+SHARDS=("19 11 12" "13 15 16" "21 18 14 20 17")       # 15 frames each
 for r in EXP-0241 EXP-0242 EXP-0239 EXP-0240; do   # the queue trains the untiled finals first (HB-175, 2026-12-18)
   while [ ! -f outputs/runs/$r/ckpt_final.pt ] || [ ! -f outputs/runs/$r/eval_final.json ]; do sleep 300; done
   lead=""; case $r in EXP-0239|EXP-0240) lead="--lead 6";; esac
-  python scripts/lattice/real_codec.py --run $r --seqs $SEQS --stride 500 --frames 10 --posq 4 8 16 32 64 $lead \
-    --device cuda --free --decode-first 3 --kw "$CODEC_KW" --out outputs/runs/$r/real45_free_gpu.json
+  pids=()
+  for i in 0 1 2; do
+    python scripts/lattice/real_codec.py --run $r --seqs ${SHARDS[$i]} --stride 500 --frames 10 --posq 4 8 16 32 64 $lead \
+      --device cuda --free --decode-first 1 --kw "$CODEC_KW" --out outputs/runs/$r/real45_free_gpu_s$i.json \
+      > outputs/runs/$r/real45_free_gpu_s$i.log 2>&1 &
+    pids+=($!)
+  done
+  for p in "${pids[@]}"; do wait $p; done
+  python - "$r" <<'PY'
+import json, sys
+r = sys.argv[1]
+rows = []
+for i in range(3):
+    rows += json.load(open(f"outputs/runs/{r}/real45_free_gpu_s{i}.json"))
+assert len({(x["frame"], x["seq"], x["posq"]) for x in rows}) == len(rows) == 225, len(rows)
+assert all(x["lossless"] in (True, None) for x in rows) and sum(x["lossless"] is True for x in rows) == 15
+json.dump(rows, open(f"outputs/runs/{r}/real45_free_gpu.json", "w"), indent=1)
+print(r, "merged", len(rows), "rows")
+PY
 done
 python scripts/analysis/real_tables.py --lattice outputs/runs/EXP-0239/real45_free_gpu.json \
   --octree outputs/runs/EXP-0202w/per_frame.json --set test --out outputs/runs/ANA-0024/real_table_F2_45.json
