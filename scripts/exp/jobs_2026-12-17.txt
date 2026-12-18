@@ -54,5 +54,9 @@ EXP-0244 lattice configs/lattice/EXP-0244_lattice_dev_fast_inter_both.yaml
 # the real-byte tables of the four finals with the encoder's choices (waits for the checkpoints)
 # 2026-12-18 22h: ANA-REAL1219 runs outside the queue (session pcc-ana-real1219; the 8 GB rule would hold it until the trainings end)
 # ANA-REAL1219 cmd scripts/exp/jobs/ANA_real_tables_1219.sh
+# 2026-12-19 9:30: HB-163, the sparsity question of the 2026-12-14 review (2.3): 0238 on every 2nd / 4th laser of the
+# same scans (32 / 16 lasers), against G-PCC on the same points (CPU) - analysis for the paper, not a selection
+EXP-0250 lattice configs/lattice/EXP-0250_lattice_dev_32lasers.yaml
+EXP-0251 lattice configs/lattice/EXP-0251_lattice_dev_16lasers.yaml
 # decode-only GPU times of F2'' / F4'' alone on the GPU (after everything else)
 ANA-DECPROF2-lat cmd scripts/exp/jobs/ANA_decode_profile_1219.sh

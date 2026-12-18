@@ -56,20 +56,28 @@ def read_ply_xyz(path: str) -> np.ndarray:
 
 
 def angular_args(theta, lz, head):
-    return ["--angularEnabled=1", "--numLasers=64",
+    return ["--angularEnabled=1", f"--numLasers={len(theta)}",
             "--lasersTheta=" + ",".join(f"{t:.8f}" for t in theta),
             "--lasersZ=" + ",".join(f"{v:.4f}" for v in lz),
-            "--lasersNumPhiPerTurn=" + ",".join([str(PHI)] * 64),
+            "--lasersNumPhiPerTurn=" + ",".join([str(PHI)] * len(theta)),
             f"--lidarHeadPosition={head},{head},{head}"]
 
 
 def job(arg):
-    path, seq, idx, posqs, modes = arg
+    path, seq, idx, posqs, modes, keep = arg
     z = np.load(CACHE / f"{seq}.npz")
     a, c = np.nan_to_num(z["a"][idx][:64]), np.nan_to_num(z["c"][idx][:64])
+    if keep > 1:
+        # HB-163 (2026-12-19): a sparser sensor - only every keep-th laser (the lattice's laser assignment, sorted by
+        # elevation, as LatticeFrames(laser_keep)); the laser table keeps the same lasers
+        from pcc.lattice.sensor import read_lattice
+        xyz_m, laser = read_lattice(path)
+        xyz = xyz_m[laser % keep == 0] * 1000.0 + lidar.SENSOR_OFFSET_MM
+        a, c = a[::keep], c[::keep]
+    else:
+        xyz = lidar.read_points(path).astype(np.float64) * 1000.0 + lidar.SENSOR_OFFSET_MM
     o = np.argsort(np.arctan(a))
     theta = np.arctan(a)[o]
-    xyz = lidar.read_points(path).astype(np.float64) * 1000.0 + lidar.SENSOR_OFFSET_MM
     rows = []
     with tempfile.TemporaryDirectory(dir=ROOT / "outputs" / "tmp") as td:
         for q in posqs:
@@ -128,6 +136,7 @@ def main():
                     help="pred | oct | octang, octree modes with a trailing IDCM digit (oct0, oct1, octang0)")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--tag", default="per_frame")
+    ap.add_argument("--laser-keep", type=int, default=1, help="HB-163: keep every k-th laser (a sparser sensor)")
     ap.add_argument("--root", default="data/semantickitti",
                     help="dataset root with sequences/<seq>/velodyne (data/kitti360_seq: KITTI-360, ADR-0018)")
     args = ap.parse_args()
@@ -139,7 +148,7 @@ def main():
         sel = list(range(0, len(files), args.stride))
         if args.frames:
             sel = sel[: args.frames]
-        jobs += [(str(files[i]), seq, i, args.posq, args.modes) for i in sel]
+        jobs += [(str(files[i]), seq, i, args.posq, args.modes, args.laser_keep) for i in sel]
     print(f"{len(jobs)} frames, modes {args.modes}, posQ {args.posq}", flush=True)
     out = ROOT / "outputs" / "runs" / args.exp_id
     out.mkdir(parents=True, exist_ok=True)

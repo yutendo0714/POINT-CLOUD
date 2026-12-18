@@ -97,10 +97,15 @@ class LatticeFrames(torch.utils.data.Dataset):
     decoded at the same posQ) and the per-frame relative pose "T", this scan's motion "mF", cones "ca" / "cc" and the
     laser start azimuths "th0F" (to place the previous points on this scan's lasers)."""
 
-    def __init__(self, files: list[str], temporal: bool = False, scans: int = 1):
+    def __init__(self, files: list[str], temporal: bool = False, scans: int = 1, laser_keep: int = 1):
         self.files = files
         self.temporal = temporal
         self.scans = int(scans)          # HB-168 (2026-12-17): 2 = also the scan before the previous one (pp2, T2)
+        # HB-163 (2026-12-19): a sparser sensor from the same scans - only every laser_keep-th laser (by the cone
+        # assignment, lasers sorted by elevation), renumbered 0, 1, ...; each kept laser's returns, units and side
+        # information are unchanged (intra only)
+        self.laser_keep = int(laser_keep)
+        assert self.laser_keep == 1 or not temporal, "laser_keep: intra only"
         self._cache: dict[str, dict] = {}
 
     def sensor(self, path: str):
@@ -119,6 +124,10 @@ class LatticeFrames(torch.utils.data.Dataset):
         f = self.files[i]
         m, a, c = self.sensor(f)
         d = frame_inputs(f, m, a, c)
+        if self.laser_keep > 1:
+            sel = d["laser"] % self.laser_keep == 0
+            d = {k: v[sel] for k, v in d.items()}
+            d["laser"] = d["laser"] // self.laser_keep
         if self.temporal:
             T = rel_pose(f)
             prev = Path(f).with_name(f"{int(Path(f).stem) - 1:06d}.bin")

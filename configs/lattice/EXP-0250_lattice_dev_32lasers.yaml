@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0238_lattice_dev_rowkey_decoded.yaml
+exp_id: EXP-0250
+description: "HB-163 (2026-12-19, the review of 2026-12-14 section 2.3: is the lattice strong because the data is sparse?): the same scans with every other laser only (32 of 64, sorted by elevation: 0.73 deg spacing instead of 0.40), renumbered, everything else as EXP-0238 (the rows-above windows are the kept lasers' neighbours). Trained on 00-07, 09, 10 and evaluated on 08 every 10th scan with the same laser subset; compared with G-PCC (octree IDCM 1, the final tables' reference, scripts/eval/gpcc_predgeom.py --laser-keep 2) on the same points, against 0238 / G-PCC on all 64 lasers. Same seed, data order and budget as 0238. Analysis only (not a selection)."
+tags: [HB-163, lattice, sparsity, dev-protocol]
+model:
+  laser_keep: 2

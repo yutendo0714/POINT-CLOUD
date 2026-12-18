@@ -209,11 +209,13 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal", temporal_both: int = 0,
                   az_feat: str = "decoded", grid_src: str = "decoded", head_offsets: float = 0.0,
                   head_ground: bool = False, lat_edge: bool = False, units: dict | None = None,
-                  stagger: float = 0.0) -> dict:
+                  stagger: float = 0.0, laser_keep: int = 1) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
     rows_above: (o, offsets) per row; o > 0 = the laser o rows above (k - o), o < 0 = below (k + |o|).
+    laser_keep (HB-163): a data option (LatticeFrames keeps every k-th laser, renumbered); ignored here - the rows are
+    the kept lasers' neighbours.
     order: "raster" (laser by laser, top first) or "interleave2" (EXP-0144: the even lasers first, in raster order,
     then the odd lasers, which see the decoded even rings above *and below*). A row slot is valid only if its point is
     decoded before the target. With "interleave2" a pass indicator is appended to the global features (6 instead of 5).
