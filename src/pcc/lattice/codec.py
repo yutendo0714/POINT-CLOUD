@@ -1064,11 +1064,14 @@ def ray_segments(o_f: torch.Tensor, d_f: torch.Tensor, lo: torch.Tensor, hi: tor
     return a_, b_, valid
 
 
-def lat_logp(model, z: torch.Tensor, lat_f: torch.Tensor, dv: torch.Tensor, st_lat: LatState | None) -> torch.Tensor:
+def lat_logp(model, z: torch.Tensor, lat_f: torch.Tensor, dv: torch.Tensor, st_lat: LatState | None,
+             hz: torch.Tensor | None = None) -> torch.Tensor:
     """log2 probability of the lateral corrections dv (R, 3) as code_lateral codes them (an escape: its adaptive
     probability, the sign and ~4 bits of magnitude)."""
-    hz = model.lat_trunk(torch.cat([z, lat_f.float()], 1))
-    out = torch.zeros(len(dv), dtype=torch.float64)
+    if hz is None:                              # hz: the lateral trunk's output, when the caller reuses it
+        hz = model.lat_trunk(torch.cat([z, lat_f.float()], 1))
+    out = torch.zeros(len(dv), dtype=torch.float64, device=hz.device)
+    dv = dv.to(hz.device)                       # 2026-12-18: the encoder's choice costs may run on the device
     prev = []
     for a_ in range(3):
         inp = torch.cat([hz] + [F.one_hot(c, 15).to(hz.dtype) for c in prev], 1)
@@ -1100,11 +1103,15 @@ class FreeState:
 
 
 def choose_symbols(model, fs: FreeState, mix, z, o_f, d_f, lat_base, s_f, vt_true, vp_t, mid_true, ne, posq,
-                   lat_state, win: float = 8.0):
+                   lat_state, win: float = 8.0, mdl=None):
     """Encoder only (HB-144): rewrite (vp_t, vt_true, mid_true) of the targets ne in place - the cheapest split of each
     return's voxel into (ray voxel, lateral correction) near the true projection, or, when another return also covers
     its voxel, any voxel of the frame's set on its ray with lateral 0. Costs: the model's range mass (log2; the
-    normaliser is the same for all options of a return) + the lateral log2 probability."""
+    normaliser is the same for all options of a return) + the lateral log2 probability.
+    mdl (2026-12-18): the model's device copy - the candidates' lateral costs (B x C rows, twice per step) are computed
+    there instead of on the CPU (they only rank the encoder's options, the coding itself stays on the CPU; any choice
+    decodes), and the per-return decisions read NumPy arrays (the voxel counts are still updated in order). With
+    --free the GPU encode took 6x the plain one (194 s against 34 s per frame next to a training run)."""
     if len(ne) == 0:
         return
     of, df = o_f[ne], d_f[ne]
@@ -1127,29 +1134,41 @@ def choose_symbols(model, fs: FreeState, mix, z, o_f, d_f, lat_base, s_f, vt_tru
     base = lat_base[ne]                                                    # (B, 12): frac 3 | |d| 3 | log smid | rest 5
     lf = torch.cat([frac, base[:, None, 3:6].expand(B, C, 3), (torch.log(smid) / 4.0)[..., None],
                     base[:, None, 7:].expand(B, C, base.shape[1] - 7)], 2)
-    zz = z[ne][:, None, :].expand(B, C, z.shape[1]).reshape(B * C, -1)
-    lf = lf.reshape(B * C, -1)
     dv_keep = (vt[:, None, :] - r).to(torch.int64)                         # same voxel, another split
-    lp_keep = lat_logp(model, zz, lf, dv_keep.reshape(-1, 3), lat_state).view(B, C)
-    lp_zero = lat_logp(model, zz, lf, torch.zeros(B * C, 3, dtype=torch.int64), lat_state).view(B, C)
+    lm_ = model
+    zne = z[ne]
+    lf = lf.reshape(B * C, -1)
+    if mdl is not None and next(mdl.parameters()).device.type != "cpu":
+        lm_ = mdl
+        dvc = next(mdl.parameters()).device
+        zne, lf = zne.to(dvc), lf.to(dvc)                                  # B rows; expanded on the device
+    zz = zne[:, None, :].expand(B, C, z.shape[1]).reshape(B * C, -1)
+    hz = lm_.lat_trunk(torch.cat([zz, lf.float()], 1))                     # once for both sets of corrections
+    lp_keep = lat_logp(lm_, zz, lf, dv_keep.reshape(-1, 3), lat_state, hz=hz).cpu().view(B, C)
+    lp_zero = lat_logp(lm_, zz, lf, torch.zeros(B * C, 3, dtype=torch.int64), lat_state, hz=hz).cpu().view(B, C)
     small = dv_keep.abs().max(2).values <= 7
     inf = torch.full_like(lm, float("inf"))
     cost_keep = torch.where(valid & small, -(lm + lp_keep), inf)
     cost_move = torch.where(valid & torch.from_numpy(in_set), -(lm + lp_zero), inf)
     vt_key = FreeState.pack(vt.to(torch.int64).numpy())
-    for j in range(B):
-        g = int(ne[j])
-        is_true = ((r[j] == vp_t[g][None]).all(1) & valid[j]).nonzero().flatten()
-        if len(is_true) == 0:
-            continue                                                       # keep the true split (not enumerated)
-        c_true = float(cost_keep[j, is_true[0]])
-        jk = int(cost_keep[j].argmin())
-        best, kind, c = float(cost_keep[j, jk]), "keep", jk
-        if fs.count.get(int(vt_key[j]), 0) >= 2:
-            jm = int(cost_move[j].argmin())
-            if float(cost_move[j, jm]) < best:
-                best, kind, c = float(cost_move[j, jm]), "move", jm
-        if not (np.isfinite(best) and best < c_true - 1e-9):
+    # the decisions on NumPy (2026-12-18; the same choices as the loop over torch rows before)
+    ar = np.arange(B)
+    ne_np = ne.numpy()
+    rn, vn = r.numpy(), valid.numpy()
+    ckn, cmn = cost_keep.numpy(), cost_move.numpy()
+    is_t = (rn == vp_t[ne].numpy()[:, None, :]).all(2) & vn
+    has_t = is_t.any(1)                                                    # else keep the true split (not enumerated)
+    c_true = ckn[ar, is_t.argmax(1)]
+    jk = ckn.argmin(1)
+    bk = ckn[ar, jk]
+    jm = cmn.argmin(1)
+    bm = cmn[ar, jm]
+    for j in np.nonzero(has_t & ((bk < c_true - 1e-9) | (bm < c_true - 1e-9)))[0].tolist():
+        g = int(ne_np[j])
+        best, kind, c = float(bk[j]), "keep", int(jk[j])
+        if fs.count.get(int(vt_key[j]), 0) >= 2 and float(bm[j]) < best:
+            best, kind, c = float(bm[j]), "move", int(jm[j])
+        if not (np.isfinite(best) and best < float(c_true[j]) - 1e-9):
             continue
         rv = r[j, c]
         if kind == "move" and int(rk[j, c]) != int(vt_key[j]):
@@ -1422,7 +1441,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                         (esc_t == 0).nonzero().flatten(), posq, lat_state, tol)
                 else:
                     choose_symbols(model, fs, mix, z, o_f, d_f, lat_base, s_f, vt_true, vp_t, mid_true,
-                                   (esc_t == 0).nonzero().flatten(), posq, lat_state)
+                                   (esc_t == 0).nonzero().flatten(), posq, lat_state, mdl=mdl)
             def voxel_symbols(V: torch.Tensor):
                 """The voxel symbols (escape flag, ray voxel, lateral correction) of the targets V (all of them but
                 the ray mode's cells); the same calls in the same order as before 2026-12-11 for V = all."""
