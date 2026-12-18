@@ -55,6 +55,10 @@ def main():
     ap.add_argument("--octree-side-bpp", type=float, default=None,
                     help="side info added to an estimated octree (default: 152 bytes per scan / its points)")
     ap.add_argument("--base", nargs="*", default=[], help='"name=path" per baseline')
+    ap.add_argument("--real", default=None,
+                    help="2026-12-19 (ANA-0024 4.13): real-bytes rows of the lattice run (real_codec.py --dataset nuscenes, "
+                         "e.g. outputs/runs/EXP-0205/real_test31_free_cpu.json): the lattice column is scaled per rate "
+                         "by their real / estimate ratio (ratio of the means, a subset of the keyframes)")
     args = ap.parse_args()
     root = ROOT / ("data/nuscenes_test" if args.split == "test" else "data/nuscenes")
     files = nuscenes.split_files(root, args.split, True, args.stride)
@@ -70,6 +74,17 @@ def main():
             assert len(pf) == len(keys), (len(pf), len(keys))
             for k, v in zip(keys, pf):
                 lat[(k, q)] = v + side[k][0] + side[k][1]
+        if args.real:                         # measured real / estimate per rate (the encoder's choices, edge escape)
+            rr = json.loads((ROOT / args.real).read_text())
+            for q in RATES:
+                rq = [r for r in rr if int(r["posq"]) == q]
+                assert rq and all(r["lossless"] in (True, None) for r in rq), q
+                ratio = float(np.mean([r["bpp"] for r in rq])
+                              / np.mean([r["est_range_bpp"] + r["est_lateral_bpp"] + r["steps_bpp"] + r["header_bpp"]
+                                         for r in rq]))
+                print(f"real / estimate at posQ {q}: {100 * (ratio - 1):+.2f}% ({len(rq)} keyframes)")
+                for k in keys:
+                    lat[(k, q)] *= ratio
         cols["lattice"] = lat
     if args.octree:
         o = load_table(args.octree)
