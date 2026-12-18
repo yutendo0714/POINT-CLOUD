@@ -170,8 +170,8 @@ def frames_for(files: list[str], ctx_kw: dict):
     pcc.lattice.data_nuscenes: mirrored, laser 0 = the highest ring, side-information times)."""
     if files and files[0].endswith(".pcd.bin"):
         from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
-        assert not ctx_kw.get("temporal"), "nuScenes: intra only so far"
-        return NuScenesLatticeFrames(files)
+        assert int(ctx_kw.get("temporal_scans", 1)) == 1, "nuScenes: one previous sweep"
+        return NuScenesLatticeFrames(files, temporal=ctx_kw.get("temporal", 0) > 0)       # HB-154: previous sweep
     return LatticeFrames(files, temporal=ctx_kw.get("temporal", 0) > 0, scans=int(ctx_kw.get("temporal_scans", 1)))
 
 

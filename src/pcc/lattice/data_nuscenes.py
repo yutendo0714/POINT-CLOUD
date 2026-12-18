@@ -83,17 +83,47 @@ def sweep_time(th0, u, unit, guard: float = 0.05):
     return (start + unit * u) / (2 * np.pi) - 1.0
 
 
-class NuScenesLatticeFrames(torch.utils.data.Dataset):
-    """As pcc.lattice.data.LatticeFrames (intra only) for nuScenes keyframes."""
+def previous_inputs(path: str, d: dict) -> dict:
+    """HB-154 (2026-12-18): the previous LIDAR_TOP sweep (0.05 s earlier) for the temporal slots, in the form of
+    pcc.lattice.data.LatticeFrames(temporal=True): its scene points mirrored as this scan ("pp", its own frame), the
+    transform from its frame into this scan's ("T": ground-truth ego poses x the calibrated sensor, conjugated by the
+    mirror y -> -y; the codec sends it as 6 float32), and this scan's motion, cones and laser start azimuths (to place
+    the previous points on this scan's lasers). A scene's first scan: no previous points (T = identity)."""
+    pf, T = nuscenes.prev_sweep(path)
+    if pf is None:
+        pp, T = np.zeros((0, 3)), np.eye(4)
+    else:
+        pp, _, _ = nuscenes.read_scan(pf)
+        pp = pp.copy()
+        pp[:, 1] = -pp[:, 1]
+        M = np.diag([1.0, -1.0, 1.0, 1.0])
+        T = M @ T @ M
+    m, a, c = mirrored_sensor(path)
+    K = N_RINGS
+    th0F = np.zeros(K)
+    lz = d["laser"]
+    for k in range(K):
+        sel = np.where(lz == k)[0]
+        if len(sel):
+            th0F[k] = d["th0"][sel[0]]
+    return dict(pp=pp, T=T, mF=np.asarray(m, dtype=np.float64), ca=np.nan_to_num(np.asarray(a[:K], dtype=np.float64)),
+                cc=np.nan_to_num(np.asarray(c[:K], dtype=np.float64)), th0F=th0F)
 
-    def __init__(self, files: list[str]):
+
+class NuScenesLatticeFrames(torch.utils.data.Dataset):
+    """As pcc.lattice.data.LatticeFrames for nuScenes keyframes; temporal (HB-154): with the previous sweep."""
+
+    def __init__(self, files: list[str], temporal: bool = False):
         self.files = [f for f in files if nuscenes.sensor_for(f) is not None]
+        self.temporal = temporal
 
     def __len__(self):
         return len(self.files)
 
     def __getitem__(self, i):
         d = frame_inputs(self.files[i])
+        if self.temporal:
+            d.update(previous_inputs(self.files[i], d))
         return {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in d.items()}
 
 

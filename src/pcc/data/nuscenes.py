@@ -116,3 +116,90 @@ def sensor_for(path: str, rot: float = 0.0) -> dict | None:
             d = _SENSOR[split]
             return dict(m=d["m"][i], a=d["a"][i], c=d["c"][i], rot=float(rot), valid=True, time=TIME_MODEL)
     return None
+
+
+# --------------------------------------------------------------------------------- previous sweeps (HB-154, 2026-12-18)
+def _quat_matrix(q) -> np.ndarray:
+    w, x, y, z = (float(v) for v in q)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+
+
+def _pose(rot, trans) -> np.ndarray:
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = _quat_matrix(rot), np.asarray(trans, dtype=np.float64)
+    return T
+
+
+_POSES: dict[str, dict] = {}
+
+
+def lidar_poses(root: str | Path) -> dict:
+    """Every LIDAR_TOP sample_data of a release: dict(index: filename -> row, prev: row of the previous LIDAR_TOP
+    sample_data of the same scene or -1, G: (N, 4, 4) global <- lidar at the record's timestamp (ego pose x calibrated
+    sensor)). The metadata (sample_data.json 1.3 GB, ego_pose.json 0.65 GB) is read line by line (one key per line) and
+    the result cached in outputs/cache/."""
+    root = Path(root) if Path(root).is_absolute() else ROOT / root
+    root = root.resolve()
+    meta = _release_meta(root)
+    if meta.name in _POSES:
+        return _POSES[meta.name]
+    cache = ROOT / "outputs" / "cache" / f"nuscenes_lidar_poses_{meta.name}.npz"
+    if not cache.exists():
+        recs, cur = [], {}
+        with open(meta / "sample_data.json") as f:
+            for line in f:
+                s = line.strip()
+                if s.startswith('"') and ":" in s:
+                    k = s.split('"')[1]
+                    if k in ("token", "ego_pose_token", "calibrated_sensor_token", "filename", "prev"):
+                        cur[k] = s.split('"')[3]
+                elif s.startswith("}"):
+                    if "LIDAR_TOP" in cur.get("filename", ""):
+                        recs.append(cur)
+                    cur = {}
+        want = {r["ego_pose_token"] for r in recs}
+        ego, cur, arr, key = {}, {}, None, None
+        with open(meta / "ego_pose.json") as f:
+            for line in f:
+                s = line.strip().rstrip(",")
+                if arr is not None:
+                    if s.startswith("]"):
+                        cur[key], arr = arr, None
+                    else:
+                        arr.append(float(s))
+                    continue
+                if s.startswith('"token"'):
+                    cur["token"] = s.split('"')[3]
+                elif s.startswith('"rotation"') or s.startswith('"translation"'):
+                    key, arr = s.split('"')[1], []
+                elif s.startswith("}"):
+                    if cur.get("token") in want:
+                        ego[cur["token"]] = (cur["rotation"], cur["translation"])
+                    cur = {}
+        calib = {c["token"]: _pose(c["rotation"], c["translation"])
+                 for c in json.loads((meta / "calibrated_sensor.json").read_text())}
+        tok_row = {r["token"]: i for i, r in enumerate(recs)}
+        G = np.stack([_pose(*ego[r["ego_pose_token"]]) @ calib[r["calibrated_sensor_token"]] for r in recs])
+        prev = np.array([tok_row.get(r["prev"], -1) for r in recs], dtype=np.int64)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(cache, files=np.array([r["filename"] for r in recs]), prev=prev, G=G)
+    z = np.load(cache)
+    out = dict(index={n: i for i, n in enumerate(z["files"].tolist())}, files=z["files"], prev=z["prev"], G=z["G"])
+    _POSES[meta.name] = out
+    return out
+
+
+def prev_sweep(path: str) -> tuple[str | None, np.ndarray | None]:
+    """The previous LIDAR_TOP sweep of a scan (its absolute path) and the transform from its lidar frame into this
+    scan's (ground-truth ego poses; 4 x 4), or (None, None) at a scene's first scan."""
+    p = Path(path)
+    root = p.parents[2]
+    P = lidar_poses(root)
+    i = P["index"].get("/".join(p.parts[-3:]))
+    if i is None or P["prev"][i] < 0:
+        return None, None
+    j = int(P["prev"][i])
+    T = np.linalg.inv(P["G"][i]) @ P["G"][j]
+    return str(root / str(P["files"][j])), T

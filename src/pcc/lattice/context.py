@@ -145,7 +145,15 @@ def prev_placement(b: dict, posq: float, temporal_render: bool = False, dedup: b
             xs.append(rend)
             fs.append(torch.full((len(rend),), f_, dtype=torch.int64, device=rend.device))
         xpp, fpp = torch.cat(xs), torch.cat(fs)
-    qpp = undo_motion(b["mF"][fpp], xpp, None if "dtF" not in b else b["dtF"][fpp])   # this scan's sensor frame
+    if "unit" in b or b.get("nusc_time", False):
+        # nuScenes (HB-154, 2026-12-18): points are compensated to the sweep end and the sweep starts near azimuth pi
+        # (pcc.lattice.data_nuscenes.sweep_time); a placed point is where this scan's lasers meet that surface, so its
+        # time is the sweep time at its azimuth (decodable: the placed point itself)
+        g_ = 0.05
+        ttpp = (torch.remainder(torch.atan2(xpp[:, 1], xpp[:, 0]) - math.pi + g_, 2 * math.pi) - g_) / (2 * math.pi) - 1.0
+        qpp = undo_motion(b["mF"][fpp], xpp, tt=ttpp)
+    else:
+        qpp = undo_motion(b["mF"][fpp], xpp, None if "dtF" not in b else b["dtF"][fpp])   # this scan's sensor frame
     rpp = torch.hypot(qpp[:, 0], qpp[:, 1])
     gpp = (qpp[:, 2:3] - (b["ca"][fpp] * rpp[:, None] + b["cc"][fpp])).abs()
     lpp = gpp.argmin(1)                                          # this scan's laser of each previous point
@@ -472,7 +480,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
                 for a_ in range(-(temporal // 2), temporal - temporal // 2):
                     j = (j0 + a_).clamp(0, Np - 1)
                     jj = srt[j]
-                    okt = (fpp[jj] == fid_l) & (lpp[jj] == lt_) & ((azpp[jj] - th_pred).abs() < 4 * UNIT)
+                    # within 4 azimuth units of the predicted ray: KITTI 4 x 0.09 deg; nuScenes (HB-154) 4 firings
+                    okt = (fpp[jj] == fid_l) & (lpp[jj] == lt_) & ((azpp[jj] - th_pred).abs() < 4 * unit_t)
                     idx.append(N + jj)
                     val.append(okt)
                     kind.append(200)

@@ -1,0 +1,8 @@
+base: configs/lattice/EXP-0205_lattice_nusc_combo.yaml
+exp_id: EXP-0243
+description: "HB-154 (2026-12-18): the inter lattice on nuScenes (ADR-0016: decisions on val, test once later) - EXP-0205 (the nuScenes intra combination) + 4 previous-scan slots on the target's laser and on the cones above and below (12; as KITTI's 0225) from the previous LIDAR_TOP sweep (0.05 s earlier; the reference = its occupied-voxel set at this posQ, prev_dedup), moved by the ego-pose transform (sent as 6 float32; ICP agrees within 2-4 cm) and timed by the nuScenes time model. The temporal slots' azimuth window is 4 firings (KITTI: 4 x 0.09 deg). A scene's first keyframe has no previous sweep. Same seed, data order and budget as 0205; pair 0205 on val every 20th keyframe."
+tags: [HB-154, ADR-0016, nuscenes, lattice, temporal, inter]
+model:
+  temporal: 4
+  temporal_rows: [-1, 0, 1]
+  prev_dedup: true

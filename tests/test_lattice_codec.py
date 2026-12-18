@@ -513,3 +513,38 @@ def test_roundtrip_free_final_features(posq):
     vout = np.unique(vox, axis=0)
     assert vout.shape == vin.shape and (vout == vin).all()
     assert len(s1) <= len(s0)
+
+
+@pytest.mark.skipif(not NUSC.exists(), reason="nuScenes not available")
+@pytest.mark.parametrize("posq", [64.0, 8.0])
+def test_roundtrip_nuscenes_inter(posq):
+    """HB-154 (2026-12-18): the nuScenes stream (LATN) with the previous sweep - its points mirrored, the ego-pose
+    transform conjugated by the mirror and sent as 6 float32, the placed points timed from their azimuth (the nuScenes
+    time model) - decodes every return to its voxel given the previous sweep's voxels (prev_dedup)."""
+    from pcc.data import nuscenes
+    from pcc.lattice import codec
+    from pcc.lattice.data import collate
+    from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob("EXP-0205_*.yaml"))))
+    cfg["model"].update(temporal=4, temporal_rows=[-1, 0, 1], prev_dedup=True, fb_base="geo")
+    torch.manual_seed(0)
+    model, kw = make_model(cfg["model"])
+    model.eval()
+    f = nuscenes.split_files(ROOT / "data/nuscenes", "val", True, 500)[1]
+    ds = NuScenesLatticeFrames([f], temporal=True)
+    if len(ds) == 0:
+        pytest.skip("no nuScenes sensor cache")
+    b = collate([ds[0]])
+    assert len(b["pp"]) > 1000
+    pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    keep = (b["laser"] >= 20) & (b["laser"] < 26) & (b["u"] < 160)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    b["laser"] = b["laser"] - 20
+    stream, st = codec.encode(model, kw, b, posq)
+    assert stream[:4] == b"LATN"
+    vox, _ = codec.decode(model, kw, stream, prev_vox=pv)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()

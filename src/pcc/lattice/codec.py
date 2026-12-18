@@ -689,6 +689,8 @@ def prev_scan_state(st: "FrameState", prev_vox: np.ndarray | None, T: np.ndarray
              mF=torch.from_numpy(st.m.astype(np.float64))[None],
              ca=torch.from_numpy(np.nan_to_num(st.a[:K]))[None], cc=torch.from_numpy(np.nan_to_num(st.c[:K]))[None],
              th0F=torch.from_numpy(st.th0[:K].astype(np.float64))[None])
+    if st.unit is not None:                  # nuScenes (HB-154): the placed points' time from their azimuth
+        b["nusc_time"] = True
     return prev_placement(b, st.posq, dedup=dedup)
 
 
