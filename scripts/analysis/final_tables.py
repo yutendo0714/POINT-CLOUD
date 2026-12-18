@@ -65,6 +65,10 @@ OCTREE_1219 = {"test": {"intra": "outputs/runs/EXP-0202w/per_frame.json", "inter
                             "inter": "outputs/runs/EXP-0203wk/per_frame.json"}}
 
 
+def configs_for(rnd: str):
+    return CONFIGS if rnd == "1217" else CONFIGS_1219
+
+
 def key(path: str) -> str:
     p = Path(path)
     return f"{p.parts[-3]}/{p.stem}"
@@ -90,8 +94,27 @@ def main():
     ap.add_argument("--out", default="outputs/runs/ANA-0022/final_tables.json")
     ap.add_argument("--round", default="1217", choices=["1217", "1219"],
                     help="1217: the final confirmation of 2026-12-17 (unchanged); 1219: the round after HB-170")
+    ap.add_argument("--real", action="store_true",
+                    help="2026-12-19 (ANA-0024 4.8 / 4.10): scale each lattice configuration's composite estimate per rate "
+                         "by its measured real / estimate ratio (outputs/runs/<run>/real45_free_gpu.json: the real codec "
+                         "with the encoder's choices and the edge-class escape on the 45 test frames; the ratio of the "
+                         "means) instead of the escape constant ESC; the ratio carries to the 413 test frames and KITTI-360")
+    ap.add_argument("--real-name", default="real45_free_gpu.json", help="the real-bytes file in each run's directory")
     a = ap.parse_args()
-    configs = CONFIGS if a.round == "1217" else CONFIGS_1219
+    ratios = {}
+    if a.real:
+        for _, run, _ in configs_for(a.round):
+            rp = ROOT / "outputs/runs" / run / a.real_name
+            rows = json.loads(rp.read_text())
+            ratios[run] = {}
+            for q in RATES:
+                rr = [r for r in rows if float(r["posq"]) == q]
+                assert rr and all(r["lossless"] in (True, None) for r in rr), (run, q)
+                est = [r["est_range_bpp"] + r["est_lateral_bpp"] + r["steps_bpp"] + r["header_bpp"] for r in rr]
+                ratios[run][q] = float(np.mean([r["bpp"] for r in rr]) / np.mean(est))
+            print(f"real / estimate {run} (45 test frames, free choices, edge escape): "
+                  + " ".join(f"{100 * (ratios[run][q] - 1):+.2f}%" for q in RATES))
+    configs = configs_for(a.round)
     hdr_byte = 0.0 if a.round == "1217" else 8.0                 # the side_scales byte (bits per frame)
     out = {}
     for sname, S in SETS.items():
@@ -121,8 +144,12 @@ def main():
                 pf = ev[str(q)]["per_frame"]
                 assert len(pf) == len(val_files), (run, sname, len(pf), len(val_files))
                 m = dict(zip([key(f) for f in val_files], pf))
-                lat[q] = {f: m[f] + steps[f][0] + ESC[q] + (24 * 8.0 / steps[f][1] if inter else 0.0)
-                          + hdr_byte / steps[f][1] for f in frames}
+                if a.real:                         # measured real / estimate ratio instead of the escape constant
+                    lat[q] = {f: (m[f] + steps[f][0] + (24 * 8.0 / steps[f][1] if inter else 0.0)
+                                  + hdr_byte / steps[f][1]) * ratios[run][q] for f in frames}
+                else:
+                    lat[q] = {f: m[f] + steps[f][0] + ESC[q] + (24 * 8.0 / steps[f][1] if inter else 0.0)
+                              + hdr_byte / steps[f][1] for f in frames}
             per[f"lattice {cname}"] = lat
             means[f"lattice {cname}"] = {q: float(np.mean(list(lat[q].values()))) for q in RATES}
             octn = "octree inter (+ previous scan, 0203)" if inter else "octree intra (AnyPcc + cone 512, 0202)"
