@@ -23,3 +23,5 @@ EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
 EXP-0240 lattice configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
 EXP-0241 lattice configs/lattice/EXP-0241_lattice_test_combo_center_rowkey.yaml
 EXP-0242 lattice configs/lattice/EXP-0242_lattice_test_combo_temporal_rows_rowkey.yaml
+# the KITTI-360 estimates of the four finals and the tables (waits for the checkpoints)
+ANA-FINAL1219 cmd scripts/exp/jobs/ANA_final_round_1219.sh
