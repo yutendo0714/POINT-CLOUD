@@ -72,8 +72,8 @@ def main():
             rows.append(r)
             print(f"{fr} posQ {q:g}: base {r['base']['bpp']:.4f} variant {r['variant']['bpp']:.4f} bpp "
                   f"({r['diff_pct']:+.3f}%), lossless {r['base']['lossless']} / {r['variant']['lossless']} | "
-                  + " ".join(f"{k2[:-4]} {r['base'][k2]:.4f}->{r['variant'].get(k2, 0):.4f}"
-                             for k2 in r["variant"] if k2.endswith("_bpp")), flush=True)
+                  + " ".join(f"{k2[:-4]} {r['base'].get(k2, 0):.4f}->{r['variant'].get(k2, 0):.4f}"
+                             for k2 in sorted(set(r["variant"]) | set(r["base"])) if k2.endswith("_bpp")), flush=True)
     for q in a.posq:
         d = [r["diff_pct"] for r in rows if r["posq"] == q]
         print(f"posQ {q:g}: mean {np.mean(d):+.3f}% over {len(d)} frames")
