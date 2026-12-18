@@ -516,6 +516,36 @@ def test_roundtrip_head_offsets(S):
     assert abs(st["est_bits"]["range"] / est - 1) < 2e-3
 
 
+@pytest.mark.parametrize("posq,free", [(4.0, False), (64.0, True)])
+def test_roundtrip_lat_edge(posq, free):
+    """HB-176 (2026-12-18): the lateral escape from the model's edge classes (lat_edge; then a "beyond 7" flag and the
+    magnitude, the sign from the edge) decodes every return to its voxel - with the encoder's choices too, whose
+    costs follow the same mode - and keeps the range bits (only the lateral coding changes)."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    cfg = load_config(str(ROOT / "configs/lattice/EXP-0238_lattice_dev_rowkey_decoded.yaml"))
+    torch.manual_seed(0)
+    model, kw = make_model(cfg["model"])
+    model.eval()
+    kw = dict(kw, sectors=4, bands=(3,))
+    f = str(ROOT / "data/semantickitti/sequences/08/velodyne/002000.bin")
+    b = collate([LatticeFrames([f])[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 1500)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    s0, st0 = codec.encode(model, kw, b, posq, None, lead=6)
+    ke = dict(kw, lat_edge=True)
+    s1, st1 = codec.encode(model, ke, b, posq, None, free=free, lead=6)
+    vox, _ = codec.decode(model, ke, s1, None, lead=6)
+    vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64), axis=0)
+    vout = np.unique(vox, axis=0)
+    assert vout.shape == vin.shape and (vout == vin).all()
+    if not free:
+        assert abs(st1["est_bits"]["range"] - st0["est_bits"]["range"]) < 1e-6
+
+
 @pytest.mark.parametrize("posq", [64.0, 16.0])
 def test_roundtrip_free_final_features(posq):
     """2026-12-18: the encoder's symbol choices (HB-144) with the final configurations' features together - 4 sectors +

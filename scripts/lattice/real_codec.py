@@ -46,6 +46,9 @@ def main():
     ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti",
                     help="nuscenes (ADR-0016): --seqs is the split (val / test), --stride over its keyframes")
     ap.add_argument("--device", default=None, help="context / trunk / mixture device (e.g. cuda; decode on the same)")
+    ap.add_argument("--kw", default=None,
+                    help='JSON overrides of the codec settings (2026-12-18), e.g. \'{"lat_edge": true}\' (HB-176) or '
+                         '\'{"head_offsets": 10}\' (HB-175)')
     ap.add_argument("--decode-first", type=int, default=None,
                     help="decode (and check losslessness) only the first N frames of each rate (encode-only after)")
     args = ap.parse_args()
@@ -55,6 +58,8 @@ def main():
         kw = dict(kw, sectors=args.sectors)
     if args.bands:
         kw = dict(kw, bands=tuple(args.bands))
+    if args.kw:
+        kw = dict(kw, **json.loads(args.kw))
     model.load_state_dict(torch.load(ROOT / "outputs/runs" / args.run / "ckpt_final.pt", map_location="cpu")["model"])
     model.eval()
     fb = None
@@ -97,7 +102,7 @@ def main():
             else:
                 sd, lossless = {"dec_s": None}, None
             n = se["n"]
-            r = dict(run=args.run, sectors=args.sectors, bands=args.bands, lead=args.lead, device=args.device, frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n,
+            r = dict(run=args.run, kw=args.kw, sectors=args.sectors, bands=args.bands, lead=args.lead, device=args.device, frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n,
                      lossless=lossless,
                      bpp=8.0 * se["bytes"] / n,
                      lat3=se.get("lat3"), escapes=se.get("escapes", 0),

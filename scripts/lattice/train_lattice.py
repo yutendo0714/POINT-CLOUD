@@ -119,6 +119,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["head_offsets"] = float(mcfg["head_offsets"])
         if mcfg.get("head_ground"):                      # the step from the laser's ground range (elevation)
             ctx_kw["head_ground"] = True
+    if mcfg.get("lat_edge"):                             # HB-176: the codec's lateral escape from the edge classes
+        ctx_kw["lat_edge"] = True
     return model, ctx_kw
 
 
