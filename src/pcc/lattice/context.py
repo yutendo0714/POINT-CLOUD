@@ -890,4 +890,5 @@ def build_context(b: dict, posq: float, prev: int = 4,
         out["no_lateral"] = True                                 # the ray mode codes its lateral steps without the model
     if internal is not None:
         out["int"] = internal
+        out["int"]["kind"] = list(kind)          # each slot's edge (0 same laser, o rows above, 100 next, 200 previous scan)
     return out
