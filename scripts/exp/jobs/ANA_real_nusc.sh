@@ -13,7 +13,10 @@ source env/activate.sh
 export OMP_NUM_THREADS=1
 # codec settings decided on dev (2026-12-19: HB-176, the lateral escape from the edge classes; ANA-0024 4.10)
 CODEC_KW=${CODEC_KW:-'{"lat_edge":true}'}
-while tmux has-session -t pcc-ana-octk360 2>/dev/null; do sleep 60; done
+while tmux has-session -t pcc-ana-octk360 2>/dev/null || tmux has-session -t pcc-ana-hb176dev 2>/dev/null; do sleep 60; done
+# 0230 on val with and without the codec setting (ADR-0016: nuScenes decisions on val), then 0205 on test with it
+python scripts/lattice/real_codec.py --run EXP-0230 --dataset nuscenes --seqs val --stride 200 --frames 1000 \
+  --posq 4 8 16 32 64 --lead 6 --device cuda --free --decode-first 3 --out outputs/runs/EXP-0230/real_val31_free_gpu_base.json
 python scripts/lattice/real_codec.py --run EXP-0230 --dataset nuscenes --seqs val --stride 200 --frames 1000 \
   --posq 4 8 16 32 64 --lead 6 --device cuda --free --decode-first 3 --kw "$CODEC_KW" --out outputs/runs/EXP-0230/real_val31_free_gpu.json
 python scripts/lattice/real_codec.py --run EXP-0205 --dataset nuscenes --seqs test --stride 200 --frames 1000 \
