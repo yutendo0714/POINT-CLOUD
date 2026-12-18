@@ -1,0 +1,8 @@
+base: configs/lattice/EXP-0230_lattice_nusc_fast.yaml
+exp_id: EXP-0245
+description: "HB-154 (2026-12-18): the fast inter lattice on nuScenes (the F4 recipe of KITTI) - EXP-0230 (the nuScenes speed configuration: 8 azimuth sectors, 4 laser bands, the neighbours' surprise from geometry) + 4 previous-sweep slots on the target's laser and the cones above and below (12; the previous LIDAR_TOP sweep 0.05 s earlier, its occupied-voxel set at this posQ, the ego-pose transform as 6 float32, the nuScenes time model; the temporal window 4 firings). Same seed, data order and budget as 0230; pair 0230 (and 0243 / 0205 for the rate configuration) on val every 20th keyframe."
+tags: [HB-154, ADR-0016, nuscenes, lattice, temporal, inter, tiles, speed]
+model:
+  temporal: 4
+  temporal_rows: [-1, 0, 1]
+  prev_dedup: true
