@@ -16,3 +16,10 @@ EXP-0234 lattice configs/lattice/EXP-0234_lattice_dev_anchor_free_centres.yaml
 EXP-0235 lattice configs/lattice/EXP-0235_lattice_dev_grid2048.yaml
 EXP-0236 lattice configs/lattice/EXP-0236_lattice_dev_fast_intra.yaml
 EXP-0237 lattice configs/lattice/EXP-0237_lattice_dev_fast_inter.yaml
+# 2026-12-18 14:30: HB-170 adopted (EXP-0238: -0.86..-2.05% over 0223). 0236 / 0237 above now with row_key decoded.
+# Then the final configurations with the fixed windows (test protocol: trained on 00-10, evaluated once on 11-21; KITTI-360
+# and the real-byte tables with the encoder's choices follow as separate jobs)
+EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
+EXP-0240 lattice configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
+EXP-0241 lattice configs/lattice/EXP-0241_lattice_test_combo_center_rowkey.yaml
+EXP-0242 lattice configs/lattice/EXP-0242_lattice_test_combo_temporal_rows_rowkey.yaml

@@ -1,6 +1,7 @@
 base: configs/lattice/EXP-0217_lattice_dev_sectors8_bands8.yaml
 exp_id: EXP-0236
-description: "F2 on dev (ANA-0024, the 2026-12-17 review section 4: the final speed configurations were combined without a dev run of the combination). EXP-0217 (0213 + 8 azimuth sectors + 8 laser bands) with the neighbours' surprise from their own prediction errors instead of the base model 0143 (0223 alone: +0.08..0.24%) - the configuration of the final F2 (0228) on the dev protocol. Same seed, data order and budget; pair 0213 / 0217 / 0223 (does the sum of the parts hold?), evaluated on 08 every 10th scan."
+description: "F2 on dev (ANA-0024, the 2026-12-17 review section 4: the final speed configurations were combined without a dev run of the combination). EXP-0217 (0213 + 8 azimuth sectors + 8 laser bands) with the neighbours' surprise from their own prediction errors instead of the base model 0143 (0223 alone: +0.08..0.24%) - the configuration of the final F2 (0228) on the dev protocol. 2026-12-18: with the rows-above windows placed by decoded azimuths (HB-170, adopted after EXP-0238: -0.86..-2.05% over 0223). Same seed, data order and budget; pairs 0238 (the same without tiles) / 0217 / 0223, evaluated on 08 every 10th scan."
 tags: [ANA-0024, HB-164, HB-151, lattice, tiles, speed, dev-protocol]
 model:
   fb_base: geo
+  row_key: decoded
