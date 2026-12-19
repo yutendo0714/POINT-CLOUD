@@ -205,3 +205,47 @@ def test_codec_roundtrip_messages_with_offsets():
         model(with_messages(ctx, model))
         est = float(model.last_parts[0].sum())
     assert abs(st["est_bits"]["range"] / est - 1) < 2e-3, (st["est_bits"]["range"], est)
+
+
+def test_codec_roundtrip_inter_tiles_messages_with_offsets():
+    """The next F4's dev configuration (EXP-0256: tiles + previous scan + prev_dedup + messages + offsets): lossless at
+    two rates (the previous scan's points carry no message on either side); the coder's range bits near the training
+    path's estimate."""
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
+    from pcc.lattice import codec
+    from pcc.lattice.context import build_context
+    from pcc.lattice.model import MSG_G, OFF_MM
+    from train_lattice import load_config, make_model, with_messages
+    cfg = load_config(str(ROOT / "configs/lattice/EXP-0256_lattice_dev_fast_inter_msg_hoff.yaml"))
+    torch.manual_seed(0)
+    model, kw = make_model(cfg["model"])
+    assert kw.get("temporal") and kw.get("h_off") == 0.026 and model.messages
+    model.eval()
+    F0 = 6                                        # per slot: 6 features (geometric surprise included) + 7 message
+    assert model.mlp[0].weight.shape[1] >= model.n_slots * (F0 + MSG_G)
+    with torch.no_grad():                         # messages that matter (their inputs start at zero weight)
+        W = model.mlp[0].weight
+        for s_ in range(model.n_slots):
+            W[:, s_ * (F0 + MSG_G) + F0:(s_ + 1) * (F0 + MSG_G)] = 2.0 * torch.randn(W.shape[0], MSG_G)
+        model.head.weight.normal_(0.0, 0.1)
+        model.anchor_head.weight.normal_(0.0, 0.1)
+    kwt = dict(kw, sectors=4, bands=(3,))
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f], temporal=True, h_off=0.026)[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 400)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    for posq in (16.0, 64.0):
+        pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+        stream, st = codec.encode(model, kwt, b, posq, None, lead=6)
+        vox, _ = codec.decode(model, kwt, stream, None, lead=6, prev_vox=pv)
+        vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+        assert vox.shape == vin.shape and (vox == vin).all()
+        with torch.no_grad():
+            ctx = build_context(b, posq, **kwt)
+            model(with_messages(ctx, model))
+            est = float(model.last_parts[0].sum())
+        # inter: the coder and the training path's estimate differ by an existing inter-only offset (this random-weight
+        # crop: +0.8% with messages, +2.0% without them or the offsets; intra -0.13%; trained inter models' real /
+        # estimate +0.3..0.5%, ANA-0024 4.8) - only a gross mismatch fails here
+        assert abs(st["est_bits"]["range"] / est - 1) < 0.05, (posq, st["est_bits"]["range"], est)

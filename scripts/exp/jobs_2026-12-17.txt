@@ -38,6 +38,13 @@ EXP-0249 lattice configs/lattice/EXP-0249_lattice_dev_messages.yaml
 # and the tiled 1219 finals 0239 / 0240 (with ANA-FINAL1219, which waits for them) are held: if 0253 passes its criterion
 # the finals are retrained with offsets (and messages if 0249 passes), so training the 1219 tiled ones now would be lost
 EXP-0253 lattice configs/lattice/EXP-0253_lattice_dev_h_off.yaml
+# 2026-12-19 17:35: HB-181 (messages) passed its dev criterion (EXP-0249: BD -0.63%, every frame lower). If 0253 (HB-192)
+# passes too, the finals are retrained once with both, after the joint dev runs: 0254 = 0249 + offsets (untiled; the 2x2
+# with 0238 / 0249 / 0253), 0255 / 0256 = the tiled dev runs 0236 / 0237 + messages + offsets (0249's criterion asked for
+# the tiled check; the dev counterparts of the next F2 / F4). If 0253 fails, 0254 is stopped and 0255 / 0256 lose the offsets.
+EXP-0254 lattice configs/lattice/EXP-0254_lattice_dev_messages_h_off.yaml
+EXP-0255 lattice configs/lattice/EXP-0255_lattice_dev_fast_intra_msg_hoff.yaml
+EXP-0256 lattice configs/lattice/EXP-0256_lattice_dev_fast_inter_msg_hoff.yaml
 # HELD 2026-12-19 14:45 (see above): EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
 # HELD 2026-12-19 14:45 (see above): EXP-0240 lattice configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
 # the KITTI-360 estimates of the four finals and the tables (waits for the checkpoints)

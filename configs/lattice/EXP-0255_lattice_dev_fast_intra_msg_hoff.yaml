@@ -1,0 +1,8 @@
+base: configs/lattice/EXP-0236_lattice_dev_fast_intra.yaml
+exp_id: EXP-0255
+description: "The dev counterpart of the next F2 (2026-12-19 17:30): EXP-0236 (F2 on dev: 8 azimuth sectors + 8 laser bands + geometric surprise + decoded-azimuth windows) with HB-181's messages (adopted on dev by EXP-0249: -0.44..-0.82%, every frame) and HB-192's emitter offsets (EXP-0253, judged on dev before this run is used). EXP-0249's criterion asked for the messages on the tiled dev runs too; done together with the offsets to keep the dev runs few - compared with 0236 against the sum of the untiled effects (0249 / 0253 / 0254 over 0238). Same seed, data order and budget; dev: trained on 00-07, 09, 10, evaluated on 08 every 10th scan."
+tags: [HB-181, HB-192, lattice, tiles, speed, graph-messages, sensor-model, dev-protocol]
+model:
+  messages: true
+  msg_drop: 0.25
+  h_off: 0.026

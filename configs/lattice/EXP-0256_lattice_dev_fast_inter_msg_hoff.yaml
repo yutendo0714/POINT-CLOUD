@@ -1,0 +1,8 @@
+base: configs/lattice/EXP-0237_lattice_dev_fast_inter.yaml
+exp_id: EXP-0256
+description: "The dev counterpart of the next F4 (2026-12-19 17:30): EXP-0237 (F4 on dev: 0225's 12 previous-scan slots + 8 sectors + 8 bands + geometric surprise + prev_dedup + decoded-azimuth windows) with HB-181's messages (EXP-0249; the previous scan's points carry no message) and HB-192's emitter offsets (EXP-0253; the previous scan placed and searched with observed azimuths). Compared with 0237 against the sum of the untiled effects. Same seed, data order and budget; dev: trained on 00-07, 09, 10, evaluated on 08 every 10th scan."
+tags: [HB-181, HB-192, lattice, tiles, temporal, inter, speed, graph-messages, sensor-model, dev-protocol]
+model:
+  messages: true
+  msg_drop: 0.25
+  h_off: 0.026
