@@ -42,8 +42,20 @@ OFF = 131072.0
 HDR = 300 * 8.0
 
 
-def files_for(stride: int) -> list[str]:
-    return [str(f) for f in lidar.semantickitti_files(ROOT / "data/semantickitti", ["08"], stride)]
+def files_for(stride: int, dataset: str = "dev") -> list[str]:
+    """dev: 08 every stride-th scan; test / kitti360: the final tables' frames (final_tables.py: 11-21 every 10th
+    scan kept where the scan number is a multiple of 50 - 413 frames; KITTI-360 drives every 10th - 828 frames)."""
+    if dataset == "dev":
+        return [str(f) for f in lidar.semantickitti_files(ROOT / "data/semantickitti", ["08"], stride)]
+    if dataset == "test":
+        fs = lidar.semantickitti_files(ROOT / "data/semantickitti", lidar.KITTI_TEST, 10)
+        return [str(f) for f in fs if int(Path(f).stem) % 50 == 0]
+    assert dataset == "kitti360", dataset
+    return [str(f) for f in lidar.semantickitti_files(ROOT / "data/kitti360_seq", lidar.KITTI360_DRIVES, 10)]
+
+
+def out_tag(a) -> str:
+    return f"s{a.stride}" if a.dataset == "dev" else a.dataset
 
 
 def az_bin(x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -81,7 +93,7 @@ def lattice_side(a):
     from pcc.lattice.context import build_context
     from pcc.lattice.data import collate
     tl, model, ctx_kw, fb = load_lattice(a)
-    files = files_for(a.stride)
+    files = files_for(a.stride, a.dataset)
     ds = tl.frames_for(files, ctx_kw)
     rows = []
     for i, f in enumerate(files):
@@ -107,12 +119,12 @@ def lattice_side(a):
         rows.append(row)
         print(f"  lattice {i + 1} / {len(files)}", flush=True)
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / f"sec_lattice_{a.run}_s{a.stride}.json").write_text(json.dumps(rows))
+    (OUT / f"sec_lattice_{a.run}_{out_tag(a)}.json").write_text(json.dumps(rows))
 
 
 def octree_model(a):
     from pcc.anypcc.model import UCMCone
-    model = UCMCone(64, 5, device="cuda", cone=True, max_node_mm=a.cone_max_mm)
+    model = UCMCone(64, 5, device="cuda", cone=True, max_node_mm=a.cone_max_mm, prev=a.prev)
     model.load_state_dict(torch.load(ROOT / a.weights, map_location="cpu"))
     return model.eval()
 
@@ -140,12 +152,12 @@ def octree_side(a):
     from finetune import sensor_any
     from pcc.lattice.data import read_lattice
     model = octree_model(a)
-    files = files_for(a.stride)
+    files = files_for(a.stride, a.dataset)
     rows = []
     with torch.no_grad():
         for i, f in enumerate(files):
             xyz, laser = read_lattice(f)
-            sensor = sensor_any(f, 0.0, with_prev=False)
+            sensor = sensor_any(f, 0.0, with_prev=bool(a.prev))
             row = dict(file=f, n=int(len(xyz)), bits={}, total={})
             for q in a.posq:
                 r, t = {}, {}
@@ -162,7 +174,7 @@ def octree_side(a):
             print(f"  octree {i + 1} / {len(files)}", flush=True)
     OUT.mkdir(parents=True, exist_ok=True)
     tag = Path(a.weights).parent.name
-    (OUT / f"sec_octree_{tag}_s{a.stride}.json").write_text(json.dumps(rows))
+    (OUT / f"sec_octree_{tag}_{out_tag(a)}.json").write_text(json.dumps(rows))
 
 
 OCT_FRAMING = [0.0]          # bytes of the octree stream's container (ANA-0024 4.22: 300 for the decision); --oct-framing
@@ -238,8 +250,8 @@ def choose(la: dict, oc: dict, qs: str, n_sec: int):
 
 
 def table(a):
-    lat = {r["file"]: r for r in json.loads((OUT / f"sec_lattice_{a.run}_s{a.stride}.json").read_text())}
-    octr = {r["file"]: r for r in json.loads((OUT / f"sec_octree_{a.octree}_s{a.stride}.json").read_text())}
+    lat = {r["file"]: r for r in json.loads((OUT / f"sec_lattice_{a.run}_{out_tag(a)}.json").read_text())}
+    octr = {r["file"]: r for r in json.loads((OUT / f"sec_octree_{a.octree}_{out_tag(a)}.json").read_text())}
     files = [f for f in lat if f in octr]
     print(f"per-sector laser split on 08 every {a.stride}th ({len(files)} frames), lattice {a.run}, octree {a.octree}: "
           f"bpp over all points (decomposed estimate)")
@@ -266,7 +278,7 @@ def table(a):
         print(line)
         print("          " + "  ".join(f"{ns} sec: {res[ns].mean():.4f} ({100 * (res[ns].mean() / sysmin.mean() - 1):+.2f}%)"
                                      for ns in res))
-    (OUT / f"sec_choice_{a.run}_s{a.stride}{a.tag}.json").write_text(json.dumps(choice))
+    (OUT / f"sec_choice_{a.run}_{out_tag(a)}{a.tag}.json").write_text(json.dumps(choice))
 
 
 def exact(a):
@@ -277,9 +289,9 @@ def exact(a):
     from pcc.lattice.data import collate
     tl, model, ctx_kw, fb = load_lattice(a)
     om = octree_model(a)
-    choice = json.loads((OUT / f"sec_choice_{a.run}_s{a.stride}{a.tag}.json").read_text())
-    lat = {r["file"]: r for r in json.loads((OUT / f"sec_lattice_{a.run}_s{a.stride}.json").read_text())}
-    files = [f for f in files_for(a.stride) if f in choice][:: a.every]
+    choice = json.loads((OUT / f"sec_choice_{a.run}_{out_tag(a)}{a.tag}.json").read_text())
+    lat = {r["file"]: r for r in json.loads((OUT / f"sec_lattice_{a.run}_{out_tag(a)}.json").read_text())}
+    files = [f for f in files_for(a.stride, a.dataset) if f in choice][:: a.every]
     ds = tl.frames_for(files, ctx_kw)
     rows = []
     for i, f in enumerate(files):
@@ -287,7 +299,7 @@ def exact(a):
         laser = b["laser"].numpy()
         p = b["p"].numpy()
         bins = az_bin(p[:, 0], p[:, 1])
-        sensor = sensor_any(f, 0.0, with_prev=False)
+        sensor = sensor_any(f, 0.0, with_prev=bool(a.prev))
         row = dict(file=f, n=int(len(laser)))
         for q in a.posq:
             qs = f"{q:g}"
@@ -317,7 +329,7 @@ def exact(a):
         print(json.dumps({k: (v if not isinstance(v, dict) else {kk: (round(vv, 4) if isinstance(vv, float) else vv)
                                                                    for kk, vv in v.items()}) for k, v in row.items()}),
               flush=True)
-    (OUT / f"sec_exact_{a.run}_s{a.stride}{a.tag}.json").write_text(json.dumps(rows))
+    (OUT / f"sec_exact_{a.run}_{out_tag(a)}{a.tag}.json").write_text(json.dumps(rows))
 
 
 def seg_steps_bits(codec, b: dict, keep: np.ndarray, n_sec: int) -> tuple[float, int]:
@@ -361,7 +373,7 @@ def segsteps(a):
     from pcc.lattice import codec
     from pcc.lattice.data import collate
     tl, _, ctx_kw, _ = load_lattice(a)
-    rows = json.loads((OUT / f"sec_exact_{a.run}_s{a.stride}{a.tag}.json").read_text())
+    rows = json.loads((OUT / f"sec_exact_{a.run}_{out_tag(a)}{a.tag}.json").read_text())
     ds = tl.frames_for([r["file"] for r in rows], ctx_kw)
     for i, r in enumerate(rows):
         b = collate([ds[i]])
@@ -376,7 +388,7 @@ def segsteps(a):
             r[key]["steps_seg"], r[key]["cuts"] = sb, cuts
             r[key]["bpp_seg"] = r[key]["bpp"] + (min(sb, r[key]["steps"]) - r[key]["steps"]) / r["n"]
         print(f"  segsteps {i + 1} / {len(rows)}", flush=True)
-    (OUT / f"sec_exact_{a.run}_s{a.stride}{a.tag}_seg.json").write_text(json.dumps(rows))
+    (OUT / f"sec_exact_{a.run}_{out_tag(a)}{a.tag}_seg.json").write_text(json.dumps(rows))
     for q in a.posq:
         qs = f"{q:g}"
         one = np.array([r[f"{qs}_1"]["bpp"] for r in rows])
@@ -405,12 +417,19 @@ def main():
     ap.add_argument("--every", type=int, default=1, help="exact: every n-th frame of the table's")
     ap.add_argument("--lam", type=float, default=0.0, help="table: bits per interrupted row at a sector border (DP)")
     ap.add_argument("--tag", default="", help="suffix of the choice / exact files (e.g. _lam45)")
+    ap.add_argument("--dataset", default="dev", choices=["dev", "test", "kitti360"],
+                    help="test / kitti360: the final tables' frames (the final confirmation only, ADR-0018)")
+    ap.add_argument("--prev", default=None, choices=["raw", "render", "both"],
+                    help="the octree with the previous scan (EXP-0203: both); the reference is the whole previous scan")
+    ap.add_argument("--splits", type=int, nargs="*", default=None, help="the L values (default SPLITS)")
     ap.add_argument("--device", default="cpu", help="lattice / exact: the context and the lattice model (cuda: as the "
                                                      "trainer's evaluation)")
     ap.add_argument("--oct-framing", type=float, default=0.0,
                     help="table / exact: bytes added once when any sector has an octree part (300 for the decision)")
     a = ap.parse_args()
     OCT_FRAMING[0] = a.oct_framing
+    if a.splits:                            # a smaller set of splits (0 and 64 always: the octree / the lattice alone)
+        SPLITS[:] = sorted(set(a.splits) | {0, 64})
     {"lattice": lattice_side, "octree": octree_side, "table": table, "exact": exact, "segsteps": segsteps}[a.what](a)
 
 
