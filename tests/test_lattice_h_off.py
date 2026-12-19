@@ -92,3 +92,76 @@ def test_codec_roundtrip_with_offsets(posq, free):
         assert set(map(tuple, vox.tolist())) == set(map(tuple, vin.tolist()))
     else:
         assert vox.shape == vin.shape and (vox == vin).all()
+
+
+def test_codec_roundtrip_inter_with_offsets():
+    """Inter (the previous scan placed with observed azimuths, searched with the observed key) with h_off: lossless."""
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
+    from pcc.lattice import codec
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, load_fb_base, make_model
+    run = "EXP-0225"
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    cfg["model"]["h_off"] = 0.026
+    model, kw = make_model(cfg["model"])
+    assert kw.get("temporal") and kw.get("h_off") == 0.026
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f], temporal=True, h_off=0.026)[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 300)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    for posq in (16.0, 64.0):
+        pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+        stream, _ = codec.encode(model, kw, b, posq, fb)
+        vox, _ = codec.decode(model, kw, stream, fb, prev_vox=pv)
+        vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+        assert vox.shape == vin.shape and (vox == vin).all()
+
+
+def test_estimate_inter_with_offsets_runs():
+    """The training / estimate path with the previous scan and offsets builds finite contexts."""
+    from pcc.lattice.context import build_context
+    f = _frame()
+    b = collate([LatticeFrames([f], temporal=True, h_off=0.026)[0]])
+    kw = dict(prev=8, M=8, target="voxseg", lateral=True, azpred="kalman", split="center", temporal=12,
+              temporal_rows=(0, -1, 1), row_key="decoded", hyp=True)
+    ctx = build_context(b, 16.0, h_off=0.026, **kw)
+    assert ctx is not None
+
+
+@pytest.mark.parametrize("run,heads", [("EXP-0236", False), ("EXP-0236", True)])
+def test_codec_roundtrip_tiles_with_offsets(run, heads):
+    """Tiles (sectors + laser bands, lead 6) with h_off, and the chain heads' sent offsets (HB-175) on firing azimuths:
+    lossless."""
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
+    from pcc.lattice import codec
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, load_fb_base, make_model
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    cfg["model"]["h_off"] = 0.026
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f], h_off=0.026)[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 600)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    posq = 16.0
+    kwt = dict(kw, sectors=4, bands=(3,))
+    if heads:
+        kwt["head_offsets"] = 10.0
+    stream, _ = codec.encode(model, kwt, b, posq, fb, lead=6)
+    vox, _ = codec.decode(model, kwt, stream, fb, lead=6)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()

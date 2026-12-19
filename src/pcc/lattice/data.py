@@ -125,9 +125,9 @@ class LatticeFrames(torch.utils.data.Dataset):
                  laser_flip: bool = False, h_off: float = 0.0):
         self.files = files
         # HB-192 (2026-12-19): the lasers' horizontal emitter offset (m; KITTI HDL-64E 0.026, 0 = off) - see
-        # frame_inputs; intra only for now (the previous scan's placement still uses observed azimuths)
+        # frame_inputs. Inter: the previous scan is placed with observed azimuths (prev_placement) and searched with the
+        # target's observed key (build_context); th0F is this scan's firing-azimuth start (only the branch)
         self.h_off = float(h_off)
-        assert not (self.h_off and temporal), "h_off: intra only"
         self.temporal = temporal
         self.scans = int(scans)          # HB-168 (2026-12-17): 2 = also the scan before the previous one (pp2, T2)
         # HB-163 (2026-12-19): a sparser sensor from the same scans - only every laser_keep-th laser (by the cone

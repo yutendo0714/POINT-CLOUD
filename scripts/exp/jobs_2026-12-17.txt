@@ -33,10 +33,15 @@ EXP-0242 lattice configs/lattice/EXP-0242_lattice_test_combo_temporal_rows_rowke
 # take ~9-10 h each on the shared GPU, so 0239 / 0240 are not measured before ~3:00 tomorrow either way), and if HB-181
 # wins on dev the tiled finals would be trained with messages - its answer comes ~12 h earlier at no cost to the round
 EXP-0249 lattice configs/lattice/EXP-0249_lattice_dev_messages.yaml
-EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
-EXP-0240 lattice configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
+# 2026-12-19 14:45: HB-192 (the lasers' horizontal emitter offsets, +-2.6 cm): 0238 without retraining already gives
+# -2.68 / -2.43 / -2.60 / -3.00 / -3.64% (41 dev frames, model + real steps; lower on 98-100%). Its dev run comes first,
+# and the tiled 1219 finals 0239 / 0240 (with ANA-FINAL1219, which waits for them) are held: if 0253 passes its criterion
+# the finals are retrained with offsets (and messages if 0249 passes), so training the 1219 tiled ones now would be lost
+EXP-0253 lattice configs/lattice/EXP-0253_lattice_dev_h_off.yaml
+# HELD 2026-12-19 14:45 (see above): EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
+# HELD 2026-12-19 14:45 (see above): EXP-0240 lattice configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
 # the KITTI-360 estimates of the four finals and the tables (waits for the checkpoints)
-ANA-FINAL1219 cmd scripts/exp/jobs/ANA_final_round_1219.sh
+# HELD 2026-12-19 14:45 (waits for 0239 / 0240): ANA-FINAL1219 cmd scripts/exp/jobs/ANA_final_round_1219.sh
 # 2026-12-19 4:10: after the finals, the controls and generalisation first - the strong fixed-grid control 0246 (the
 # paper's graph-against-grid claim), nuScenes inter 0243 / 0245 - then the improvements 0247 (HB-175) and 0244 (HB-173)
 # 2026-12-18 22h: the strong fixed-grid control (HB-166 b): 0235's columns from the voxel centres' azimuths were blurred at

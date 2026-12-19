@@ -2026,7 +2026,7 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
     u_list = [b["u"].numpy()[ix].astype(np.int64) for ix in idx]
     unit = float(b["unit"].numpy()[0]) if "unit" in b else None       # nuScenes (ADR-0016): stream LATN
     ka, kc = side_scales(a, c)
-    assert not (kw.get("h_off") and (kw.get("units") or kw.get("temporal"))), "h_off (HB-192): intra, data units only"
+    assert not (kw.get("h_off") and kw.get("units")), "h_off (HB-192): the data's units only (not HB-177's choice)"
     if kw.get("h_off"):
         assert "h" in b, "h_off: the frame must come from LatticeFrames(h_off) (units from the firing azimuths)"
     if kw.get("units") and unit is None:       # HB-177: the encoder's units (KITTI; nuScenes sends firing units)
