@@ -99,6 +99,61 @@ def rows_by_key(path: str, field: str = "bpp") -> dict:
     return out
 
 
+HYB = ROOT / "outputs/runs/ANA-HB199"
+HYB_RATES = (32, 64)
+HYB_CONTAINER_BITS = 40.0      # the split / mode byte and the lattice stream's length (4 bytes)
+
+
+def hybrid_ratios(run: str) -> dict:
+    """Per rate: the lattice part's real / estimate (payload: model + steps), the octree part's arithmetic-coded real /
+    estimate, and the mean framing (bytes) - from the real hybrid streams of 10 test frames (all decoded, lossless)."""
+    rows = json.loads((HYB / f"real_hybrid_final_{run}.json").read_text())
+    out = {}
+    for q in HYB_RATES:
+        rr = [r for r in rows if float(r["posq"]) == q and r.get("L") != "base"]
+        assert rr and all(r["lossless"] for r in rr), (run, q)
+        n = np.array([r["n"] for r in rr], dtype=np.float64)
+        out[q] = dict(
+            lat=float(np.sum([r["real_lat_payload_bpp"] for r in rr] * n) /
+                      np.sum([r["est_lat_model_bpp"] + r["est_steps_bpp"] for r in rr] * n)),
+            oct=float(np.sum([r["real_oct_coded_bpp"] for r in rr] * n) / np.sum([r["est_oct_bpp"] for r in rr] * n)),
+            framing=float(np.mean([r["oct_framing_bytes"] for r in rr])), frames=len(rr))
+    return out
+
+
+def hybrid_system(run, sname, frames, lat, octr, steps, hdr_bpp):
+    """Per rate the mean of min(the system's choice, the hybrid candidates) + 1 bit per frame, and at posQ 32 / 64 the
+    shares (hybrid chosen, 16 sectors chosen)."""
+    ds = "test" if sname == "test" else "kitti360"
+    ex = {key(r["file"]): r for r in json.loads((HYB / f"sec_exact_{run}_{ds}_lam45_fr300.json").read_text())}
+    rat = hybrid_ratios(run)
+    print(f"hybrid {run} {sname}: per-part real / estimate " + "; ".join(
+        f"posQ {q}: lattice {100 * (rat[q]['lat'] - 1):+.2f}%, octree coded {100 * (rat[q]['oct'] - 1):+.2f}%, "
+        f"framing {rat[q]['framing']:.0f} B ({rat[q]['frames']} streams)" for q in HYB_RATES))
+    out, share = {}, {}
+    for q in RATES:
+        vals, hy, h16 = [], 0, 0
+        for f in frames:
+            n = steps[f][1]
+            base = min(lat[q][f], octr[q][f])
+            best, kind = base, None
+            if q in HYB_RATES:
+                for ns in (1, 16):
+                    e = ex[f][f"{q}_{ns}"]
+                    if not (any(L < 64 for L in e["Ls"]) and any(L > 0 for L in e["Ls"])):
+                        continue
+                    b = ((e["lat"] + e["steps"]) * rat[q]["lat"] + e["oct"] * rat[q]["oct"] + 8.0 * rat[q]["framing"]
+                         + HYB_CONTAINER_BITS) / n + hdr_bpp[f]
+                    if b < best:
+                        best, kind = b, ns
+            vals.append(best + 1.0 / n)
+            hy += kind is not None
+            h16 += kind == 16
+        out[q] = float(np.mean(vals))
+        share[q] = (hy / len(frames), h16 / len(frames)) if q in HYB_RATES else None
+    return out, share
+
+
 def bd(a: dict, b: dict) -> float:
     return 100.0 * (math.exp(np.mean([math.log(a[q] / b[q]) for q in RATES])) - 1.0)
 
@@ -115,6 +170,12 @@ def main():
                          "with the encoder's choices and the edge-class escape on the 45 test frames; the ratio of the "
                          "means) instead of the escape constant ESC; the ratio carries to the 413 test frames and KITTI-360")
     ap.add_argument("--real-name", default="real45_free_gpu.json", help="the real-bytes file in each run's directory")
+    ap.add_argument("--hybrid", action="store_true",
+                    help="2026-12-20 (HB-199 / HB-200, ANA-0024 4.22 / 4.23): at posQ 32 / 64 the system also chooses per "
+                         "frame the laser-split hybrid (one L, or 16 sectors) - the exact recomputation of each final "
+                         "(laser_split_sectors.py exact) scaled by the per-part real / estimate ratios of its real "
+                         "hybrid streams (10 test frames x 2 rates), plus the measured octree framing, the frame's header "
+                         "and 5 bytes of container")
     a = ap.parse_args()
     ratios = {}
     if a.real:
@@ -139,8 +200,9 @@ def main():
             S = dict(S, steps=STEPS_1220[sname])
         val_files = [str(f) for f in lidar.semantickitti_files(ROOT / S["root"], S["seqs"], S["val_stride"])]
         frames = [key(f) for f in val_files if int(Path(f).stem) % S["frame_stride"] == 0]
-        steps = {key(r["file"]): (r.get("lat2", r.get("steps")) + r["header_bpp"], r["n"])
-                 for r in json.loads((ROOT / S["steps"]).read_text())}
+        srows = json.loads((ROOT / S["steps"]).read_text())
+        steps = {key(r["file"]): (r.get("lat2", r.get("steps")) + r["header_bpp"], r["n"]) for r in srows}
+        hdr_bpp = {key(r["file"]): r["header_bpp"] for r in srows}
         frames = [f for f in frames if f in steps]
         means = {}
         per = {}
@@ -178,6 +240,10 @@ def main():
                 share[q] = float(np.mean([lat[q][f] < per[octn][q][f] for f in frames]))
             means[f"system {cname}"] = sysb
             means[f"system {cname} (lattice share)"] = share
+            if a.hybrid:
+                hyb, hshare = hybrid_system(run, sname, frames, lat, per[octn], steps, hdr_bpp)
+                means[f"system {cname} + hybrid"] = hyb
+                means[f"system {cname} + hybrid (hybrid share)"] = hshare
         res = {"frames": len(frames), "means": means, "bd": {}}
         refs = ["ELiC official", "AnyPcc official", "G-PCC octree IDCM 1"]
         print(f"\n== {sname}: {len(frames)} frames (bpp per input point; BD = geometric mean of the bpp ratios)")
@@ -185,6 +251,10 @@ def main():
         for name, m in means.items():
             if name.endswith("(lattice share)"):
                 print(f"{'   lattice chosen':80s} " + " ".join(f"{100 * m[q]:6.0f}%" for q in RATES))
+                continue
+            if name.endswith("(hybrid share)"):
+                print(f"{'   hybrid chosen (of which 16 sectors)':80s} " + " ".join(
+                    f"{100 * m[q][0]:4.0f}/{100 * m[q][1]:2.0f}" if isinstance(m[q], tuple) else f"{'':>7}" for q in RATES))
                 continue
             bds = {r: bd(m, means[r]) for r in refs}
             res["bd"][name] = bds
