@@ -45,6 +45,9 @@ EXP-0253 lattice configs/lattice/EXP-0253_lattice_dev_h_off.yaml
 EXP-0254 lattice configs/lattice/EXP-0254_lattice_dev_messages_h_off.yaml
 EXP-0255 lattice configs/lattice/EXP-0255_lattice_dev_fast_intra_msg_hoff.yaml
 EXP-0256 lattice configs/lattice/EXP-0256_lattice_dev_fast_inter_msg_hoff.yaml
+# 2026-12-20 00:05: EXP-0254 passed (a) / (b) (EXP-0254-0256_dev_joint.md) - the final F1''' (messages + emitter offsets);
+# F3'''' (0259) after 0256's check, F2''' / F4''' (0258 / 0260) after 0255 / 0256's (the same document)
+EXP-0257 lattice configs/lattice/EXP-0257_lattice_test_f1_msg_hoff.yaml
 # HELD 2026-12-19 14:45 (see above): EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
 # HELD 2026-12-19 14:45 (see above): EXP-0240 lattice configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
 # the KITTI-360 estimates of the four finals and the tables (waits for the checkpoints)
