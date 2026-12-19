@@ -72,7 +72,7 @@ def side_sensor(side: dict) -> dict:
                 c=np.asarray(side["c"], dtype=np.float64), rot=0.0, valid=True)
 
 
-def base_row(a, model, kw, fb, coder, wrap, b, side_all, side_state, vin, q, fr, rows):
+def base_row(a, model, kw, fb, coder, wrap, est_model, b, side_all, side_state, vin, q, fr, rows):
     """The current system's parts in real bytes on the same frame and rate: the lattice alone (the whole frame, the
     same container and encoder settings; encode only - the full-frame codec is checked elsewhere) and the octree alone
     (all voxels, decoded and checked), the octree charged the same side information as the hybrid (the lattice
@@ -87,9 +87,16 @@ def base_row(a, model, kw, fb, coder, wrap, b, side_all, side_state, vin, q, fr,
     dec_o, _ = coder.decompress(s_oct)
     dec_o = np.unique(np.round(np.asarray(dec_o)).astype(np.int64), axis=0)
     oct_ok = dec_o.shape == vin.shape and bool((dec_o == vin).all())
+    with torch.no_grad():
+        from torchsparse import SparseTensor
+        C = torch.from_numpy(np.concatenate([np.zeros((len(vin), 1), dtype=np.int64), vin], 1).astype(np.int32))
+        x = SparseTensor(coords=C.cuda(), feats=torch.ones(len(C), 1, device="cuda"))
+        est_oct = float(est_model(x, sensor=wrap.sensor, posq=q, return_bits=True))
     n = len(b["p"])
     r = dict(run=a.run, frame=fr, seq=a.seq, posq=q, L="base", n=n, lattice_alone_bpp=8.0 * len(s_full) / n,
              octree_alone_bpp=8.0 * (len(s_oct) + se["header_bytes"]) / n, octree_alone_ok=oct_ok,
+             est_octree_alone_bpp=est_oct / n, real_octree_alone_payload_bpp=8.0 * len(s_oct) / n,
+             est_lattice_alone_bpp=sum(se["est_bits"].values()) / n,
              lat_header_bytes=se["header_bytes"], enc_lat_full_s=enc_full, free=a.free)
     rows.append(r)
     print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}), flush=True)
@@ -193,7 +200,7 @@ def main():
                 Path(ROOT / a.out).parent.mkdir(parents=True, exist_ok=True)
                 Path(ROOT / a.out).write_text(json.dumps(rows, indent=1))
             if a.baselines and side_state is not None:
-                base_row(a, model, kw, fb, coder, wrap, b, side_all, side_state, vin, q, fr, rows)
+                base_row(a, model, kw, fb, coder, wrap, est_model, b, side_all, side_state, vin, q, fr, rows)
                 Path(ROOT / a.out).write_text(json.dumps(rows, indent=1))
 
 

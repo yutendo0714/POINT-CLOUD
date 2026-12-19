@@ -84,7 +84,11 @@ def sensor_split(occ: torch.Tensor, cls: torch.Tensor):
 
 
 def _bits(prob: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
-    return torch.sum(torch.clamp(-torch.log2(prob.float().gather(1, gt.long()) + 1e-10), 0, 50))
+    return torch.sum(_node_bits(prob, gt))
+
+
+def _node_bits(prob: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
+    return torch.clamp(-torch.log2(prob.float().gather(1, gt.long()) + 1e-10), 0, 50)[:, 0]
 
 
 class UCMCone(UCM_Context_Model):
@@ -150,10 +154,12 @@ class UCMCone(UCM_Context_Model):
             feats = feats + self.split_emb(cls).to(feats.dtype)
         sp = SparseTensor(coords=coords, feats=feats)
         prob0 = head0(conv0(sp).feats)
-        b0 = _bits(prob0, gt_s0)
         sp1 = SparseTensor(coords=coords, feats=sp.feats + emb1(gt_s0[:, 0].long()))
         prob1 = head1(conv1(sp1).feats)
-        return b0 + _bits(prob1, gt_s1)
+        nb = _node_bits(prob0, gt_s0) + _node_bits(prob1, gt_s1)
+        if getattr(self, "_collect", None) is not None:   # HB-199 (analysis): the bits of every node with its centre
+            self._collect.append(((coords[:, 1:].float() + 0.5) * self._scale, nb.detach()))
+        return nb.sum()
 
     def forward(self, x: SparseTensor, sensor: dict | None = None, posq: float | None = None,
                 return_bits: bool = False):
@@ -196,6 +202,7 @@ class UCMCone(UCM_Context_Model):
                     f = torch.cat([prev_features(gt_C[:, 1:], scale, float(posq), sensor, cue=cue)
                                    for cue in (("raw", "render") if self.prev == "both" else (self.prev,))], 1)
                 feats = feats + self.prev_mlp(f.to(feats.dtype))
+            self._scale = scale                              # for the per-node collection (_group)
             g1, g2 = self.get_3d_checkerboard_groups(gt_C)
             cls = split_class(gt_C[:, 1:], scale, posq if posq is not None else 1.0) if self.split == "sensor" else None
             c1 = None if cls is None else cls[g1]

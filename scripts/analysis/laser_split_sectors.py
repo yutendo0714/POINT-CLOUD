@@ -1,0 +1,287 @@
+"""HB-199b (2026-12-19): the laser split chosen per azimuth sector - an estimate.
+
+HB-199 chooses one split L per frame (the top L lasers by the lattice, the rest by the octree; the decoder takes the
+union of the voxels). Which coder is cheaper for a laser's returns depends on what the laser sees (near objects or far
+ground), and that differs by azimuth within a frame. Here L is chosen per sector of azimuth:
+  * lattice: the model's bits per return from the whole frame's context (as laser_split_hybrid.py), summed per
+    (laser, azimuth bin); the steps of the top-L lasers (the real step coder) spread over the bins by returns.
+  * octree: AnyPcc + cone (0202) on the returns of lasers >= L, the bits of every node summed per azimuth bin of the
+    node's centre (UCMCone._collect).
+  * per frame and n sectors (unions of NB bins), L_s = argmin over SPLITS of lattice(s, L) + octree(s, L); the choice
+    costs n * 4 bits; the header (300 bytes) once, as in laser_split_hybrid.py.
+The decomposition ignores the context across the sectors' borders (the lattice's row windows and its history, the
+octree's convolutions); `exact` recomputes the chosen configurations on the actual subsets (the lattice model on the
+lattice part's own context, the real step coder on its returns, the octree on the rest).
+
+  python scripts/analysis/laser_split_sectors.py lattice --run EXP-0253 --config EXP-0253_lattice_dev_h_off.yaml
+  python scripts/analysis/laser_split_sectors.py octree
+  python scripts/analysis/laser_split_sectors.py table --run EXP-0253
+  python scripts/analysis/laser_split_sectors.py exact --run EXP-0253 --config EXP-0253_lattice_dev_h_off.yaml --n-sec 8
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
+sys.path.insert(0, str(ROOT / "scripts" / "anypcc"))
+from pcc.data import lidar  # noqa: E402
+
+OUT = ROOT / "outputs/runs/ANA-HB199"
+SPLITS = [0, 8, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64]
+NB = 32                     # azimuth bins; a sector is a run of NB / n bins
+OFF = 131072.0
+HDR = 300 * 8.0
+
+
+def files_for(stride: int) -> list[str]:
+    return [str(f) for f in lidar.semantickitti_files(ROOT / "data/semantickitti", ["08"], stride)]
+
+
+def az_bin(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    return np.clip(((np.arctan2(y, x) + math.pi) / (2 * math.pi) * NB).astype(np.int64), 0, NB - 1)
+
+
+def load_lattice(a):
+    import train_lattice as tl
+    cfg = tl.load_config(str(ROOT / f"configs/lattice/{a.config}"))
+    model, ctx_kw = tl.make_model(cfg["model"])
+    model.load_state_dict(torch.load(ROOT / f"outputs/runs/{a.run}/ckpt_final.pt", map_location="cpu")["model"])
+    model.eval()
+    fb = tl.load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    return tl, model, ctx_kw, fb
+
+
+def steps_bits(codec, b: dict, keep: np.ndarray | None = None) -> float:
+    """The real step coder's bits (the shorter of LAT2 / LAT3) on the returns kept (all lasers' rows, gaps included)."""
+    laser = b["laser"].numpy()
+    K = int(laser.max()) + 1
+    sel = np.ones(len(laser), bool) if keep is None else keep
+    idx = [np.where((laser == k) & sel)[0] for k in range(K)]
+    counts = [len(ix) for ix in idx]
+    u_list = [b["u"].numpy()[ix].astype(np.int64) for ix in idx]
+    th0 = np.array([b["th0"].numpy()[np.where(laser == k)[0][0]] for k in range(K)])
+    th0_q = codec.quant_side(th0, th0 * 0, th0 * 0)[0]
+    e2, e3 = codec.Enc(), codec.Enc()
+    codec.code_steps(e2, u_list, counts)
+    codec.code_steps_xl(e3, u_list, counts, codec.start_units(th0_q))
+    return float(min(e2.bits["steps"], e3.bits["steps"]))
+
+
+def lattice_side(a):
+    from pcc.lattice import codec
+    from pcc.lattice.context import build_context
+    from pcc.lattice.data import collate
+    tl, model, ctx_kw, fb = load_lattice(a)
+    files = files_for(a.stride)
+    ds = tl.frames_for(files, ctx_kw)
+    rows = []
+    for i, f in enumerate(files):
+        b = collate([ds[i]])
+        laser = b["laser"].numpy()
+        K = int(laser.max()) + 1
+        p = b["p"].numpy()
+        bins = az_bin(p[:, 0], p[:, 1])
+        cnt = np.zeros((K, NB))
+        np.add.at(cnt, (laser, bins), 1.0)
+        steps = {}
+        for L in SPLITS:
+            steps[L] = 0.0 if L == 0 else steps_bits(codec, b, laser < L)
+        row = dict(file=f, n=int(len(laser)), K=K, cnt=cnt.tolist(), steps=steps, bits={})
+        with torch.no_grad():
+            for q in a.posq:
+                ctx = tl.with_messages(tl.with_feedback(build_context(b, q, **ctx_kw), fb, b, q, ctx_kw), model)
+                bits = model(ctx).double().numpy()
+                lb = np.zeros((K, NB))
+                np.add.at(lb, (laser, bins), bits)
+                row["bits"][f"{q:g}"] = lb.tolist()
+        rows.append(row)
+        print(f"  lattice {i + 1} / {len(files)}", flush=True)
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / f"sec_lattice_{a.run}_s{a.stride}.json").write_text(json.dumps(rows))
+
+
+def octree_model(a):
+    from pcc.anypcc.model import UCMCone
+    model = UCMCone(64, 5, device="cuda", cone=True, max_node_mm=a.cone_max_mm)
+    model.load_state_dict(torch.load(ROOT / a.weights, map_location="cpu"))
+    return model.eval()
+
+
+def octree_bits(model, xyz: np.ndarray, sensor: dict, q: float, per_bin: bool):
+    from finetune import voxels
+    from torchsparse import SparseTensor
+    C = voxels(xyz.astype(np.float64), q)
+    x = SparseTensor(coords=C.cuda(), feats=torch.ones(len(C), 1, device="cuda"))
+    model._collect = [] if per_bin else None
+    tot = float(model(x, sensor=sensor, posq=q, return_bits=True))
+    if not per_bin:
+        return tot
+    cen = torch.cat([c for c, _ in model._collect]).double().cpu().numpy()
+    nb = torch.cat([v for _, v in model._collect]).double().cpu().numpy()
+    model._collect = None
+    xy = cen[:, :2] * q - OFF
+    pb = np.zeros(NB)
+    np.add.at(pb, az_bin(xy[:, 0], xy[:, 1]), nb)
+    assert abs(pb.sum() - tot) <= 1e-3 * max(tot, 1.0), (pb.sum(), tot)
+    return tot, pb
+
+
+def octree_side(a):
+    from finetune import sensor_any
+    from pcc.lattice.data import read_lattice
+    model = octree_model(a)
+    files = files_for(a.stride)
+    rows = []
+    with torch.no_grad():
+        for i, f in enumerate(files):
+            xyz, laser = read_lattice(f)
+            sensor = sensor_any(f, 0.0, with_prev=False)
+            row = dict(file=f, n=int(len(xyz)), bits={}, total={})
+            for q in a.posq:
+                r, t = {}, {}
+                for L in SPLITS:
+                    sel = laser >= L
+                    if sel.sum() == 0:
+                        r[L], t[L] = [0.0] * NB, 0.0
+                        continue
+                    t[L], pb = octree_bits(model, xyz[sel], sensor, q, True)
+                    r[L] = pb.tolist()
+                row["bits"][f"{q:g}"] = r
+                row["total"][f"{q:g}"] = t
+            rows.append(row)
+            print(f"  octree {i + 1} / {len(files)}", flush=True)
+    OUT.mkdir(parents=True, exist_ok=True)
+    tag = Path(a.weights).parent.name
+    (OUT / f"sec_octree_{tag}_s{a.stride}.json").write_text(json.dumps(rows))
+
+
+def choose(la: dict, oc: dict, qs: str, n_sec: int):
+    """-> (total bits, [L per sector]) of the decomposed estimate for one frame."""
+    lb = np.array(la["bits"][qs])                   # (K, NB)
+    cnt = np.array(la["cnt"])
+    cum = np.concatenate([np.zeros((1, NB)), np.cumsum(lb, 0)])           # bits of the top L lasers per bin
+    ccum = np.concatenate([np.zeros((1, NB)), np.cumsum(cnt, 0)])
+    w = NB // n_sec
+    tot, Ls = 0.0, []
+    for s in range(n_sec):
+        sl = slice(s * w, (s + 1) * w)
+        best = None
+        for L in SPLITS:
+            st = 0.0
+            if L > 0 and ccum[L].sum() > 0:
+                st = la["steps"][str(L)] * ccum[L][sl].sum() / ccum[L].sum()
+            c = cum[L][sl].sum() + st + float(np.sum(oc["bits"][qs][str(L)][sl]))
+            if best is None or c < best[0]:
+                best = (c, L)
+        tot += best[0]
+        Ls.append(best[1])
+    side = 0.0 if n_sec == 1 else 4.0 * n_sec
+    return tot + HDR + side, Ls
+
+
+def table(a):
+    lat = {r["file"]: r for r in json.loads((OUT / f"sec_lattice_{a.run}_s{a.stride}.json").read_text())}
+    octr = {r["file"]: r for r in json.loads((OUT / f"sec_octree_{a.octree}_s{a.stride}.json").read_text())}
+    files = [f for f in lat if f in octr]
+    print(f"per-sector laser split on 08 every {a.stride}th ({len(files)} frames), lattice {a.run}, octree {a.octree}: "
+          f"bpp over all points (decomposed estimate)")
+    choice = {f: {} for f in files}
+    for q in a.posq:
+        qs = f"{q:g}"
+        n = np.array([lat[f]["n"] for f in files], dtype=np.float64)
+        L0 = np.array([(np.sum(octr[f]["bits"][qs]["0"]) + HDR) for f in files]) / n
+        L64 = np.array([(np.sum(lat[f]["bits"][qs]) + lat[f]["steps"]["64"] + HDR) for f in files]) / n
+        sysmin = np.minimum(L0, L64)
+        line = f"  posQ {qs:>2}: octree only {L0.mean():.4f}, lattice only {L64.mean():.4f}, min {sysmin.mean():.4f}"
+        res = {}
+        for ns in (1, 2, 4, 8, 16, 32):
+            t = []
+            for f in files:
+                tb, Ls = choose(lat[f], octr[f], qs, ns)
+                t.append(tb / lat[f]["n"])
+                choice[f][f"{qs}_{ns}"] = dict(Ls=Ls, bpp=tb / lat[f]["n"])
+            t = np.minimum(np.array(t), sysmin)         # the encoder may still pick one coder for the whole frame
+            res[ns] = t
+        print(line)
+        print("          " + "  ".join(f"{ns} sec: {res[ns].mean():.4f} ({100 * (res[ns].mean() / sysmin.mean() - 1):+.2f}%)"
+                                     for ns in res))
+    (OUT / f"sec_choice_{a.run}_s{a.stride}.json").write_text(json.dumps(choice))
+
+
+def exact(a):
+    """The chosen per-sector configurations recomputed on the actual subsets (borders included)."""
+    from finetune import sensor_any
+    from pcc.lattice import codec
+    from pcc.lattice.context import build_context
+    from pcc.lattice.data import collate
+    tl, model, ctx_kw, fb = load_lattice(a)
+    om = octree_model(a)
+    choice = json.loads((OUT / f"sec_choice_{a.run}_s{a.stride}.json").read_text())
+    lat = {r["file"]: r for r in json.loads((OUT / f"sec_lattice_{a.run}_s{a.stride}.json").read_text())}
+    files = [f for f in files_for(a.stride) if f in choice][:: a.every]
+    ds = tl.frames_for(files, ctx_kw)
+    rows = []
+    for i, f in enumerate(files):
+        b = collate([ds[i]])
+        laser = b["laser"].numpy()
+        p = b["p"].numpy()
+        bins = az_bin(p[:, 0], p[:, 1])
+        sensor = sensor_any(f, 0.0, with_prev=False)
+        row = dict(file=f, n=int(len(laser)))
+        for q in a.posq:
+            qs = f"{q:g}"
+            for ns in a.n_sec:
+                Ls = choice[f][f"{qs}_{ns}"]["Ls"]
+                w = NB // ns
+                Lp = np.array(Ls)[bins // w]                     # the split at each return's sector
+                keep = laser < Lp
+                dec = dict(n_lat=int(keep.sum()))
+                with torch.no_grad():
+                    if keep.sum() > 0:
+                        kt = torch.from_numpy(keep)
+                        bt = {k: (v[kt] if torch.is_tensor(v) and v.shape[:1] == kt.shape else v) for k, v in b.items()}
+                        ctx = tl.with_messages(tl.with_feedback(build_context(bt, q, **ctx_kw), fb, bt, q, ctx_kw), model)
+                        dec["lat"] = float(model(ctx).double().sum())
+                        dec["steps"] = steps_bits(codec, b, keep)
+                    else:
+                        dec["lat"] = dec["steps"] = 0.0
+                    dec["oct"] = octree_bits(om, p[~keep], sensor, q, False) if (~keep).sum() > 0 else 0.0
+                side = 0.0 if ns == 1 else 4.0 * ns
+                dec["bpp"] = (dec["lat"] + dec["steps"] + dec["oct"] + HDR + side) / len(laser)
+                dec["Ls"] = Ls
+                dec["est_bpp"] = choice[f][f"{qs}_{ns}"]["bpp"]          # the decomposed estimate (borders ignored)
+                row[f"{qs}_{ns}"] = dec
+        rows.append(row)
+        print(json.dumps({k: (v if not isinstance(v, dict) else {kk: (round(vv, 4) if isinstance(vv, float) else vv)
+                                                                   for kk, vv in v.items()}) for k, v in row.items()}),
+              flush=True)
+    (OUT / f"sec_exact_{a.run}_s{a.stride}.json").write_text(json.dumps(rows))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("what", choices=["lattice", "octree", "table", "exact"])
+    ap.add_argument("--run", default="EXP-0253")
+    ap.add_argument("--config", default="EXP-0253_lattice_dev_h_off.yaml")
+    ap.add_argument("--weights", default="outputs/runs/EXP-0202/model_final.pt")
+    ap.add_argument("--octree", default="EXP-0202")
+    ap.add_argument("--cone-max-mm", type=float, default=512.0)
+    ap.add_argument("--stride", type=int, default=100)
+    ap.add_argument("--posq", type=float, nargs="+", default=[16.0, 32.0, 64.0])
+    ap.add_argument("--n-sec", type=int, nargs="+", default=[1, 8])
+    ap.add_argument("--every", type=int, default=1, help="exact: every n-th frame of the table's")
+    a = ap.parse_args()
+    {"lattice": lattice_side, "octree": octree_side, "table": table, "exact": exact}[a.what](a)
+
+
+if __name__ == "__main__":
+    main()
