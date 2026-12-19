@@ -60,6 +60,10 @@ def main():
     ap.add_argument("--steps-only", action="store_true")
     ap.add_argument("--keeps", type=int, nargs="+", default=[1, 2, 4])
     ap.add_argument("--out", default=None)
+    ap.add_argument("--transfer-tag", default="tr",
+                    help="with --transfer: eval_keep<k><tag>.json - tr = the laser embedding as trained (laser j of the "
+                         "subset gets the 64-laser model's row j), tre = remapped to its own laser (row j*k, "
+                         "train_lattice.py --emb-stride)")
     ap.add_argument("--transfer", action="store_true",
                     help="the 64-laser model 0238 evaluated on the subsets without retraining (eval_keep<k>tr.json, a "
                          "conservative early look: its rows above are now 2 / 4 lasers apart)")
@@ -76,7 +80,7 @@ def main():
     for k in a.keeps:
         ev = ROOT / "outputs/runs" / RUNS[k] / "eval_final.json"
         if a.transfer and k > 1:
-            ev = ROOT / "outputs/runs" / RUNS[1] / f"eval_keep{k}tr.json"
+            ev = ROOT / "outputs/runs" / RUNS[1] / f"eval_keep{k}{a.transfer_tag}.json"
         gp = OUT / f"oct1_08_keep{k}.json"
         if not ev.exists() or not gp.exists():
             print(f"keep {k}: missing {ev if not ev.exists() else gp}")

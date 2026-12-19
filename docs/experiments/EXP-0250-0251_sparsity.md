@@ -4,7 +4,7 @@
 - マイルストーン / ブランチ: m5/graph-principle
 - wandb: run 名は実験 ID（EXP-0250、EXP-0251）
 - 出力: `outputs/runs/EXP-0250/`、`EXP-0251/`、`outputs/runs/ANA-HB163/`（G-PCC、段の費用、表）
-- 状態: キュー（`scripts/exp/jobs_2026-12-17.txt`: 0244 の後、復号の時間の計測の前）。G-PCC と段の費用は CPU で実行中（2026-12-19 8:43〜）
+- 状態: 学習はキュー（`scripts/exp/jobs_2026-12-17.txt`: 0244 の後、復号の時間の計測の前）。G-PCC と段の費用は済み（2026-12-19）。0238 を学習し直さない評価は、埋め込みをそろえた版を実行中（11:33〜）
 - 関連: [ANA-0022](../analysis/ANA-0022_review_strategy_2026-12-14.md) の 2.3 節（レビュー: 「疎だから強いとは断定できない。同じセンサでリングを間引く対照を」）、HB-163、[EXP-0231-0238](EXP-0231-0238_dev_controls_rowkey.md)（0238）
 
 ## 目的・仮説
@@ -27,6 +27,12 @@ bash scripts/exp/queue_file.sh scripts/exp/jobs_2026-12-17.txt      # セッシ�
 python scripts/eval/gpcc_predgeom.py --exp-id ANA-HB163 --seqs 08 --stride 10 --posq 4 8 16 32 64 --modes oct1 --laser-keep 2 --workers 3 --tag oct1_08_keep2
 python scripts/analysis/sparsity_table.py --steps-only
 python scripts/analysis/sparsity_table.py --out outputs/runs/ANA-HB163/table.json
+# 早めの見方: 0238 を学習し直さずに（tr: 埋め込みは学習したまま、tre: 元のレーザーの埋め込みにそろえる）
+python scripts/lattice/train_lattice.py configs/lattice/EXP-0238_lattice_dev_rowkey_decoded.yaml --eval-only --no-wandb \
+  --device cpu --eval-tag keep2tr --set model.laser_keep=2
+python scripts/lattice/train_lattice.py configs/lattice/EXP-0238_lattice_dev_rowkey_decoded.yaml --eval-only --no-wandb \
+  --device cpu --eval-tag keep2tre --emb-stride 2 --set model.laser_keep=2
+python scripts/analysis/sparsity_table.py --transfer --transfer-tag tre --out outputs/runs/ANA-HB163/table_transfer_emb.json
 ```
 
 ## 結果
@@ -41,6 +47,20 @@ python scripts/analysis/sparsity_table.py --out outputs/runs/ANA-HB163/table.jso
 - 疎にすると G-PCC の点あたりのビットは増える（posQ 4 で +3.3% / +5.7%、posQ 64 で +16.7% / +26.6%）。八分木の文脈（近いボクセル）が薄くなるため。段の種類の点あたりの費用は少し増える（+5% / +12%）。
 - **64 本の格子（0238、見積もり ＋ 段 ＋ ヘッダ）対 G-PCC**: 6.928 / 5.627 / 4.523 / 3.589 / 2.837 bpp、**−49.8 / −48.3 / −44.0 / −32.9 / −6.3%**（幾何平均 −38.0%）。posQ 4〜32 はすべてのフレームで格子が少ない、posQ 64 は 59%。
 - 32 / 16 本の格子（0250 / 0251）はキューの終わり。そろったら `sparsity_table.py` で同じ表にする。
+
+**早めの保守的な見方: 64 本のモデル 0238 を学習し直さずに、間引いた点で評価（2026-12-19 9:48〜11:31、CPU）**。`sparsity_table.py --transfer`。
+
+| レーザー | 格子（見積もり ＋ 段 ＋ ヘッダ、posQ 4 / 8 / 16 / 32 / 64、bpp） | 対 G-PCC | 幾何平均 |
+|---|---|---|---|
+| 64（0238） | 6.928 / 5.627 / 4.523 / 3.589 / 2.837 | −49.8 / −48.3 / −44.0 / −32.9 / −6.3% | −38.0% |
+| 32（0238、学習し直さない） | 9.245 / 6.864 / 5.144 / 4.043 / 3.212 | −35.2 / −39.5 / −39.7 / −30.2 / −9.1% | −31.6% |
+| 16（0238、学習し直さない） | 9.536 / 7.672 / 6.011 / 4.654 / 3.633 | −34.6 / −34.3 / −32.1 / −23.5 / −5.2% | −26.7% |
+
+- 学習し直さないと、G-PCC との差は縮む（−38.0 → −31.6 → −26.7%）。例外は posQ 64 で、32 本の差が 64 本より大きい（−9.1%、格子の方が少ないフレームは 72%）。
+- posQ 4 の増え方が偏っている。64 → 32 本で格子は +2.32 bpp（+33%）、G-PCC は +0.45（+3%）。32 → 16 本では格子 +0.29、G-PCC +0.33 で同じくらい。最初の間引きで格子だけが大きく悪くなっている。
+- **この評価には交絡がある。** モデルはレーザーごとの埋め込み（16 次元、`model.emb`）を持つ。間引いた点はレーザーの番号を詰めるので、32 本の j 番（元の 2j 番）に元の j 番、つまり別の仰角のレーザーの埋め込みが入る。posQ 4 の偏った増え方は、これと上の行の間隔の変化（0.40° → 0.73°）のどちらでも説明できる。
+- 埋め込みを元のレーザーにそろえて評価し直している（11:33〜、`train_lattice.py --emb-stride k`、`eval_keep{k}tre.json`、`sparsity_table.py --transfer --transfer-tag tre`）。2 つの差が埋め込みのずれの分になる。
+- 本番の答えは、学習し直した 0250 / 0251。学習し直さない評価は、格子のビットのふつうの上限として読む（学習し直せば、同じかそれ以下になるはず）。
 
 （学習の後に追記する）
 

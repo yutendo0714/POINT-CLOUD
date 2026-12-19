@@ -269,6 +269,9 @@ def main():
     ap.add_argument("config")
     ap.add_argument("--eval-only", action="store_true")
     ap.add_argument("--eval-tag", default="final", help="eval-only output: eval_<tag>.json (keeps eval_final.json)")
+    ap.add_argument("--emb-stride", type=int, default=1,
+                    help="eval-only, HB-163 transfer (2026-12-19): with model.laser_keep=k, laser j of the thinned scan "
+                         "is the trained model's laser j*k - use that laser's embedding (default 1: no remapping)")
     ap.add_argument("--no-wandb", action="store_true")
     ap.add_argument("--device", default="cuda", help="cpu for smoke tests while the GPU is busy")
     ap.add_argument("--set", nargs="*", default=[], help="overrides a.b=value (YAML values)")
@@ -330,6 +333,11 @@ def main():
     ckpt = out_dir / "ckpt_final.pt"
     if args.eval_only:
         model.load_state_dict(torch.load(ckpt, map_location=device)["model"])
+        if args.emb_stride > 1:
+            w = model.emb.weight.data
+            n = (w.shape[0] - 1) // args.emb_stride
+            w[:n] = w[::args.emb_stride][:n].clone()          # row j <- the trained row j * stride
+            print(f"[lattice] laser embedding remapped: row j <- row {args.emb_stride} j (j < {n})", flush=True)
         res = dict(val=evaluate(model, ctx_kw, val_files, val_posq, device, fb),
                    ana10=evaluate(model, ctx_kw, ana_files, val_posq, device, fb))
         print(json.dumps({k: {q: v["bits"] for q, v in r.items()} for k, r in res.items()}), flush=True)
