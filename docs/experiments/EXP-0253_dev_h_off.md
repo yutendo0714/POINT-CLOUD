@@ -4,7 +4,7 @@
 - マイルストーン / ブランチ: m5/graph-principle
 - wandb: run 名は実験 ID（EXP-0253）
 - 出力: `outputs/runs/EXP-0253/`、`outputs/runs/ANA-HB192/`（学習し直さない見積もり、段の費用）
-- 状態: 準備済み。学習はキューへ（0249 の後、タイルの最後の構成 0239 / 0240 の前）
+- 状態: キュー（`scripts/exp/jobs_2026-12-17.txt`、0249 の直後、2026-12-19 14:45）。タイルの 1219 の最後の構成 0239 / 0240 は、この判断まで止めた
 - 関連: [07_hypothesis_bank](../research/07_hypothesis_bank.md) の HB-192、[ANA-0024](../analysis/ANA-0024_review_2026-12-17.md) の 4.20 節、[EXP-0231-0238](EXP-0231-0238_dev_controls_rowkey.md)（対の 0238）、[EXP-0249](EXP-0249_dev_messages.md)（同じ 0238 の上の別の変更）
 
 ## 目的・仮説
@@ -31,12 +31,21 @@
 | 学習 | 40,000 歩、0238 と同じ初期値・データの順・予算（設定の違いは `h_off` だけ） |
 | テスト | [tests/test_lattice_h_off.py](../../tests/test_lattice_h_off.py): 発射の方位角が発光点の光線を戻す、既定（h = 0）は前と同じ、文脈が動く、codec の往復（0238 のまま、posQ 64 / 4、選び直しあり 16） |
 
+- **学習し直さない見積もり**（0238 のまま、08 の 41 フレーム、[hoff_steps_table.py](../../scripts/analysis/hoff_steps_table.py)）:
+  - 1 つ目の形（レーザー間の辺も発射の方位角）: 段 ＋ ヘッダ −26.5%、モデル +0.3〜+2.7%、合計 −1.30 / −0.75 / −0.59 / −0.76 / −1.56%。
+  - 2 つ目の形（レーザー間の辺は観測の方位角、今の実装）: モデル −1.17 / −0.52 / −0.19 / +0.07 / +0.28%、合計 **−2.68 / −2.43 / −2.60 / −3.00 / −3.64%**（フレームの 98〜100% で下がる）。学習し直さなくても基準を越える。
+
 ## 実行コマンド
 ```bash
 # 学習し直さない見積もり（41 フレーム、CPU）
 bash scripts/exp/jobs/ANA_hb192_firstpass.sh
 # dev の学習（キュー）
 bash scripts/exp/queue_file.sh scripts/exp/jobs_2026-12-17.txt
+# 408 フレームの段（観測 / 発射の方位角）を先に計算しておく
+bash scripts/exp/jobs/ANA_hb192_steps408.sh
+# 判断
+python scripts/analysis/compare_with_steps.py --ref EXP-0238 --run EXP-0253 --run-h-off 0.026 \
+  --out outputs/runs/EXP-0253/compare_0238_steps.json
 ```
 
 ## 結果
