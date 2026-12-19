@@ -124,7 +124,8 @@ def main():
                 enc_lat = time.perf_counter() - t0
                 vox_l, sd = codec.decode(model, kw, s_lat, fb, device=a.device)
                 v_l_in = np.round((bt["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64)
-                lat_ok = vox_l.shape == v_l_in.shape and bool((np.unique(vox_l, axis=0).shape == np.unique(v_l_in, axis=0).shape))
+                u_dec, u_in = np.unique(vox_l, axis=0), np.unique(v_l_in, axis=0)   # the set (free: duplicates may move)
+                lat_ok = vox_l.shape == v_l_in.shape and u_dec.shape == u_in.shape and bool((u_dec == u_in).all())
                 # the octree part with the decoder's side information
                 wrap.posq = float(q)
                 wrap.sensor = side_sensor(sd["side"])
