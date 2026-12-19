@@ -88,6 +88,15 @@ def anypcc_framing(s: bytes) -> int:
     return off + 2 + 4 * n_sub
 
 
+PREV_KEYS = ("pp", "fid_pp")      # the previous scan's arrays (inter): never cut, even if as long as the frame
+
+
+def subset(b: dict, keep: torch.Tensor) -> dict:
+    """The frame's returns where keep (the previous scan stays whole: the decoder has all of it)."""
+    return {k: (v[keep] if torch.is_tensor(v) and k not in PREV_KEYS and v.shape[:1] == keep.shape else v)
+            for k, v in b.items()}
+
+
 def side_sensor(side: dict, inter: dict | None = None) -> dict:
     """The octree's cone-prior side information from the lattice header (as the decoder has it); inter: dict(T, ref,
     prev_side, posq) - the relative pose of the lattice stream, the previous scan's voxels at posq and the previous
@@ -212,7 +221,7 @@ def main():
                                    0, 31)
                     keep = torch.from_numpy(laser < Lsec[bins // (32 // len(Lsec))])
                     L = 255                               # the container's mark of a free subset
-                    bt = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+                    bt = subset(b, keep)
                     with torch.no_grad():                 # the estimate on the lattice part's own context (gaps)
                         ctx = build_context(bt, q, **ckw)
                         if fb is not None:
@@ -231,7 +240,7 @@ def main():
                 else:
                     assert 0 < L < K, "the hybrid needs both parts (L = 0 / 64 are the octree / lattice alone)"
                     keep = b["laser"] < L
-                    bt = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+                    bt = subset(b, keep)
                     with torch.no_grad():                 # the lattice part's estimate (top L lasers, full-frame context)
                         ctx = build_context(b, q, **ckw)
                         if fb is not None:

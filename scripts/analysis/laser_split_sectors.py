@@ -318,8 +318,8 @@ def exact(a):
                 with torch.no_grad():
                     if keep.sum() > 0:
                         kt = torch.from_numpy(keep)
-                        bt = {k: (v[kt] if torch.is_tensor(v) and v.shape[:1] == kt.shape else v).to(a.device)
-                              if torch.is_tensor(v) else v for k, v in b.items()}
+                        bt = {k: (v[kt] if k not in ("pp", "fid_pp") and v.shape[:1] == kt.shape else v).to(a.device)
+                              if torch.is_tensor(v) else v for k, v in b.items()}     # the previous scan stays whole
                         ctx = tl.with_messages(tl.with_feedback(build_context(bt, q, **ctx_kw), fb, bt, q, ctx_kw), model)
                         dec["lat"] = float(model(ctx).double().sum().cpu())
                         dec["steps"] = steps_bits(codec, b, keep)
