@@ -1,0 +1,162 @@
+"""HB-199 (2026-12-19): real bitstreams of the laser-split hybrid - the top L lasers by the lattice coder, the rest by
+AnyPcc + cone (upstream's reference coder with the cone prior, as scripts/anypcc/real_cone.py), the decoder's voxel set
+the union of both parts.
+
+Container: b"HYB1" + L (uint8) + the lattice stream's length (uint32) + the lattice stream + the octree stream.
+  * The lattice stream (pcc.lattice.codec.encode(side_all=...)) carries every laser's side information (n_k = 0 below L),
+    so the octree part needs none of its own: both sides build its cone prior from the lattice header's dequantised
+    cones and motion (the decoder's values, also on the encoder side).
+  * The octree part codes the voxels of the returns of lasers >= L at the same posQ (on the same +2^17 mm grid).
+Checks per frame: the lattice part decodes to its voxels in order, the octree part decodes to its voxel set, and the
+union equals the scan's voxel set. Bytes per part against the estimates (the lattice model's bits on the top L lasers +
+their steps; UCMCone's bits on the lower part with the same side information).
+
+  python scripts/lattice/hybrid_codec.py --run EXP-0254 --frames 000000 001400 002800 --posq 32 64 \
+      --L-from outputs/runs/ANA-HB199/best_L_EXP-0254_s20.json --kw '{"lat_edge":true,"hdr_table":"kitti_hdl64_h026"}' \
+      --free --out outputs/runs/ANA-HB199/real_hybrid_0254.json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import struct
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
+sys.path.insert(0, str(ROOT / "scripts" / "anypcc"))
+sys.path.insert(0, str(ROOT / "third_party" / "AnyPcc" / "src"))
+from pcc.lattice import codec  # noqa: E402
+from pcc.lattice.context import build_context  # noqa: E402
+from pcc.lattice.data import LatticeFrames, collate  # noqa: E402
+from pcc.lattice.model import OFF_MM  # noqa: E402
+from train_lattice import load_config, make_model, with_feedback, with_messages  # noqa: E402
+
+OFF = 131072.0
+MAGIC = b"HYB1"
+
+
+def octree_coder(weights: str, cone_max_mm: float):
+    """The reference coder with the cone prior (real_cone.py's ConeTarget) and the estimate model (UCMCone)."""
+    from coder.coder_intra import AnyPcc_CoderIntra
+    from real_cone import CKPT, ConeTarget
+    from pcc.anypcc.model import UCMCone
+    sd = torch.load(ROOT / weights, map_location="cpu")
+    coder = AnyPcc_CoderIntra(model_path=str(CKPT), device="cuda:0", channels=64, kernel_size=5, posQ=1,
+                              preprocess_scale=1.0, preprocess_shift=0.0, is_data_pre_quantized=True)
+    coder.model.load_state_dict({k: v for k, v in sd.items() if not k.startswith(("cone_mlp.", "prev_mlp."))})
+    hidden = sd["cone_mlp.0.weight"].shape[0]
+    cone_mlp = nn.Sequential(nn.Linear(18, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, 64))
+    cone_mlp.load_state_dict({k[len("cone_mlp."):]: v for k, v in sd.items() if k.startswith("cone_mlp.")})
+    wrap = ConeTarget(coder.model.target_resnet, cone_mlp.cuda().eval(), max_node_mm=cone_max_mm).cuda()
+    coder.model.target_resnet = wrap
+    coder.model.eval()
+    coder._model_path = None
+    est = UCMCone(64, 5, device="cuda", cone=True, max_node_mm=cone_max_mm)
+    est.load_state_dict(sd)
+    est.eval()
+    return coder, wrap, est
+
+
+def side_sensor(side: dict) -> dict:
+    """The octree's cone-prior side information from the lattice header (as the decoder has it)."""
+    return dict(m=np.asarray(side["m"], dtype=np.float64), a=np.asarray(side["a"], dtype=np.float64),
+                c=np.asarray(side["c"], dtype=np.float64), rot=0.0, valid=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run", default="EXP-0254")
+    ap.add_argument("--seq", default="08")
+    ap.add_argument("--frames", nargs="+", default=["000000", "001400", "002800"])
+    ap.add_argument("--posq", type=float, nargs="+", default=[32.0, 64.0])
+    ap.add_argument("--L", type=int, nargs="*", default=None, help="fixed splits (else --L-from)")
+    ap.add_argument("--L-from", default=None, help="JSON {file: {posq: L}} - the encoder's choice from the estimates")
+    ap.add_argument("--weights", default="outputs/runs/EXP-0202/model_final.pt")
+    ap.add_argument("--cone-max-mm", type=float, default=512.0)
+    ap.add_argument("--kw", default='{"lat_edge":true,"hdr_table":"kitti_hdl64_h026"}')
+    ap.add_argument("--free", action="store_true")
+    ap.add_argument("--device", default=None)
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{a.run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    kw = dict(kw, **json.loads(a.kw))
+    model.load_state_dict(torch.load(ROOT / "outputs/runs" / a.run / "ckpt_final.pt", map_location="cpu")["model"])
+    model.eval()
+    fb = None
+    if cfg["model"].get("fb_base"):
+        from train_lattice import load_fb_base
+        fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu")
+    coder, wrap, est_model = octree_coder(a.weights, a.cone_max_mm)
+    Lmap = json.loads(Path(ROOT / a.L_from).read_text()) if a.L_from else {}
+    rows = []
+    for q in a.posq:
+        for fr in a.frames:
+            f = str(ROOT / f"data/semantickitti/sequences/{a.seq}/velodyne/{fr}.bin")
+            b = collate([LatticeFrames([f], temporal=bool(kw.get("temporal")), h_off=float(kw.get("h_off", 0.0)))[0]])
+            laser = b["laser"].numpy()
+            K = int(laser.max()) + 1
+            idx = [np.where(laser == k)[0] for k in range(K)]
+            side_all = {k_: np.array([b[k_].numpy()[ix[0]] for ix in idx]) for k_ in ("th0", "a", "c")}
+            vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
+            Ls = a.L if a.L else [int(Lmap[f][f"{q:g}"])]
+            for L in Ls:
+                assert 0 < L < K, "the hybrid needs both parts (L = 0 / 64 are the octree / lattice alone)"
+                keep = b["laser"] < L
+                bt = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+                with torch.no_grad():                     # the lattice part's estimate (top L lasers, full-frame context)
+                    ctx = build_context(b, q, **{k_: v for k_, v in kw.items() if k_ not in ("lat_edge", "units", "hdr_table")})
+                    if fb is not None:
+                        ctx = with_feedback(ctx, fb, b, q, kw)
+                    bits = model(with_messages(ctx, model)).double().numpy()
+                est_lat_model = float(bits[keep.numpy()].sum())
+                t0 = time.perf_counter()
+                s_lat, se = codec.encode(model, kw, bt, q, fb, free=a.free, device=a.device, side_all=side_all)
+                enc_lat = time.perf_counter() - t0
+                vox_l, sd = codec.decode(model, kw, s_lat, fb, device=a.device)
+                v_l_in = np.round((bt["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64)
+                lat_ok = vox_l.shape == v_l_in.shape and bool((np.unique(vox_l, axis=0).shape == np.unique(v_l_in, axis=0).shape))
+                # the octree part with the decoder's side information
+                wrap.posq = float(q)
+                wrap.sensor = side_sensor(sd["side"])
+                low = b["p"].numpy()[~keep.numpy()]
+                v_o = np.unique(np.round((low * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
+                t0 = time.perf_counter()
+                s_oct, _ = coder.compress(v_o.astype(np.float32), return_metadata=True)
+                enc_oct = time.perf_counter() - t0
+                dec_o, _ = coder.decompress(s_oct)
+                dec_o = np.unique(np.round(np.asarray(dec_o)).astype(np.int64), axis=0)
+                oct_ok = dec_o.shape == v_o.shape and bool((dec_o == v_o).all())
+                with torch.no_grad():
+                    from torchsparse import SparseTensor
+                    C = torch.from_numpy(np.concatenate([np.zeros((len(v_o), 1), dtype=np.int64), v_o], 1).astype(np.int32))
+                    x = SparseTensor(coords=C.cuda(), feats=torch.ones(len(C), 1, device="cuda"))
+                    est_oct = float(est_model(x, sensor=wrap.sensor, posq=q, return_bits=True))
+                union = np.unique(np.concatenate([vox_l, dec_o]), axis=0)
+                lossless = bool(lat_ok and oct_ok and union.shape == vin.shape and (union == vin).all())
+                stream = MAGIC + struct.pack("<BI", L, len(s_lat)) + s_lat + s_oct
+                n = len(b["p"])
+                r = dict(run=a.run, frame=fr, seq=a.seq, posq=q, L=L, n=n, lossless=lossless, lat_ok=lat_ok, oct_ok=oct_ok,
+                         bpp=8.0 * len(stream) / n, lat_bytes=len(s_lat), oct_bytes=len(s_oct),
+                         lat_header_bytes=se["header_bytes"], est_lat_model_bpp=est_lat_model / n,
+                         est_steps_bpp=se["est_bits"].get("steps", 0.0) / n,
+                         real_lat_payload_bpp=8.0 * (len(s_lat) - se["header_bytes"]) / n,
+                         est_oct_bpp=est_oct / n, real_oct_bpp=8.0 * len(s_oct) / n,
+                         enc_lat_s=enc_lat, dec_lat_s=sd["dec_s"], enc_oct_s=enc_oct, free=a.free)
+                rows.append(r)
+                print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}), flush=True)
+                Path(ROOT / a.out).parent.mkdir(parents=True, exist_ok=True)
+                Path(ROOT / a.out).write_text(json.dumps(rows, indent=1))
+
+
+if __name__ == "__main__":
+    main()
