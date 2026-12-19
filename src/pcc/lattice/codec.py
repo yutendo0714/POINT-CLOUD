@@ -2153,24 +2153,31 @@ def header_bytes(st: FrameState, magic: bytes = MAGIC, table: int | None = None)
 
 def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, lead: int | None = None,
            device=None, tol: float | None = None, ray_tau: float | None = None,
-           ray_lat: float = 0.012, ray_lat_v: float | None = None) -> tuple[bytes, dict]:
+           ray_lat: float = 0.012, ray_lat_v: float | None = None, side_all: dict | None = None) -> tuple[bytes, dict]:
     """b: one frame from LatticeFrames (p, laser, u, th0, m, a, c). Returns the bitstream and statistics. free: the
     encoder's choices (HB-144; same decoder). device: see code_geometry (decode with the same device type). tol (m,
     HB-122): the encoder may send any voxel within tol of each point (Spindle's condition; same decoder). ray_tau (m,
     HB-122, stream LATR): the ray mode - every point within ray_tau of its original: a depth cell along its predicted ray
-    (width 2 sqrt(ray_tau^2 - 2 (ray_lat / 2)^2)) and lateral steps of ray_lat across it (decode returns positions)."""
+    (width 2 sqrt(ray_tau^2 - 2 (ray_lat / 2)^2)) and lateral steps of ray_lat across it (decode returns positions).
+    side_all (HB-199, the laser-split hybrid, 2026-12-19): dict(th0, a, c) of every laser of the scan (K = their length);
+    b may hold only the top lasers' returns - the others are sent with no returns (n_k = 0), so one header carries every
+    laser's cones and the octree part of the hybrid reads them from it. None: the lasers of b (unchanged)."""
     torch.set_num_threads(1)
     if kw.get("geo_surprise") and ray_tau is not None:
         raise NotImplementedError("geo_surprise with the ray mode: the decoded positions are not voxel centres")
     t0 = time.perf_counter()
     p = b["p"].numpy()
     laser = b["laser"].numpy()
-    K = int(laser.max()) + 1
+    K = int(laser.max()) + 1 if side_all is None else int(len(side_all["a"]))
+    assert len(laser) == 0 or int(laser.max()) < K, "side_all: fewer lasers than the returns' laser indices"
     counts = [int((laser == k).sum()) for k in range(K)]
     idx = [np.where(laser == k)[0] for k in range(K)]
-    th0 = np.array([b["th0"].numpy()[ix[0]] if len(ix) else 0.0 for ix in idx])
-    a = np.array([b["a"].numpy()[ix[0]] if len(ix) else 0.0 for ix in idx])
-    c = np.array([b["c"].numpy()[ix[0]] if len(ix) else 0.0 for ix in idx])
+    if side_all is None:
+        th0 = np.array([b["th0"].numpy()[ix[0]] if len(ix) else 0.0 for ix in idx])
+        a = np.array([b["a"].numpy()[ix[0]] if len(ix) else 0.0 for ix in idx])
+        c = np.array([b["c"].numpy()[ix[0]] if len(ix) else 0.0 for ix in idx])
+    else:                                      # HB-199: every laser's side information, returns or not
+        th0, a, c = (np.asarray(side_all[k_], dtype=np.float64).copy() for k_ in ("th0", "a", "c"))
     m = b["m"].numpy()[0]
     u_list = [b["u"].numpy()[ix].astype(np.int64) for ix in idx]
     unit = float(b["unit"].numpy()[0]) if "unit" in b else None       # nuScenes (ADR-0016): stream LATN
@@ -2344,4 +2351,5 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
     else:
         vox = np.concatenate([st.vt[k] for k in range(K)])
     stats["dec_s"] = time.perf_counter() - t0
+    stats["side"] = dict(K=K, n=st.n.copy(), th0=st.th0.copy(), a=st.a.copy(), c=st.c.copy(), m=st.m.copy())   # HB-199
     return vox, stats
