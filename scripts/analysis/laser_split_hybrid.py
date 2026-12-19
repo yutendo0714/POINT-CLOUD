@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -171,6 +172,8 @@ def table(a):
     #                       the octree needs the same cones and motion), so it shifts all columns alike
     print(f"laser-split hybrid on 08 every {a.stride}th ({len(files)} frames): lattice {a.run} for the top L lasers, "
           f"octree {a.octree} for the rest; bpp over all points")
+    best_L = {f: {} for f in files}       # the encoder's choice per frame and rate (hybrid_codec.py --L-from)
+    logs = []
     for q in a.posq:
         qs = f"{q:g}"
         tot = {L: [] for L in SPLITS}
@@ -189,6 +192,18 @@ def table(a):
         print("          " + "  ".join(f"L={L}: {T[L].mean():.4f}" for L in SPLITS))
         print(f"          best L per frame {best_frame.mean():.4f} ({100 * (best_frame.mean() / sysmin.mean() - 1):+.2f}% "
               f"vs the per-frame min), lower on {(best_frame < sysmin - 1e-9).mean():.0%}")
+        stk = np.stack([T[L] for L in SPLITS], 1)
+        inner = [i for i, L in enumerate(SPLITS) if 0 < L < 64]
+        arg, arg_in = np.argmin(stk, 1), np.argmin(stk[:, inner], 1)
+        for f, i, j in zip(files, arg, arg_in):
+            best_L[f][qs] = int(SPLITS[i])
+            best_L[f][qs + "_interior"] = int(SPLITS[inner[j]])   # the best split with both parts (the real-stream check)
+        logs.append(math.log(best_frame.mean() / sysmin.mean()))
+    # the pre-registered criterion 1 (ANA-0024 4.22): the geometric mean of the 5 rates' ratios, posQ 4 / 8 counted as 1
+    n_rates = 5
+    print(f"  5-rate ratio (geometric mean, the rates not measured here counted as 1): "
+          f"{100 * (math.exp(sum(logs) / n_rates) - 1):+.2f}%")
+    (OUT / f"best_L_{a.run}_s{a.stride}.json").write_text(json.dumps(best_L, indent=1))
 
 
 def main():

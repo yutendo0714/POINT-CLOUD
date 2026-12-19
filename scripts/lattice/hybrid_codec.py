@@ -72,6 +72,29 @@ def side_sensor(side: dict) -> dict:
                 c=np.asarray(side["c"], dtype=np.float64), rot=0.0, valid=True)
 
 
+def base_row(a, model, kw, fb, coder, wrap, b, side_all, side_state, vin, q, fr, rows):
+    """The current system's parts in real bytes on the same frame and rate: the lattice alone (the whole frame, the
+    same container and encoder settings; encode only - the full-frame codec is checked elsewhere) and the octree alone
+    (all voxels, decoded and checked), the octree charged the same side information as the hybrid (the lattice
+    header; side_state = the decoder's side information from the hybrid's lattice part, which carries every laser's
+    cones and the motion exactly as the full-frame header does)."""
+    t0 = time.perf_counter()
+    s_full, se = codec.encode(model, kw, b, q, fb, free=a.free, device=a.device, side_all=side_all)
+    enc_full = time.perf_counter() - t0
+    wrap.posq = float(q)
+    wrap.sensor = side_sensor(side_state)
+    s_oct, _ = coder.compress(vin.astype(np.float32), return_metadata=True)
+    dec_o, _ = coder.decompress(s_oct)
+    dec_o = np.unique(np.round(np.asarray(dec_o)).astype(np.int64), axis=0)
+    oct_ok = dec_o.shape == vin.shape and bool((dec_o == vin).all())
+    n = len(b["p"])
+    r = dict(run=a.run, frame=fr, seq=a.seq, posq=q, L="base", n=n, lattice_alone_bpp=8.0 * len(s_full) / n,
+             octree_alone_bpp=8.0 * (len(s_oct) + se["header_bytes"]) / n, octree_alone_ok=oct_ok,
+             lat_header_bytes=se["header_bytes"], enc_lat_full_s=enc_full, free=a.free)
+    rows.append(r)
+    print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}), flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="EXP-0254")
@@ -84,6 +107,11 @@ def main():
     ap.add_argument("--cone-max-mm", type=float, default=512.0)
     ap.add_argument("--kw", default='{"lat_edge":true,"hdr_table":"kitti_hdl64_h026"}')
     ap.add_argument("--free", action="store_true")
+    ap.add_argument("--interior", action="store_true",
+                    help="with --L-from: where the choice is L = 0 / 64 (one part only), the best split with both parts")
+    ap.add_argument("--baselines", action="store_true",
+                    help="also the current system's real bytes per frame and rate: the octree alone (all voxels + the "
+                         "same side information) and the lattice alone (the whole frame, the same encoder settings)")
     ap.add_argument("--device", default=None)
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
@@ -108,7 +136,13 @@ def main():
             idx = [np.where(laser == k)[0] for k in range(K)]
             side_all = {k_: np.array([b[k_].numpy()[ix[0]] for ix in idx]) for k_ in ("th0", "a", "c")}
             vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
-            Ls = a.L if a.L else [int(Lmap[f][f"{q:g}"])]
+            if a.L:
+                Ls = a.L
+            else:
+                Ls = [int(Lmap[f][f"{q:g}"])]
+                if Ls[0] in (0, K) and a.interior:
+                    Ls = [int(Lmap[f][f"{q:g}_interior"])]
+            side_state = None
             for L in Ls:
                 assert 0 < L < K, "the hybrid needs both parts (L = 0 / 64 are the octree / lattice alone)"
                 keep = b["laser"] < L
@@ -123,6 +157,7 @@ def main():
                 s_lat, se = codec.encode(model, kw, bt, q, fb, free=a.free, device=a.device, side_all=side_all)
                 enc_lat = time.perf_counter() - t0
                 vox_l, sd = codec.decode(model, kw, s_lat, fb, device=a.device)
+                side_state = sd["side"]
                 v_l_in = np.round((bt["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64)
                 u_dec, u_in = np.unique(vox_l, axis=0), np.unique(v_l_in, axis=0)   # the set (free: duplicates may move)
                 lat_ok = vox_l.shape == v_l_in.shape and u_dec.shape == u_in.shape and bool((u_dec == u_in).all())
@@ -156,6 +191,9 @@ def main():
                 rows.append(r)
                 print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}), flush=True)
                 Path(ROOT / a.out).parent.mkdir(parents=True, exist_ok=True)
+                Path(ROOT / a.out).write_text(json.dumps(rows, indent=1))
+            if a.baselines and side_state is not None:
+                base_row(a, model, kw, fb, coder, wrap, b, side_all, side_state, vin, q, fr, rows)
                 Path(ROOT / a.out).write_text(json.dumps(rows, indent=1))
 
 
