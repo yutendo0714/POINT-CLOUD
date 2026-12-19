@@ -33,9 +33,6 @@ EXP-0242 lattice configs/lattice/EXP-0242_lattice_test_combo_temporal_rows_rowke
 # take ~9-10 h each on the shared GPU, so 0239 / 0240 are not measured before ~3:00 tomorrow either way), and if HB-181
 # wins on dev the tiled finals would be trained with messages - its answer comes ~12 h earlier at no cost to the round
 EXP-0249 lattice configs/lattice/EXP-0249_lattice_dev_messages.yaml
-# 2026-12-19 12:00: HB-189 (bottom-first laser order, 0238 + laser_flip) right after 0249, before the tiled finals:
-# like 0249 it would change the finals if adopted (criterion in docs/experiments/EXP-0252_dev_bottom_first.md)
-EXP-0252 lattice configs/lattice/EXP-0252_lattice_dev_bottom_first.yaml
 EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
 EXP-0240 lattice configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
 # the KITTI-360 estimates of the four finals and the tables (waits for the checkpoints)
@@ -49,6 +46,10 @@ EXP-0246 lattice configs/lattice/EXP-0246_lattice_dev_grid_smoothed.yaml
 EXP-0243 lattice configs/lattice/EXP-0243_lattice_nusc_inter.yaml
 # HB-154: the fast inter lattice on nuScenes (val), pair 0230
 EXP-0245 lattice configs/lattice/EXP-0245_lattice_nusc_fast_inter.yaml
+# 2026-12-19 12:05: HB-189 (bottom-first laser order, 0238 + laser_flip). The first pass calibrated by 0238's bits
+# gives -0.26 / -0.41% (q16 / q64), and that mapping overstates measured row effects ~3x (band loss, chain-only
+# control 0218): about -0.1% expected, so it runs after the finals and the controls, not before 0239 / 0240
+EXP-0252 lattice configs/lattice/EXP-0252_lattice_dev_bottom_first.yaml
 # 2026-12-19 1:30: HB-175 after the finals - on top of the adopted HB-176 edge mode the untrained offsets lose
 # (+0.08 / +0.24 / +0.30%), so the finals do not wait for it; the retrained test still runs
 EXP-0247 lattice configs/lattice/EXP-0247_lattice_dev_fast_intra_heads.yaml

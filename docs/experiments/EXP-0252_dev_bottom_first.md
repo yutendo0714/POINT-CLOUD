@@ -4,7 +4,7 @@
 - マイルストーン / ブランチ: m5/graph-principle
 - wandb: run 名は実験 ID（EXP-0252）
 - 出力: `outputs/runs/EXP-0252/`
-- 状態: キュー（`scripts/exp/jobs_2026-12-17.txt`: 0249 の後、タイルの最後の構成 0239 / 0240 の前）
+- 状態: キュー（`scripts/exp/jobs_2026-12-17.txt`: nuScenes のフレーム間 0243 / 0245 の後、0247 の前）。12 時に 0249 の直後へ入れたが、学習したモデルで較正した見積もり（下記）が約 −0.1% だったので、12 時 5 分に最後の構成と対照の後へ下げた
 - 関連: [07_hypothesis_bank](../research/07_hypothesis_bank.md) の HB-189、[EXP-0231-0238](EXP-0231-0238_dev_controls_rowkey.md)（対の 0238）、[EXP-0249](EXP-0249_dev_messages.md)（同じ 0238 の上の別の変更）、[ANA-0024](../analysis/ANA-0024_review_2026-12-17.md) の 4.17 節
 
 ## 目的・仮説
@@ -19,6 +19,10 @@
   - レーザーごと: 最初のレーザー（今の 0 番）が −45 / −54%（行を得る）、上の 4〜31 番は +2.7〜4.6%（上からの方が合う）、下の 48〜62 番は −1〜−4%、最後の 63 番は +48%（行を失うが、小さい値）。
   - 帯 8 のタイル（F2 / F4）: 帯の頭の損はどちらの向きでもほぼ同じ（+6.17% 対 +6.13%）。タイルの構成でも得は同じくらい（−0.81 / −1.35%）。
 - 代理の値は、近傍の中から最良のものを知っている場合の誤差なので、楽観的。実際のモデルは、どの近傍が正しいかを確率で持つ。答えは学習で出す。
+- **学習したモデルで較正した見積もり**（[order_dir_calibrated.py](../../scripts/analysis/order_dir_calibrated.py)、同じ 21 フレーム）: 偶数のフレームで、上からの代理の値の区分（と鎖の頭かどうか）ごとに 0238 の距離のビットの平均を当てはめた。奇数のフレームで、その写像を別の辺の組の代理の値に当てた。
+  - 下から: タイルなし −0.26% / −0.41%（q 16 / 64）、帯 8 −0.29% / −0.45%。
+  - この写像の確かめ: 帯の損は写像で +2.67 / +3.90%、学習で測った値は +0.55〜1.29%（0217 対 0214）。上の行をすべてなくすと写像で +19.9 / +29.5%、学習した対照（0218）では +5.5 / +8.2%。写像は行の効きを約 3〜3.5 倍に見積もる（学習したモデルは、なくした行を鎖の外挿などで補う）。
+  - 同じ倍率で割ると、下からの得は **約 −0.1%**。判断の基準の「効かない」の側に入る見込み。最後の構成を待たせる理由はないので、キューの後ろへ下げた。見込みが小さくても、復号の向きという原理の問いへの答えになるので、学習はする（判断の基準は変えない）。
 
 ### 判断の基準（結果を見る前に決めた、2026-12-19 12 時）
 `python scripts/analysis/compare_lattice_runs.py --ref EXP-0238 --runs EXP-0252`（08 の 408 フレーム、5 率）で:
@@ -38,6 +42,7 @@
 ## 実行コマンド
 ```bash
 python scripts/analysis/order_dir_firstpass.py --stride 200 --out outputs/runs/ANA-0024/order_dir.json   # 最初の一回
+python scripts/analysis/order_dir_calibrated.py --stride 200 --out outputs/runs/ANA-0024/order_dir_calibrated.json   # 0238 で較正
 bash scripts/exp/queue_file.sh scripts/exp/jobs_2026-12-17.txt      # セッション pcc-queue9
 python scripts/analysis/compare_lattice_runs.py --ref EXP-0238 --runs EXP-0252 --out outputs/runs/EXP-0252/compare_0238.json
 ```
