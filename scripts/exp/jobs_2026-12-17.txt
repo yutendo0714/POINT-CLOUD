@@ -33,6 +33,9 @@ EXP-0242 lattice configs/lattice/EXP-0242_lattice_test_combo_temporal_rows_rowke
 # take ~9-10 h each on the shared GPU, so 0239 / 0240 are not measured before ~3:00 tomorrow either way), and if HB-181
 # wins on dev the tiled finals would be trained with messages - its answer comes ~12 h earlier at no cost to the round
 EXP-0249 lattice configs/lattice/EXP-0249_lattice_dev_messages.yaml
+# 2026-12-19 12:00: HB-189 (bottom-first laser order, 0238 + laser_flip) right after 0249, before the tiled finals:
+# like 0249 it would change the finals if adopted (criterion in docs/experiments/EXP-0252_dev_bottom_first.md)
+EXP-0252 lattice configs/lattice/EXP-0252_lattice_dev_bottom_first.yaml
 EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
 EXP-0240 lattice configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
 # the KITTI-360 estimates of the four finals and the tables (waits for the checkpoints)

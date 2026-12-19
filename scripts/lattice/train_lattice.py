@@ -126,6 +126,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
         ctx_kw["stagger"] = float(mcfg["stagger"])
     if int(mcfg.get("laser_keep", 1)) > 1:               # HB-163: a sparser sensor (every k-th laser; data only)
         ctx_kw["laser_keep"] = int(mcfg["laser_keep"])
+    if mcfg.get("laser_flip"):                           # HB-189: bottom-first (the lasers renumbered; data only)
+        ctx_kw["laser_flip"] = True
     if mcfg.get("row_reach") is not None:                # HB-167: rows-above slots at most this far ahead (lead)
         ctx_kw["row_reach"] = int(mcfg["row_reach"])
     if str(mcfg.get("fb_base", "")) == "geo":             # 2026-12-15: the neighbours' own errors, no base model
@@ -235,7 +237,7 @@ def frames_for(files: list[str], ctx_kw: dict):
         assert int(ctx_kw.get("temporal_scans", 1)) == 1, "nuScenes: one previous sweep"
         return NuScenesLatticeFrames(files, temporal=ctx_kw.get("temporal", 0) > 0)       # HB-154: previous sweep
     return LatticeFrames(files, temporal=ctx_kw.get("temporal", 0) > 0, scans=int(ctx_kw.get("temporal_scans", 1)),
-                         laser_keep=int(ctx_kw.get("laser_keep", 1)))
+                         laser_keep=int(ctx_kw.get("laser_keep", 1)), laser_flip=bool(ctx_kw.get("laser_flip", False)))
 
 
 @torch.no_grad()

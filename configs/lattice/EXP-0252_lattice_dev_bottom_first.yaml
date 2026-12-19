@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0238_lattice_dev_rowkey_decoded.yaml
+exp_id: EXP-0252
+description: "HB-189 (2026-12-19): decode the lasers bottom-first. The raster order starts at the top laser (far objects, no vertical context) and every laser's vertical edges go to the lasers above; here the lasers are renumbered from the lowest (LatticeFrames(laser_flip)), so the first laser is the road a few metres away and the rows-above windows are the lasers physically below (objects grow from their ground contact instead of meeting their top edge first). Everything else as EXP-0238 (same seed, data order and budget). First pass (scripts/analysis/order_dir_firstpass.py, 08, 21 frames, best match of the chain and the rows): -0.8% / -1.3% (q16 / q64), steps -2.9 / -4.2%, vegetation -2.1 / -3.1%; the band loss is the same both ways. Dev: trained on 00-07, 09, 10, evaluated on 08 every 10th scan; compared with 0238 per frame."
+tags: [HB-189, lattice, order, dev-protocol]
+model:
+  laser_flip: true

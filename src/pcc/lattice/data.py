@@ -97,7 +97,8 @@ class LatticeFrames(torch.utils.data.Dataset):
     decoded at the same posQ) and the per-frame relative pose "T", this scan's motion "mF", cones "ca" / "cc" and the
     laser start azimuths "th0F" (to place the previous points on this scan's lasers)."""
 
-    def __init__(self, files: list[str], temporal: bool = False, scans: int = 1, laser_keep: int = 1):
+    def __init__(self, files: list[str], temporal: bool = False, scans: int = 1, laser_keep: int = 1,
+                 laser_flip: bool = False):
         self.files = files
         self.temporal = temporal
         self.scans = int(scans)          # HB-168 (2026-12-17): 2 = also the scan before the previous one (pp2, T2)
@@ -106,6 +107,11 @@ class LatticeFrames(torch.utils.data.Dataset):
         # information are unchanged (intra only)
         self.laser_keep = int(laser_keep)
         assert self.laser_keep == 1 or not temporal, "laser_keep: intra only"
+        # HB-189 (2026-12-19): decode the lasers bottom-first - renumber laser -> (L - 1) - laser (L lasers in the
+        # frame's table, after laser_keep) and reorder the points by the new number, each laser's firing order kept.
+        # The raster order then starts at the lowest laser and the "rows above" are the lasers physically below.
+        self.laser_flip = bool(laser_flip)
+        assert not (self.laser_flip and temporal), "laser_flip: intra only"
         self._cache: dict[str, dict] = {}
 
     def sensor(self, path: str):
@@ -128,6 +134,13 @@ class LatticeFrames(torch.utils.data.Dataset):
             sel = d["laser"] % self.laser_keep == 0
             d = {k: v[sel] for k, v in d.items()}
             d["laser"] = d["laser"] // self.laser_keep
+        if self.laser_flip:
+            L = 64 // self.laser_keep                            # KITTI HDL-64E (the table has spare NaN rows)
+            assert d["laser"].max() < L, "laser_flip: a laser beyond the 64"
+            lf = (L - 1) - d["laser"]
+            order = np.lexsort((np.arange(len(lf)), lf))          # by the new number; the firing order kept
+            d = {k: v[order] for k, v in d.items()}
+            d["laser"] = lf[order]
         if self.temporal:
             T = rel_pose(f)
             prev = Path(f).with_name(f"{int(Path(f).stem) - 1:06d}.bin")
