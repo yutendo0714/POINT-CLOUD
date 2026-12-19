@@ -10,30 +10,46 @@
 #      with messages) on every 1000th of 11-21 (<= 2 per sequence, ~22 frames) on the CPU, 3 shards each - their real /
 #      estimate ratio per frame has a standard deviation of 0.01-0.03% (ANA-0024 4.8), ~22 frames carry it within 0.01%;
 #   4. the tables (final_tables.py --round 1220 --real, the ratio from each run's real_final.json).
-# Waits for the four checkpoints and test evaluations (the queue has no dependencies). Outside the queue.
+# Waits for the four checkpoints and test evaluations (the queue has no dependencies); the untiled finals' CPU real bytes
+# start as each checkpoint appears. Outside the queue.
 set -e
 cd /workspace/POINT-CLOUD
 source env/activate.sh
 export OMP_NUM_THREADS=1
 KW='{"lat_edge":true,"hdr_table":"kitti_hdl64_h026"}'
-for r in EXP-0257 EXP-0258 EXP-0259 EXP-0260; do
-  while [ ! -f outputs/runs/$r/eval_final.json ] || [ ! -f outputs/runs/$r/ckpt_final.pt ]; do sleep 300; done
-done
-# 2. steps + compact header per frame (CPU, in the background while the GPU evaluates)
-( CUDA_VISIBLE_DEVICES= nice -n 19 python scripts/analysis/steps_header_frames.py --set test --h-off 0.026 --table kitti_hdl64_h026 \
-  && CUDA_VISIBLE_DEVICES= nice -n 19 python scripts/analysis/steps_header_frames.py --set kitti360 --h-off 0.026 --table kitti_hdl64_h026 ) \
-  > outputs/logs/analysis/steps_header_1220.log 2>&1 &
-pid_steps=$!
-# 3a. the untiled finals' real bytes on the CPU (3 shards each, in the background)
+ready() { [ -f outputs/runs/$1/eval_final.json ] && [ -f outputs/runs/$1/ckpt_final.pt ]; }
+# 2. steps + compact header per frame (CPU; data only, so precomputed outside this job when the files exist -
+#    2026-12-19 20:08, session pcc-ana-steps1220)
+STEPS=outputs/runs/ANA-steps-graph
+pid_steps=
+if [ ! -f $STEPS/steps_h0.026_kitti_hdl64_h026_test.json ] || [ ! -f $STEPS/steps_h0.026_kitti_hdl64_h026_kitti360.json ]; then
+  while tmux has-session -t pcc-ana-steps1220 2>/dev/null; do sleep 60; done
+fi
+if [ ! -f $STEPS/steps_h0.026_kitti_hdl64_h026_test.json ] || [ ! -f $STEPS/steps_h0.026_kitti_hdl64_h026_kitti360.json ]; then
+  ( CUDA_VISIBLE_DEVICES= nice -n 19 python scripts/analysis/steps_header_frames.py --set test --h-off 0.026 --table kitti_hdl64_h026 \
+    && CUDA_VISIBLE_DEVICES= nice -n 19 python scripts/analysis/steps_header_frames.py --set kitti360 --h-off 0.026 --table kitti_hdl64_h026 ) \
+    > outputs/logs/analysis/steps_header_1220.log 2>&1 &
+  pid_steps=$!
+fi
+# 3a. the untiled finals' real bytes on the CPU (3 shards each, in the background), each as soon as its checkpoint is there:
+#     the queue trains the untiled finals first (0257, 0259, then the tiled 0258, 0260), so the slow CPU measurement
+#     overlaps the tiled trainings and only the tiled GPU measurement is left at the end (2026-12-19 20:10)
 CPU_SHARDS=("11 12 13 14" "15 16 17 18" "19 20 21")
-cpids=()
-for r in EXP-0257 EXP-0259; do
+cpu_real() {
+  local r=$1 i pids=()
+  while ! ready $r; do sleep 300; done
   for i in 0 1 2; do
     CUDA_VISIBLE_DEVICES= nice -n 19 python scripts/lattice/real_codec.py --run $r --seqs ${CPU_SHARDS[$i]} --stride 1000 --frames 2 \
       --posq 4 8 16 32 64 --device cpu --free --decode-first 1 --kw "$KW" --out outputs/runs/$r/real_final_s$i.json \
       > outputs/runs/$r/real_final_s$i.log 2>&1 &
-    cpids+=($!)
+    pids+=($!)
   done
+  for p in "${pids[@]}"; do wait $p; done
+}
+( cpu_real EXP-0257; cpu_real EXP-0259 ) &
+pid_cpu=$!
+for r in EXP-0257 EXP-0258 EXP-0259 EXP-0260; do
+  while ! ready $r; do sleep 300; done
 done
 # 1. KITTI-360 (GPU)
 for c in EXP-0257_lattice_test_f1_msg_hoff EXP-0258_lattice_test_f2_msg_hoff EXP-0259_lattice_test_f3_msg_hoff \
@@ -54,8 +70,8 @@ for r in EXP-0258 EXP-0260; do
   done
   for p in "${gpids[@]}"; do wait $p; done
 done
-for p in "${cpids[@]}"; do wait $p; done
-wait $pid_steps
+wait $pid_cpu
+[ -n "$pid_steps" ] && wait $pid_steps
 for r in EXP-0257 EXP-0258 EXP-0259 EXP-0260; do
   python - "$r" <<'PY'
 import json, sys
