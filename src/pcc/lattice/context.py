@@ -509,6 +509,11 @@ def build_context(b: dict, posq: float, prev: int = 4,
                 th_h = th_h - torch.atan2(hk, torch.sqrt((qh[:, 0] ** 2 + qh[:, 1] ** 2 - hk * hk).clamp_min(1e-6)))
             ho = torch.round(wrap_pi(th_h - nom) / Dh) * Dh
             th_pred = torch.where(is_head, nom + ho, th_pred)
+    if "th_pred_ovr" in b:
+        # HB-203 (2026-12-20, estimate only): predicted azimuths from outside, NaN = the computed one - the octree-first
+        # hybrid's context-only returns enter the slots but not the lattice returns' phase (taken from their own rows)
+        ov = T_(b["th_pred_ovr"].to(dev).to(th_pred.dtype))
+        th_pred = torch.where(torch.isfinite(ov), ov, th_pred)
     # HB-174 (2026-12-18): each return's smoothed azimuth, the Kalman posterior = its prior th_pred updated with its own
     # decoded azimuth (decodable). At coarse posQ a voxel centre's azimuth is blurred (6.4 cm at 10 m = 0.37 deg, four
     # firing steps), so ranks of decoded azimuths misplace the rows-above window's centre (the true straddling pair of
