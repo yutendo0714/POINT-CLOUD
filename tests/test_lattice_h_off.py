@@ -245,7 +245,8 @@ def test_codec_roundtrip_inter_tiles_messages_with_offsets():
             ctx = build_context(b, posq, **kwt)
             model(with_messages(ctx, model))
             est = float(model.last_parts[0].sum())
-        # inter: the coder and the training path's estimate differ by an existing inter-only offset (this random-weight
-        # crop: +0.8% with messages, +2.0% without them or the offsets; intra -0.13%; trained inter models' real /
-        # estimate +0.3..0.5%, ANA-0024 4.8) - only a gross mismatch fails here
+        # inter on a laser crop: the codec's frame state has only the kept lasers' cones, so it places the previous
+        # scan's points of all 64 lasers on them, while the training path assigns them among the frame's 64 cones -
+        # the coder's bits are higher on such crops (here +0.8%; the trained 0237 on 12 lasers +2.5..4.0%, on an
+        # all-laser crop +0.06..0.30%, 2026-12-19). Only a gross mismatch fails here
         assert abs(st["est_bits"]["range"] / est - 1) < 0.05, (posq, st["est_bits"]["range"], est)
