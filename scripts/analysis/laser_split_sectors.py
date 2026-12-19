@@ -164,6 +164,13 @@ def octree_side(a):
     (OUT / f"sec_octree_{tag}_s{a.stride}.json").write_text(json.dumps(rows))
 
 
+OCT_FRAMING = [0.0]          # bytes of the octree stream's container (ANA-0024 4.22: 300 for the decision); --oct-framing
+
+
+def framing_bits(Ls) -> float:
+    return 8.0 * OCT_FRAMING[0] if any(L < 64 for L in Ls) else 0.0
+
+
 def choose_dp(la: dict, oc: dict, qs: str, n_sec: int, lam: float):
     """The per-sector split with a cost of lam bits per laser whose coder changes at a sector border (the row is
     interrupted: the lattice's context across the gap, the steps): min over {L_s} of sum_s c(s, L_s) +
@@ -202,7 +209,7 @@ def choose_dp(la: dict, oc: dict, qs: str, n_sec: int, lam: float):
                 path.append(int(arg[path[-1]]))
             best = (float(D[jl]), [SPLITS[j] for j in reversed(path)])
     side = 0.0 if n_sec == 1 else 4.0 * n_sec
-    return best[0] + HDR + side, best[1]
+    return best[0] + HDR + side + framing_bits(best[1]), best[1]
 
 
 def choose(la: dict, oc: dict, qs: str, n_sec: int):
@@ -226,7 +233,7 @@ def choose(la: dict, oc: dict, qs: str, n_sec: int):
         tot += best[0]
         Ls.append(best[1])
     side = 0.0 if n_sec == 1 else 4.0 * n_sec
-    return tot + HDR + side, Ls
+    return tot + HDR + side + framing_bits(Ls), Ls
 
 
 def table(a):
@@ -239,7 +246,7 @@ def table(a):
     for q in a.posq:
         qs = f"{q:g}"
         n = np.array([lat[f]["n"] for f in files], dtype=np.float64)
-        L0 = np.array([(np.sum(octr[f]["bits"][qs]["0"]) + HDR) for f in files]) / n
+        L0 = np.array([(np.sum(octr[f]["bits"][qs]["0"]) + HDR + 8.0 * OCT_FRAMING[0]) for f in files]) / n
         L64 = np.array([(np.sum(lat[f]["bits"][qs]) + lat[f]["steps"]["64"] + HDR) for f in files]) / n
         sysmin = np.minimum(L0, L64)
         line = f"  posQ {qs:>2}: octree only {L0.mean():.4f}, lattice only {L64.mean():.4f}, min {sysmin.mean():.4f}"
@@ -300,7 +307,7 @@ def exact(a):
                         dec["lat"] = dec["steps"] = 0.0
                     dec["oct"] = octree_bits(om, p[~keep], sensor, q, False) if (~keep).sum() > 0 else 0.0
                 side = 0.0 if ns == 1 else 4.0 * ns
-                dec["bpp"] = (dec["lat"] + dec["steps"] + dec["oct"] + HDR + side) / len(laser)
+                dec["bpp"] = (dec["lat"] + dec["steps"] + dec["oct"] + HDR + side + framing_bits(Ls)) / len(laser)
                 dec["Ls"] = Ls
                 dec["est_bpp"] = choice[f][f"{qs}_{ns}"]["bpp"]          # the decomposed estimate (borders ignored)
                 row[f"{qs}_{ns}"] = dec
@@ -396,7 +403,10 @@ def main():
     ap.add_argument("--every", type=int, default=1, help="exact: every n-th frame of the table's")
     ap.add_argument("--lam", type=float, default=0.0, help="table: bits per interrupted row at a sector border (DP)")
     ap.add_argument("--tag", default="", help="suffix of the choice / exact files (e.g. _lam45)")
+    ap.add_argument("--oct-framing", type=float, default=0.0,
+                    help="table / exact: bytes added once when any sector has an octree part (300 for the decision)")
     a = ap.parse_args()
+    OCT_FRAMING[0] = a.oct_framing
     {"lattice": lattice_side, "octree": octree_side, "table": table, "exact": exact, "segsteps": segsteps}[a.what](a)
 
 
