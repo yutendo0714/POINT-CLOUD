@@ -34,12 +34,15 @@ from pcc.lattice.data import LatticeFrames  # noqa: E402
 ROWS = ((1, range(-6, 6)), (2, range(-4, 4)), (3, range(-2, 2)))
 
 
-def best_rows(laser, u, r, sign):
-    """Per point, the smallest |r_nb - r| over the row windows on one side (sign +1: the lasers above, l - o; -1: below)."""
+def best_rows(laser, u, r, sign, band=0):
+    """Per point, the smallest |r_nb - r| over the row windows on one side (sign +1: the lasers above, l - o; -1: below).
+    band > 0: only rows within the target's band of `band` consecutive lasers (the tiled configurations)."""
     best = np.full(len(r), np.inf)
     for l_ in np.unique(laser):
         s = np.where(laser == l_)[0]
         for o, offs in ROWS:
+            if band and (l_ - sign * o) // band != l_ // band:
+                continue
             sa = np.where(laser == l_ - sign * o)[0]
             if len(sa) == 0:
                 continue
@@ -62,7 +65,7 @@ def main():
     lut = np.full(1 << 16, len(GROUPS) - 1, np.int64)
     for g, ids in enumerate(GROUPS.values()):
         lut[ids] = g
-    acc = {k: [] for k in ("kind", "grp", "laser", "r", "chain", "up", "down")}
+    acc = {k: [] for k in ("kind", "grp", "laser", "r", "chain", "up", "down", "upb", "downb")}
     for i in range(len(ds)):
         b = ds[i]
         f = Path(files[i])
@@ -85,8 +88,9 @@ def main():
             ok = (ar - j >= 0) & (laser[idc] == laser)
             chain = np.where(ok, np.minimum(chain, np.abs(r[idc] - r)), chain)
         up, down = best_rows(laser, u, r, +1), best_rows(laser, u, r, -1)
+        upb, downb = best_rows(laser, u, r, +1, band=8), best_rows(laser, u, r, -1, band=8)
         for k, v in (("kind", kind), ("grp", lut[lab]), ("laser", laser), ("r", r), ("chain", chain), ("up", up),
-                     ("down", down)):
+                     ("down", down), ("upb", upb), ("downb", downb)):
             acc[k].append(v)
         print(i, n, flush=True)
     c = {k: np.concatenate(v) for k, v in acc.items()}
@@ -154,6 +158,29 @@ def main():
               f"({d['untiled_bottom'] / d['untiled_top'] - 1:+.2%}); bands of 8 {d['bands_top']:.4f} -> "
               f"{d['bands_bottom']:.4f} ({d['bands_bottom'] / d['bands_top'] - 1:+.2%}); band loss top-first "
               f"{d['band_loss_top']:+.2%}, bottom-first {d['band_loss_bottom']:+.2%}")
+    print(" bands of 8, exact (rows only within the band); per band: top-first / bottom-first proxy sums:")
+    out["bands8_exact"] = {}
+    for q in (16, 64):
+        pr = lambda x: np.log2(1.0 + np.minimum(x, 50.0) * 1000.0 / q)          # noqa: E731
+        pt_b, pb_b = pr(np.minimum(c["chain"], c["upb"])), pr(np.minimum(c["chain"], c["downb"]))
+        pt_u = pr(top)
+        band = c["laser"] // 8
+        per = []
+        for bb in range(8):
+            m = band == bb
+            per.append((float(pt_b[m].sum()), float(pb_b[m].sum())))
+        T, Bt = sum(x for x, _ in per), sum(y for _, y in per)
+        mix = sum(min(x, y) for x, y in per)
+        n_ = len(pt_b)
+        d = dict(untiled_top=float(pt_u.mean()), bands_top=T / n_, bands_bottom=Bt / n_, bands_best_per_band=mix / n_,
+                 per_band=[[x / n_, y / n_] for x, y in per])
+        out["bands8_exact"][str(q)] = d
+        print(f"  q{q}: untiled top-first {d['untiled_top']:.4f}; bands top-first {d['bands_top']:.4f} (band loss "
+              f"{d['bands_top'] / d['untiled_top'] - 1:+.2%}), bottom-first {d['bands_bottom']:.4f} "
+              f"({d['bands_bottom'] / d['bands_top'] - 1:+.2%} vs top-first), the better direction per band "
+              f"{d['bands_best_per_band']:.4f} ({d['bands_best_per_band'] / d['bands_top'] - 1:+.2%})")
+        print("     per band (lasers 8b..8b+7), bottom-first vs top-first: "
+              + " ".join(f"b{bb} {y / x - 1:+.1%}" for bb, (x, y) in enumerate(per)))
     if a.out:
         (ROOT / a.out).parent.mkdir(parents=True, exist_ok=True)
         (ROOT / a.out).write_text(json.dumps(out, indent=1))
