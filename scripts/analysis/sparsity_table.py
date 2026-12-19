@@ -60,6 +60,9 @@ def main():
     ap.add_argument("--steps-only", action="store_true")
     ap.add_argument("--keeps", type=int, nargs="+", default=[1, 2, 4])
     ap.add_argument("--out", default=None)
+    ap.add_argument("--transfer", action="store_true",
+                    help="the 64-laser model 0238 evaluated on the subsets without retraining (eval_keep<k>tr.json, a "
+                         "conservative early look: its rows above are now 2 / 4 lasers apart)")
     a = ap.parse_args()
     files = frames()
     steps = {k: steps_for(k, files) for k in a.keeps}
@@ -72,6 +75,8 @@ def main():
     out = {}
     for k in a.keeps:
         ev = ROOT / "outputs/runs" / RUNS[k] / "eval_final.json"
+        if a.transfer and k > 1:
+            ev = ROOT / "outputs/runs" / RUNS[1] / f"eval_keep{k}tr.json"
         gp = OUT / f"oct1_08_keep{k}.json"
         if not ev.exists() or not gp.exists():
             print(f"keep {k}: missing {ev if not ev.exists() else gp}")
@@ -91,8 +96,9 @@ def main():
             rows[q] = dict(lattice=float(lat.mean()), gpcc=float(gpc.mean()), ratio=float(ratio),
                            frames_lattice_lower=float((lat < gpc).mean()))
         bd = float(np.exp(np.mean(np.log(ratios))) - 1)
-        out[str(k)] = dict(run=RUNS[k], lasers=64 // k, rates=rows, gmean_change=bd)
-        print(f"\n{64 // k} lasers ({RUNS[k]}): lattice / G-PCC octree IDCM 1 on the same points, 08 ({len(files)} frames)")
+        name = RUNS[k] if not (a.transfer and k > 1) else f"{RUNS[1]} without retraining"
+        out[str(k)] = dict(run=name, lasers=64 // k, rates=rows, gmean_change=bd)
+        print(f"\n{64 // k} lasers ({name}): lattice / G-PCC octree IDCM 1 on the same points, 08 ({len(files)} frames)")
         for q in RATES:
             r = rows[q]
             print(f"  posQ {q:>2s}: lattice {r['lattice']:.3f}  G-PCC {r['gpcc']:.3f}  {100 * (r['ratio'] - 1):+.1f}%  "
