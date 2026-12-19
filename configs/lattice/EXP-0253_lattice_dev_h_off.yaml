@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0238_lattice_dev_rowkey_decoded.yaml
+exp_id: EXP-0253
+description: "HB-192 (2026-12-19): the lasers' horizontal emitter offsets. KITTI's HDL-64E points carry the calibration's horizOffsetCorrection: each emitter sits 2.6 cm off the axis (even lasers -, odd +, alternating with the elevation order), so a point's observed azimuth is its firing azimuth + atan(h / rho) and jumps with every range change. Here the step units and th0 come from the firing azimuths, the decoded azimuths (Kalman, rows-above windows) are firing azimuths, and the target ray starts at the emitter (LatticeFrames(h_off), build_context reads b['h']). H = 2.6 cm was chosen by the step cost on sequence 00 (the design value); on 08 the step classes fall 0.4225 -> 0.2928 bpp (-30.7%, LAT3, 10 frames). Everything else as EXP-0238 (same seed, data order and budget). Dev: trained on 00-07, 09, 10, evaluated on 08 every 10th scan; compared with 0238 per frame (model estimate) plus the real encoder's steps."
+tags: [HB-192, lattice, sensor-model, steps, dev-protocol]
+model:
+  h_off: 0.026

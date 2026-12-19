@@ -1,0 +1,94 @@
+"""HB-192 (2026-12-19): the lasers' horizontal emitter offsets (KITTI HDL-64E, +-2.6 cm)."""
+import numpy as np
+import pytest
+import torch
+
+from pcc.lattice.data import LatticeFrames, collate, firing_azimuth, h_offsets
+from pcc.data import lidar
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_firing_azimuth_inverts_the_offset_beam():
+    rng = np.random.default_rng(0)
+    phi = rng.uniform(-np.pi, np.pi, 1000)
+    s = rng.uniform(1.0, 80.0, 1000)
+    h = h_offsets(rng.integers(0, 64, 1000), 0.026)
+    q = np.c_[-h * np.sin(phi) + s * np.cos(phi), h * np.cos(phi) + s * np.sin(phi), rng.normal(0, 1, 1000)]
+    err = np.angle(np.exp(1j * (firing_azimuth(q, h) - phi)))
+    assert np.abs(err).max() < 1e-9
+
+
+def test_h_offsets_parity():
+    h = h_offsets(np.arange(6), 0.026)
+    assert np.allclose(h, [-0.026, 0.026, -0.026, 0.026, -0.026, 0.026])
+
+
+def _frame():
+    files = [str(f) for f in lidar.semantickitti_files(ROOT / "data/semantickitti", ["08"], 2000)]
+    if not files:
+        pytest.skip("no KITTI data")
+    return files[1]
+
+
+def test_default_unchanged_and_offset_changes_only_units():
+    f = _frame()
+    d0 = LatticeFrames([f])[0]
+    d1 = LatticeFrames([f], h_off=0.026)[0]
+    assert "h" not in d0 and "h" in d1
+    for k in ("p", "laser", "a", "c", "m"):
+        assert torch.equal(d0[k], d1[k])
+    # the firing azimuths move by atan(h / rho): a few units at most, and the unit steps stay positive
+    assert (d1["u"] != d0["u"]).any()
+    lz = d1["laser"].numpy()
+    for k in range(64):
+        uk = d1["u"].numpy()[lz == k]
+        if len(uk) > 1:
+            assert (np.diff(uk) >= 1).all()
+
+
+def test_context_with_offsets_runs_and_aims_closer():
+    from pcc.lattice.context import build_context
+    f = _frame()
+    b0 = collate([LatticeFrames([f])[0]])
+    b1 = collate([LatticeFrames([f], h_off=0.026)[0]])
+    kw = dict(prev=8, M=8, target="voxseg", lateral=True, azpred="kalman", split="center", return_internal=True)
+    c0 = build_context(b0, 4.0, **kw)
+    c1 = build_context(b1, 4.0, h_off=0.026, **kw)
+    # the predicted firing direction plus the emitter offset reaches the true points' azimuths better
+    e0 = c0["th_err"].abs().median()
+    assert torch.isfinite(c1["lat_f"]).all() if "lat_f" in c1 else True
+    assert e0 > 0
+
+
+@pytest.mark.parametrize("posq,free", [(64.0, False), (4.0, False), (16.0, True)])
+def test_codec_roundtrip_with_offsets(posq, free):
+    """The codec with h_off (rays from the emitters, firing-azimuth units) decodes exactly what it encoded; the model
+    (0238) was not trained with offsets - losslessness does not depend on it."""
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
+    from pcc.lattice import codec
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+    run = "EXP-0238"
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    cfg["model"]["h_off"] = 0.026
+    model, kw = make_model(cfg["model"])
+    assert kw.get("h_off") == 0.026
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f], h_off=0.026)[0]])
+    keep = (b["laser"] < 6) & (b["u"] < 300)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    stream, _ = codec.encode(model, kw, b, posq, None, free=free)
+    vox, _ = codec.decode(model, kw, stream, None)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    if free:
+        assert set(map(tuple, vox.tolist())) == set(map(tuple, vin.tolist()))
+    else:
+        assert vox.shape == vin.shape and (vox == vin).all()

@@ -83,7 +83,7 @@ def main():
                 from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
                 b = collate([NuScenesLatticeFrames([f])[0]])
             else:
-                b = collate([LatticeFrames([f], temporal=bool(kw.get("temporal")))[0]])
+                b = collate([LatticeFrames([f], temporal=bool(kw.get("temporal")), h_off=float(kw.get("h_off", 0.0)))[0]])
             with torch.no_grad():                                   # the model's estimate on the whole frame
                 ctx_e = build_context(b, q, **kw)
                 if fb is not None:

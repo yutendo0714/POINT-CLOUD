@@ -209,7 +209,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal", temporal_both: int = 0,
                   az_feat: str = "decoded", grid_src: str = "decoded", head_offsets: float = 0.0,
                   head_ground: bool = False, lat_edge: bool = False, units: dict | None = None,
-                  stagger: float = 0.0, laser_keep: int = 1, laser_flip: bool = False) -> dict:
+                  stagger: float = 0.0, laser_keep: int = 1, laser_flip: bool = False, h_off: float = 0.0) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -217,6 +217,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
     laser_keep (HB-163): a data option (LatticeFrames keeps every k-th laser, renumbered); ignored here - the rows are
     the kept lasers' neighbours. laser_flip (HB-189): a data option too (bottom-first: the lasers renumbered from the
     lowest, so the rows "above" are the lasers physically below); ignored here.
+    h_off (HB-192): a data option too (LatticeFrames(h_off): u / th0 from the beams' firing azimuths, b["h"] the
+    point's laser's horizontal emitter offset). With b["h"], the decoded azimuths are the firing azimuths
+    (observed - atan2(h, sqrt(rho^2 - h^2))) and the target ray starts at the emitter, h * (-sin, cos) of its
+    predicted firing azimuth (KITTI's HDL-64E points carry +-2.6 cm offsets).
     order: "raster" (laser by laser, top first) or "interleave2" (EXP-0144: the even lasers first, in raster order,
     then the odd lasers, which see the decoded even rings above *and below*). A row slot is valid only if its point is
     decoded before the target. With "interleave2" a pass indicator is appended to the global features (6 instead of 5).
@@ -340,7 +344,17 @@ def build_context(b: dict, posq: float, prev: int = 4,
     # point in b["unit"] (pcc.lattice.data_nuscenes)
     unit = b["unit"] if "unit" in b else UNIT
     nom = b["th0"] + unit * u                                   # nominal azimuth (side info), unwrapped per laser
-    thd = nom + wrap_pi(torch.atan2(qd[:, 1], qd[:, 0]) - nom)  # decoded azimuth on the laser's branch
+    hk = b.get("h")                                            # HB-192: horizontal emitter offsets (m), or None
+    assert not (h_off and hk is None), "h_off: the batch carries no per-point offsets (LatticeFrames(h_off))"
+    th_obs = torch.atan2(qd[:, 1], qd[:, 0])
+    thd_obs = None
+    if hk is not None:                                         # the decoded firing azimuth
+        # HB-192: the laser's own chain (units, Kalman, ray) runs on firing azimuths; the links between lasers (the
+        # rows-above windows, dphi) keep the observed ones - adjacent lasers have opposite offsets, so returns fired at
+        # the same azimuth are 2h (5.2 cm) apart across the beam, while equal observed azimuths are the nearest points
+        thd_obs = nom + wrap_pi(th_obs - nom)
+        th_obs = th_obs - torch.atan2(hk, torch.sqrt((qd[:, 0] ** 2 + qd[:, 1] ** 2 - hk * hk).clamp_min(1e-6)))
+    thd = nom + wrap_pi(th_obs - nom)                         # decoded azimuth on the laser's branch
     off = thd - unit * u
 
     # decoding order: pass, then laser, then firing index
@@ -488,7 +502,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
         else:
             assert full, "head_offsets (HB-175): the query mode reads b['head_off'] (sent by the codec)"
             qh = undo_motion(b["m"], p, dtp, ttp)
-            ho = torch.round(wrap_pi(torch.atan2(qh[:, 1], qh[:, 0]) - nom) / Dh) * Dh
+            th_h = torch.atan2(qh[:, 1], qh[:, 0])
+            if hk is not None:
+                th_h = th_h - torch.atan2(hk, torch.sqrt((qh[:, 0] ** 2 + qh[:, 1] ** 2 - hk * hk).clamp_min(1e-6)))
+            ho = torch.round(wrap_pi(th_h - nom) / Dh) * Dh
             th_pred = torch.where(is_head, nom + ho, th_pred)
     # HB-174 (2026-12-18): each return's smoothed azimuth, the Kalman posterior = its prior th_pred updated with its own
     # decoded azimuth (decodable). At coarse posQ a voxel centre's azimuth is blurred (6.4 cm at 10 m = 0.37 deg, four
@@ -508,6 +525,18 @@ def build_context(b: dict, posq: float, prev: int = 4,
     d = d / d.norm(dim=1, keepdim=True)
     o = torch.zeros_like(d)
     o[:, 2] = c
+    th_key = th_pred                                           # the target's azimuth for the links between lasers
+    if hk is not None:                                         # HB-192: the beam starts at the emitter
+        h_t = T_(hk)
+        o[:, 0] = -h_t * torch.sin(th_pred)
+        o[:, 1] = h_t * torch.cos(th_pred)
+        assert row_key in ("decoded", "nominal") and az_feat == "decoded" and not grid, \
+            "h_off (HB-192): decoded rows / azimuth features only"
+        # its observed azimuth at the range of the laser's previous decoded return (10 m without one; decodable)
+        jl = (q - 1).clamp_min(0)
+        okl = same(q - 1) & before(jl)
+        rho_l = torch.where(okl, torch.hypot(qd[jl, 0], qd[jl, 1]), torch.full_like(th_pred, 10.0)).clamp_min(0.5)
+        th_key = th_pred + torch.atan2(h_t, torch.sqrt((rho_l * rho_l - h_t * h_t).clamp_min(1e-6)))
     p_t, m_t = T_(p), T_(b["m"])
     dtp_t = None if dtp is None else T_(dtp)
     ttp_t = None if ttp is None else T_(ttp)
@@ -563,7 +592,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
         tile = sec if sec is not None else torch.zeros_like(laser)
         tile_t = T_(tile)
         rk_s, rk_perm = torch.sort(fid.double() * 1e7 + laser.double() * 1e5 + tile.double() * 20.0
-                                   + (ths if row_key == "smoothed" else thd))
+                                   + (ths if row_key == "smoothed" else (thd if thd_obs is None else thd_obs)))
     elif row_key != "nominal":
         raise ValueError(f"row_key {row_key!r}")
     for o_, offs in rows_above:
@@ -584,12 +613,12 @@ def build_context(b: dict, posq: float, prev: int = 4,
                 if xany:                          # opportunistic: the band above's tile at the target's azimuth
                     tt_ = torch.where(brow == bnd_t - 1, sabove_t * (len(b_st) + 1) + brow, tt_)
             j0 = torch.searchsorted(rk_s, fid_t.double() * 1e7 + (laser_t - o_).double() * 1e5 + tt_.double() * 20.0
-                                    + th_pred)
+                                    + th_key)
             Jr = j0[:, None] + _const(offs, dev, j0.dtype)[None, :]          # ranks
             JrC = rk_perm[Jr.clamp(0, N - 1)]                                 # the rows at those ranks
         else:
             assert not stag, "stagger (HB-179): row_key decoded / smoothed"
-            j0 = torch.searchsorted(key, fid_t.double() * 1000.0 + (laser_t - o_).double() * 10.0 + th_pred)
+            j0 = torch.searchsorted(key, fid_t.double() * 1000.0 + (laser_t - o_).double() * 10.0 + th_key)
             Jr = j0[:, None] + _const(offs, dev, j0.dtype)[None, :]
             JrC = Jr.clamp(0, N - 1)
         okr_ = ((Jr >= 0) & (Jr < N) & (fid[JrC] == fid_t[:, None]) & (laser[JrC] == (laser_t - o_)[:, None])
@@ -599,7 +628,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
         idx += list(JrC.unbind(1))
         val += list(okr_.unbind(1))
         kind += [o_] * len(offs)
-    tha = ths if az_feat == "smoothed" else thd                  # HB-174: the slots' azimuths (dphi, U / UL)
+    tha = ths if az_feat == "smoothed" else (thd if thd_obs is None else thd_obs)   # HB-174: the slots' azimuths
     qd_all, thd_all = qd, tha
     if temporal:
         if "prev_pre" in b:                       # the codec: one previous scan, placed once per frame (prev_placement)
@@ -659,7 +688,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
     ez = torch.stack([-d[:, 0] * d[:, 2], -d[:, 1] * d[:, 2], d[:, 0] ** 2 + d[:, 1] ** 2], 1)   # "up" across the ray
     ez = ez / ez.norm(dim=1, keepdim=True).clamp_min(1e-9)
     dele = (perp * ez[:, None, :]).sum(2) / s_nb                   # elevation offset (rad)
-    dphi = wrap_pi(thd_all[nb] - th_pred[:, None])
+    dphi = wrap_pi(thd_all[nb] - th_key[:, None])
 
     # base prediction: LOCO-I median of L (previous firing), U (nearest of the nearest decoded row: |o| = 1, else 2),
     # UL (that row's point nearest to L)

@@ -56,14 +56,35 @@ _POSE_CACHE: dict[str, tuple] = {}
 _EST_CACHE: dict[str, dict] = {}
 
 
-def frame_inputs(path: str, m: np.ndarray, a: np.ndarray, c: np.ndarray) -> dict:
+def h_offsets(laser: np.ndarray, h_off: float) -> np.ndarray:
+    """HB-192: each laser's horizontal emitter offset (m) - KITTI's HDL-64E points carry the calibration's
+    horizOffsetCorrection, +-2.6 cm alternating with the elevation order (odd lasers +, even -; laser 0 = the top one).
+    The original laser index (before laser_keep / laser_flip renumbering)."""
+    return np.where(np.asarray(laser) % 2 == 1, h_off, -h_off).astype(np.float64)
+
+
+def firing_azimuth(q: np.ndarray, h: np.ndarray) -> np.ndarray:
+    """Sensor-frame azimuth of the beam's firing direction for points q (sensor frame) of lasers with horizontal
+    offsets h: a beam from the emitter at h * (-sin phi, cos phi) in direction (cos phi, sin phi) reaches
+    horizontal distance rho at the observed azimuth phi + atan2(h, sqrt(rho^2 - h^2))."""
+    rho2 = q[:, 0] ** 2 + q[:, 1] ** 2
+    return np.arctan2(q[:, 1], q[:, 0]) - np.arctan2(h, np.sqrt(np.maximum(rho2 - h * h, 1e-6)))
+
+
+def frame_inputs(path: str, m: np.ndarray, a: np.ndarray, c: np.ndarray, h_off: float = 0.0) -> dict:
     """Numpy inputs of one scan. u: cumulative 0.09-deg units of each laser's returns (from the true sensor-frame
-    azimuths: the step classes, side information); th0: start azimuth of the point's laser in (-pi, pi]."""
+    azimuths: the step classes, side information); th0: start azimuth of the point's laser in (-pi, pi].
+    h_off (HB-192, 2026-12-19): the lasers' horizontal emitter offset (m, KITTI 0.026); u and th0 then come from the
+    beams' firing azimuths instead of the observed ones, and "h" (per point) is returned for the context's rays."""
     xyz, laser = read_lattice(path)
     K = len(a)
     laser = np.minimum(laser, K - 1)
     q = undo_motion(m, xyz, tproxy(np.arctan2(xyz[:, 1], xyz[:, 0])))
-    th = np.mod(np.arctan2(q[:, 1], q[:, 0]), 2 * np.pi)
+    if h_off:
+        h = h_offsets(laser, h_off)
+        th = np.mod(firing_azimuth(q, h), 2 * np.pi)
+    else:
+        th = np.mod(np.arctan2(q[:, 1], q[:, 0]), 2 * np.pi)
     starts = np.r_[0, np.where(np.diff(laser) != 0)[0] + 1]
     ends = np.r_[starts[1:], len(xyz)]
     u = np.zeros(len(xyz))
@@ -74,8 +95,11 @@ def frame_inputs(path: str, m: np.ndarray, a: np.ndarray, c: np.ndarray) -> dict
         u[s:e] = np.r_[0, np.cumsum(n)]
         th0[s:e] = np.angle(np.exp(1j * tk[0]))
     a_, c_ = np.nan_to_num(a[laser]), np.nan_to_num(c[laser])
-    return dict(p=xyz, laser=laser.astype(np.int64), u=u, th0=th0, m=np.broadcast_to(m, (len(xyz), 6)).copy(),
-                a=a_, c=c_)
+    out = dict(p=xyz, laser=laser.astype(np.int64), u=u, th0=th0, m=np.broadcast_to(m, (len(xyz), 6)).copy(),
+               a=a_, c=c_)
+    if h_off:
+        out["h"] = h
+    return out
 
 
 def full_lattice_only(files: list[str], n_lasers: int = 64) -> list[str]:
@@ -98,8 +122,12 @@ class LatticeFrames(torch.utils.data.Dataset):
     laser start azimuths "th0F" (to place the previous points on this scan's lasers)."""
 
     def __init__(self, files: list[str], temporal: bool = False, scans: int = 1, laser_keep: int = 1,
-                 laser_flip: bool = False):
+                 laser_flip: bool = False, h_off: float = 0.0):
         self.files = files
+        # HB-192 (2026-12-19): the lasers' horizontal emitter offset (m; KITTI HDL-64E 0.026, 0 = off) - see
+        # frame_inputs; intra only for now (the previous scan's placement still uses observed azimuths)
+        self.h_off = float(h_off)
+        assert not (self.h_off and temporal), "h_off: intra only"
         self.temporal = temporal
         self.scans = int(scans)          # HB-168 (2026-12-17): 2 = also the scan before the previous one (pp2, T2)
         # HB-163 (2026-12-19): a sparser sensor from the same scans - only every laser_keep-th laser (by the cone
@@ -129,7 +157,7 @@ class LatticeFrames(torch.utils.data.Dataset):
     def __getitem__(self, i):
         f = self.files[i]
         m, a, c = self.sensor(f)
-        d = frame_inputs(f, m, a, c)
+        d = frame_inputs(f, m, a, c, h_off=self.h_off)
         if self.laser_keep > 1:
             sel = d["laser"] % self.laser_keep == 0
             d = {k: v[sel] for k, v in d.items()}

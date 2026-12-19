@@ -50,6 +50,7 @@ import torch.nn.functional as F
 from pathlib import Path
 from pcc.lattice.context import UNIT, build_context, geo_error, head_range, prev_placement, undo_motion, with_tiling
 from pcc.lattice.model import MSG_G, OFF_MM, log_bin_prob, msg_groups, wrap_pi
+from pcc.lattice.data import h_offsets
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")      # deterministic cuBLAS for the device path
 
@@ -867,7 +868,7 @@ class FrameState:
     """Per-laser arrays of one frame (side information in its float32 form)."""
 
     def __init__(self, posq, counts, th0_q, a_q, c_q, m, u_list, unit: float | None = None, lead: int | None = None,
-                 side_scale: tuple[int, int] = (0, 0)):
+                 side_scale: tuple[int, int] = (0, 0), h_off: float = 0.0):
         """th0_q / a_q / c_q: int16 codes (quant_side); both sides use their dequantised values. unit (nuScenes, ADR-0016,
         stream "LATN"): the azimuth per firing (float32 side information); u is then in firings and the time of every
         return comes from th0 and u (pcc.lattice.data_nuscenes.sweep_time). None: KITTI (0.09-deg units, file azimuth)."""
@@ -924,6 +925,15 @@ class FrameState:
         self.dsorted: dict = {}                                        # (row, chain) -> [buffer, n]: sorted decoded azimuths
         self.head_off_flat = np.full(N, np.nan)                        # HB-175: the chain heads' sent azimuth offsets
         self.msg_flat = np.zeros((N, MSG_G))                           # HB-181: the decoded returns' messages
+        # HB-192 (2026-12-19): the lasers' horizontal emitter offsets (a sensor constant of the model, kw h_off; no side
+        # information): the units are firing azimuths, decoded azimuths are firing azimuths, rays start at the emitter
+        self.h_off = float(h_off)
+        self.h_flat = np.repeat(h_offsets(np.arange(self.K), self.h_off), self.n) if self.h_off else None
+        # the links between lasers (rows-above windows) keep the observed azimuths (as build_context): their own array
+        # with offsets, the same array without; and the decoded horizontal ranges for the targets' observed keys
+        self.thd_obs_flat = np.zeros(N) if self.h_off else self.thd_flat
+        self.thd_obs = [self.thd_obs_flat[s] for s in sl]
+        self.rho_flat = np.zeros(N) if self.h_off else None
 
     def set_sectors(self, S: int, stagger: float = 0.0):
         """HB-151: each laser's returns cut into S azimuth sectors (from the nominal azimuth, as build_context), decoded
@@ -994,9 +1004,11 @@ class FrameState:
         r = k - o
         if self.row_key == "decoded":                            # HB-170
             tsec = None if self.sec is None else np.array([int(self.sec[k][i])])
-            c0 = int(self.dec_c0(r, np.array([self.est_azimuth(k, i)]), tsec)[0])
+            ev = self.key_azimuth_vec(np.array([k]), np.array([i]), np.array([self.est_azimuth(k, i)]))
+            c0 = int(self.dec_c0(r, ev, tsec)[0])
         else:
-            c0 = int(np.searchsorted(self.nom[r], self.est_azimuth(k, i)))
+            ev = self.key_azimuth_vec(np.array([k]), np.array([i]), np.array([self.est_azimuth(k, i)]))
+            c0 = int(np.searchsorted(self.nom[r], ev[0]))
         return max(0, c0 - WIN), min(int(self.n[r]), c0 + self.lead)
 
     def est_azimuth_vec(self, tk: np.ndarray, ti: np.ndarray) -> np.ndarray:
@@ -1019,6 +1031,22 @@ class FrameState:
         out[hh] = self.nom_flat[g[hh]] + ho[hh]
         return out
 
+    def key_azimuth_vec(self, tk: np.ndarray, ti: np.ndarray, est: np.ndarray) -> np.ndarray:
+        """HB-192: the targets' observed azimuths for the rows-above windows - the estimated firing azimuth + the
+        emitter offset's shift at the horizontal range of the laser's previous return in the target's chain (10 m
+        without one), as build_context's th_key. Without offsets: est."""
+        if self.h_flat is None:
+            return est
+        g = self.off[tk] + ti
+        prev = ti > 0
+        if self.sec is not None:
+            prev[prev] = self.sec_flat[g[prev] - 1] == self.sec_flat[g[prev]]
+        rho = np.full(len(tk), 10.0)
+        rho[prev] = self.rho_flat[g[prev] - 1]
+        rho = np.maximum(rho, 0.5)
+        h = self.h_flat[g]
+        return est + np.arctan2(h, np.sqrt(np.maximum(rho * rho - h * h, 1e-6)))
+
     def note_decoded(self, g: np.ndarray):
         """HB-170: keep, per (row, sector chain), the sorted decoded azimuths of its decoded returns (flat indices g just
         decoded, their thd set) - so dec_c0 counts the returns below an azimuth with two binary searches instead of a
@@ -1035,7 +1063,7 @@ class FrameState:
                 cap = len(self.chains[r][s_]) if self.sec is not None else int(self.n[r])
                 buf = self.dsorted[key] = [np.empty(cap), 0]
             a, n_ = buf
-            v = self.thd_flat[gi]
+            v = self.thd_obs_flat[gi]
             if n_ == 0 or v >= a[n_ - 1]:
                 a[n_] = v
             else:
@@ -1055,7 +1083,7 @@ class FrameState:
         shifted by the chain's last decoded deviation (monotone). When a target is ready, the returns around its window
         are decoded, so the count is the rank build_context(row_key="decoded") gives on the local array. With sectors
         the rank within the chain is mapped back to the laser's index."""
-        nom, thd = self.nom[rr], self.thd[rr]
+        nom, thd = self.nom[rr], self.thd_obs[rr]
         if self.sec is None:
             p = int(self.dec[rr])
             corr = float(thd[p - 1] - nom[p - 1]) if p > 0 else 0.0
@@ -1093,6 +1121,9 @@ class FrameState:
         hi = np.zeros(len(tk), dtype=np.int64)
         rv = r[valid]
         c0 = np.zeros(len(rv), dtype=np.int64)
+        if self.h_flat is not None:                              # HB-192: the observed key
+            assert ti is not None, "windows: h_off needs the targets' indices"
+            est = self.key_azimuth_vec(tk, ti, est)
         ev = est[valid]
         tsec = None
         if self.row_key == "decoded" and self.sec is not None:
@@ -1176,7 +1207,14 @@ class FrameState:
         m = torch.from_numpy(np.broadcast_to(self.m, (len(g), 6)).copy())
         q = undo_motion(m, torch.from_numpy(self.cen(self.vt_flat[g])), tt=tt)
         nom = torch.from_numpy(self.nom_flat[g])
-        self.thd_flat[g] = (nom + wrap_pi(torch.atan2(q[:, 1], q[:, 0]) - nom)).numpy()
+        th = torch.atan2(q[:, 1], q[:, 0])
+        if self.h_flat is not None:                    # HB-192: the firing azimuth (as build_context); observed kept
+            self.thd_obs_flat[g] = (nom + wrap_pi(th - nom)).numpy()
+            rho2 = q[:, 0] ** 2 + q[:, 1] ** 2
+            self.rho_flat[g] = torch.sqrt(rho2).numpy()
+            h = torch.from_numpy(self.h_flat[g])
+            th = th - torch.atan2(h, torch.sqrt((rho2 - h * h).clamp_min(1e-6)))
+        self.thd_flat[g] = (nom + wrap_pi(th - nom)).numpy()
 
     def dprev_flat(self, g: np.ndarray, i: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
         """The previous return's lateral correction (vt - vp, clipped to +-1) and its flag, for flat indices g with
@@ -1230,6 +1268,8 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int],
              m=torch.from_numpy(np.broadcast_to(st.m, (M, 6)).copy()),
              geo_res=torch.from_numpy(st.res_flat[g]),           # read only by geo_surprise models (2026-12-15)
              head_off=torch.from_numpy(st.head_off_flat[g]))     # read only by head_offsets models (HB-175)
+    if st.h_flat is not None:                                # HB-192: the emitter offsets of the rows' lasers
+        b["h"] = torch.from_numpy(st.h_flat[g])
     if st.prev_pre is not None:                              # inter: the previous scan, placed once per frame
         b["prev_pre"] = st.prev_pre
     if st.unit is not None:                                  # nuScenes: firing units and side-information times
@@ -1279,7 +1319,11 @@ def head_true_offsets(st: "FrameState", heads, p_true: list[np.ndarray]) -> np.n
     tt = None if st.tt_flat is None else torch.from_numpy(st.tt_flat[g])
     q = undo_motion(m, pt, tt=tt)
     nom = torch.from_numpy(st.nom_flat[g])
-    return wrap_pi(torch.atan2(q[:, 1], q[:, 0]) - nom).numpy()
+    th = torch.atan2(q[:, 1], q[:, 0])
+    if st.h_flat is not None:                                  # HB-192: the firing azimuth
+        h = torch.from_numpy(st.h_flat[g])
+        th = th - torch.atan2(h, torch.sqrt((q[:, 0] ** 2 + q[:, 1] ** 2 - h * h).clamp_min(1e-6)))
+    return wrap_pi(th - nom).numpy()
 
 
 def code_head_offsets(cd, st: "FrameState", heads, kv: np.ndarray | None) -> np.ndarray:
@@ -1982,6 +2026,9 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
     u_list = [b["u"].numpy()[ix].astype(np.int64) for ix in idx]
     unit = float(b["unit"].numpy()[0]) if "unit" in b else None       # nuScenes (ADR-0016): stream LATN
     ka, kc = side_scales(a, c)
+    assert not (kw.get("h_off") and (kw.get("units") or kw.get("temporal"))), "h_off (HB-192): intra, data units only"
+    if kw.get("h_off"):
+        assert "h" in b, "h_off: the frame must come from LatticeFrames(h_off) (units from the firing azimuths)"
     if kw.get("units") and unit is None:       # HB-177: the encoder's units (KITTI; nuScenes sends firing units)
         u_true = u_list
         u_list = choose_units(p, idx, m, counts, start_units(quant_side(th0, a, c, ka, kc)[0]), kw["units"], posq,
@@ -1989,7 +2036,8 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
         stats_units = dict(units_changed=int(sum(int((x != y).sum()) for x, y in zip(u_list, u_true))))
     else:
         stats_units = {}
-    st = FrameState(posq, counts, *quant_side(th0, a, c, ka, kc), m, u_list, unit=unit, lead=lead, side_scale=(ka, kc))
+    st = FrameState(posq, counts, *quant_side(th0, a, c, ka, kc), m, u_list, unit=unit, lead=lead, side_scale=(ka, kc),
+                    h_off=float(kw.get("h_off", 0.0)))
     # step classes: LAT3 (cross-laser beat) unless LAT2's contexts are cheaper on this frame (2 of 20 dev frames, many
     # gaps); the magic tells the decoder which - no extra bits. nuScenes: firing units, no beat - LAT2 only
     a0 = start_units(st.codes[0])
@@ -2116,7 +2164,8 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
         u_list = code_steps_mask(cd, None, counts, mask_offsets(th0d, float(np.float32(unit))))
     else:
         u_list = code_steps_xl(cd, None, counts, start_units(arrs[0])) if lat3 else code_steps(cd, None, counts)
-    st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit, lead=lead, side_scale=(sc_ & 15, sc_ >> 4))
+    st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit, lead=lead, side_scale=(sc_ & 15, sc_ >> 4),
+                    h_off=float(kw.get("h_off", 0.0)))
     if kw.get("head_offsets"):                 # HB-175: the chain heads' azimuth offsets, after the steps
         heads = head_index(st, int(kw.get("sectors", 0) or 0))
         set_head_offsets(st, heads, code_head_offsets(cd, st, heads, None),
