@@ -125,6 +125,44 @@ def octree_side(a):
     (OUT / f"octree_{tag}_s{a.stride}.json").write_text(json.dumps(rows))
 
 
+def elic_side(a):
+    """The octree part by a dev-protocol ELiC (trained from scratch on 00-07, 09, 10, e.g. EXP-0164 = ELiC + cone):
+    a clean check of the split's direction (AnyPcc's weights all saw 08)."""
+    import yaml
+    from pcc.data.lidar import quantize
+    from pcc.lattice.data import read_lattice, sensor_for
+    from pcc.models.factory import build_model
+    run_dir = ROOT / "outputs/runs" / a.elic_run
+    cfg = yaml.safe_load((run_dir / "config.yaml").read_text())
+    model = build_model(cfg["model"])
+    model.load_state_dict(torch.load(run_dir / "model_final.pt", map_location="cpu"))
+    model = model.cuda().eval()
+    use_sensor = bool(cfg.get("data", {}).get("sensor"))
+    files = files_for(a.stride)
+    rows = []
+    with torch.no_grad():
+        for i, f in enumerate(files):
+            xyz, laser = read_lattice(f)
+            kw = dict(sensor=sensor_for(f)) if use_sensor else {}
+            row = dict(file=f, n=int(len(xyz)), bits={})
+            for q in a.posq:
+                r = {}
+                for L in SPLITS:
+                    sel = laser >= L
+                    if sel.sum() == 0:
+                        r[L] = 0.0
+                        continue
+                    qv = quantize(torch.from_numpy(xyz[sel].astype(np.float64)), q)
+                    bxyz = torch.cat([torch.zeros_like(qv[:, :1]), qv], 1).cuda()
+                    out = model(bxyz, posq=q, return_details=False, **kw)
+                    r[L] = float(out["bits"])
+                row["bits"][f"{q:g}"] = r
+            rows.append(row)
+            print(f"  elic {i + 1} / {len(files)}", flush=True)
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / f"octree_{a.elic_run}_s{a.stride}.json").write_text(json.dumps(rows))
+
+
 def table(a):
     lat = {r["file"]: r for r in json.loads((OUT / f"lattice_{a.run}_s{a.stride}.json").read_text())}
     octr = {r["file"]: r for r in json.loads((OUT / f"octree_{a.octree}_s{a.stride}.json").read_text())}
@@ -155,17 +193,18 @@ def table(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=["lattice", "octree", "table"])
+    ap.add_argument("what", choices=["lattice", "octree", "elic", "table"])
     ap.add_argument("--run", default="EXP-0253")
     ap.add_argument("--config", default="EXP-0253_lattice_dev_h_off.yaml")
     ap.add_argument("--weights", default="outputs/runs/EXP-0202/model_final.pt")
     ap.add_argument("--octree", default="EXP-0202")
+    ap.add_argument("--elic-run", default="EXP-0164", help="elic: a dev-protocol ELiC run (octree part)")
     ap.add_argument("--cone-max-mm", type=float, default=512.0)
     ap.add_argument("--restrict-cones", action="store_true", help="the octree part gets only the cones of lasers >= L")
     ap.add_argument("--stride", type=int, default=200)
     ap.add_argument("--posq", type=float, nargs="+", default=[16.0, 32.0, 64.0])
     a = ap.parse_args()
-    {"lattice": lattice_side, "octree": octree_side, "table": table}[a.what](a)
+    {"lattice": lattice_side, "octree": octree_side, "elic": elic_side, "table": table}[a.what](a)
 
 
 if __name__ == "__main__":
