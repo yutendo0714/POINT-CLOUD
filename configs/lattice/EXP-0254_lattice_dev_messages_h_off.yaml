@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0249_lattice_dev_messages.yaml
+exp_id: EXP-0254
+description: "HB-181 + HB-192 together (prepared 2026-12-19 17h; queued only if both EXP-0249 (messages) and EXP-0253 (the lasers' horizontal emitter offsets) pass their dev criteria - the joint run that the two EXP documents require before the finals are retrained once with both). EXP-0249 (0238 + messages, msg_drop 0.25) + model.h_off 0.026. Same seed, data order and budget; dev: trained on 00-07, 09, 10, evaluated on 08 every 10th scan, compared per frame with 0249 and 0253 (model estimate plus the real encoder's steps)."
+tags: [HB-181, HB-192, lattice, graph-messages, sensor-model, dev-protocol]
+model:
+  h_off: 0.026

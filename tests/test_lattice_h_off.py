@@ -167,3 +167,41 @@ def test_codec_roundtrip_tiles_with_offsets(run, heads):
     vox, _ = codec.decode(model, kwt, stream, fb, lead=6)
     vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
     assert vox.shape == vin.shape and (vox == vin).all()
+
+
+def test_codec_roundtrip_messages_with_offsets():
+    """HB-181 + HB-192 (2026-12-19, for the joint dev run EXP-0254): messages on the acquisition graph with the emitter
+    offsets - every return decodes to its voxel, in order, and the coder's ideal range bits match the training path's
+    estimate with the same messages and offsets (the message-free pass sees the same firing-azimuth context)."""
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
+    from pcc.lattice import codec
+    from pcc.lattice.context import build_context
+    from pcc.lattice.model import MSG_G, OFF_MM
+    from train_lattice import load_config, make_model, with_messages
+    cfg = load_config(str(ROOT / "configs/lattice/EXP-0254_lattice_dev_messages_h_off.yaml"))
+    torch.manual_seed(0)
+    model, kw = make_model(cfg["model"])
+    assert kw.get("h_off") == 0.026
+    model.eval()
+    F0 = 6
+    with torch.no_grad():                         # messages that matter (the message inputs start at zero weight)
+        W = model.mlp[0].weight
+        for s_ in range(model.n_slots):
+            W[:, s_ * (F0 + MSG_G) + F0:(s_ + 1) * (F0 + MSG_G)] = 2.0 * torch.randn(W.shape[0], MSG_G)
+        model.head.weight.normal_(0.0, 0.1)
+        model.anchor_head.weight.normal_(0.0, 0.1)
+    kw = dict(kw, sectors=4, bands=(3,))
+    f = str(ROOT / "data/semantickitti/sequences/08/velodyne/002000.bin")
+    b = collate([LatticeFrames([f], h_off=0.026)[0]])
+    keep = b["laser"] < 6
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    stream, st = codec.encode(model, kw, b, 16.0, None, lead=6)
+    vox, _ = codec.decode(model, kw, stream, None, lead=6)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / 16.0).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
+    with torch.no_grad():
+        ctx = build_context(b, 16.0, **kw)
+        model(with_messages(ctx, model))
+        est = float(model.last_parts[0].sum())
+    assert abs(st["est_bits"]["range"] / est - 1) < 2e-3, (st["est_bits"]["range"], est)
