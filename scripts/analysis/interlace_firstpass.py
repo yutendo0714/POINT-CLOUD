@@ -49,6 +49,21 @@ def window_best(laser, u, r, s, row, offs, best):
     return best
 
 
+def adaptive(cand: np.ndarray, r: np.ndarray, prev_ok: np.ndarray) -> np.ndarray:
+    """|error| of the candidate type that was best for the previous return of the same laser (causal selection); the
+    first return of a laser (or a missing type) falls back to the first available candidate."""
+    err = np.abs(cand - r[:, None])
+    errf = np.where(np.isnan(err), np.inf, err)
+    best_type = np.argmin(errf, 1)
+    sel = np.zeros(len(r), np.int64)
+    sel[1:] = np.where(prev_ok[1:], best_type[:-1], 0)
+    out = errf[np.arange(len(r)), sel]
+    fallback = np.min(np.where(np.isnan(cand), np.inf, 0.0) + np.where(np.isnan(err), np.inf, err), 1)
+    first = np.argmax(~np.isnan(cand), 1)                  # the first available candidate
+    out = np.where(np.isinf(out), errf[np.arange(len(r)), first], out)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--stride", type=int, default=200)
@@ -56,7 +71,8 @@ def main():
     a = ap.parse_args()
     files = [str(f) for f in lidar.semantickitti_files(ROOT / "data" / "semantickitti", a.seqs.split(","), a.stride)]
     ds = LatticeFrames(files)
-    acc = {k: [] for k in ("laser", "r", "best_raster", "best_inter", "fix_raster", "fix_inter", "chain1")}
+    acc = {k: [] for k in ("laser", "r", "best_raster", "best_inter", "fix_raster", "fix_inter", "chain1", "ada_raster",
+                           "ada_inter")}
     W = {1: range(-6, 6), 2: range(-4, 4), 3: range(-2, 2)}
     for i in range(len(ds)):
         b = ds[i]
@@ -75,6 +91,13 @@ def main():
         chain1 = np.where((ar >= 1) & (laser[idc] == laser), np.abs(r[idc] - r), np.inf)
         best_r, best_i = chain.copy(), chain.copy()
         fix_r, fix_i = np.full(n, np.inf), np.full(n, np.inf)
+        # adaptive (causal) selection: candidate predictions per point; each point uses the candidate type that was
+        # best for the previous return of its laser (ties / first return: the previous return of the laser)
+        cand_r = np.full((n, 2), np.nan)          # raster: previous return, nearest above
+        cand_i = np.full((n, 4), np.nan)          # interlaced: previous return, nearest above (1 or 2), below, mean
+        prev_ok = (ar >= 1) & (laser[np.clip(ar - 1, 0, n - 1)] == laser)
+        cand_r[prev_ok, 0] = r[ar[prev_ok] - 1]
+        cand_i[prev_ok, 0] = r[ar[prev_ok] - 1]
         K = int(laser.max()) + 1
         for l_ in range(K):
             s = np.where(laser == l_)[0]
@@ -87,6 +110,7 @@ def main():
             if l_ >= 1 and (laser == l_ - 1).any():
                 sa = np.where(laser == l_ - 1)[0]
                 fix_r[s] = np.abs(r[sa[nearest(u, sa, s)]] - r[s])
+                cand_r[s, 1] = r[sa[nearest(u, sa, s)]]
             if l_ % 2 == 0:              # interlaced pass 1: the even rows above at distance 2, 4, 6
                 for o, w in ((2, W[1]), (4, W[2]), (6, W[3])):
                     if l_ - o >= 0:
@@ -94,6 +118,7 @@ def main():
                 if l_ >= 2 and (laser == l_ - 2).any():
                     sa = np.where(laser == l_ - 2)[0]
                     fix_i[s] = np.abs(r[sa[nearest(u, sa, s)]] - r[s])
+                    cand_i[s, 1] = r[sa[nearest(u, sa, s)]]
             else:                        # pass 2: rows l-1 / l+1 (even, decoded), l-2 (odd, decoded), interpolation
                 for row, w in ((l_ - 1, W[1]), (l_ + 1, W[1]), (l_ - 2, W[2])):
                     if 0 <= row < K:
@@ -102,6 +127,8 @@ def main():
                 if all(len(x) for x in ab) and l_ + 1 < K:
                     ia, ib = nearest(u, ab[0], s), nearest(u, ab[1], s)
                     fix_i[s] = np.abs(0.5 * (r[ab[0][ia]] + r[ab[1][ib]]) - r[s])
+                    cand_i[s, 1], cand_i[s, 2] = r[ab[0][ia]], r[ab[1][ib]]
+                    cand_i[s, 3] = 0.5 * (r[ab[0][ia]] + r[ab[1][ib]])
                     for da in (-1, 0, 1):
                         for db in (-1, 0, 1):
                             ra = r[ab[0][np.clip(ia + da, 0, len(ab[0]) - 1)]]
@@ -109,8 +136,10 @@ def main():
                             best_i[s] = np.minimum(best_i[s], np.abs(0.5 * (ra + rb) - r[s]))
                 elif len(ab[0]):         # the last odd row (no row below): the row above only
                     fix_i[s] = np.abs(r[ab[0][nearest(u, ab[0], s)]] - r[s])
+                    cand_i[s, 1] = r[ab[0][nearest(u, ab[0], s)]]
+        ada_r, ada_i = adaptive(cand_r, r, prev_ok), adaptive(cand_i, r, prev_ok)
         for k, v in (("laser", laser), ("r", r), ("best_raster", best_r), ("best_inter", best_i), ("fix_raster", fix_r),
-                     ("fix_inter", fix_i), ("chain1", chain1)):
+                     ("fix_inter", fix_i), ("chain1", chain1), ("ada_raster", ada_r), ("ada_inter", ada_i)):
             acc[k].append(v)
         print(i, n, flush=True)
     c = {k: np.concatenate(v) for k, v in acc.items()}
@@ -121,7 +150,8 @@ def main():
                     ("odd lasers", c["laser"] % 2 == 1), ("lasers 0-31", c["laser"] < 32), ("lasers 32-63", c["laser"] >= 32)):
         line = f"  {name:14s} {m.mean():6.1%} |"
         for q in (16, 64):
-            for tag, x, y in (("best", c["best_raster"], c["best_inter"]), ("fixed", fr, fi)):
+            for tag, x, y in (("best", c["best_raster"], c["best_inter"]), ("fixed", fr, fi),
+                              ("adaptive", c["ada_raster"], c["ada_inter"])):
                 px = np.log2(1.0 + np.minimum(x[m], 50.0) * 1000.0 / q).mean()
                 py = np.log2(1.0 + np.minimum(y[m], 50.0) * 1000.0 / q).mean()
                 line += f" q{q} {tag} {px:.3f} -> {py:.3f} ({py / px - 1:+.1%}) |"
