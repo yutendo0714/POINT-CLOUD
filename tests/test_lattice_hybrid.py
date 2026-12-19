@@ -68,3 +68,38 @@ def test_hybrid_lattice_part_roundtrip(posq):
     for part in ("range", "lateral"):
         assert abs(st["est_bits"][part] - st6["est_bits"][part]) < 1e-6 * max(1.0, st6["est_bits"][part]), part
     assert abs(st["est_bits"]["steps"] - st6["est_bits"]["steps"]) < 1e-6 * max(1.0, st6["est_bits"]["steps"])
+
+
+def test_hybrid_sector_subset_roundtrip():
+    """HB-200: the lattice part is a per-sector subset (rows with gaps; some rows start after their first return). Each
+    such row is re-based (u from 0, th0 moved by the same units) and the stream decodes to the subset's voxels with no
+    extra side information (each laser's count and the gaps as steps)."""
+    import math
+    from pcc.lattice import codec
+    from pcc.lattice.context import UNIT
+    from pcc.lattice.model import OFF_MM
+    model, kw, b, side_all = _setup()
+    kw = dict(kw, hdr_table="kitti_hdl64_h026")
+    posq = 64.0
+    p = b["p"].numpy()
+    laser = b["laser"].numpy()
+    sec = np.clip(((np.arctan2(p[:, 1], p[:, 0]) + math.pi) / (2 * math.pi) * 16).astype(np.int64), 0, 15)
+    Ls = np.array([6, 6, 3, 3, 0, 0, 6, 6, 4, 4, 6, 6, 2, 2, 6, 6])     # gaps in lasers 0..5; rows start mid-scan
+    keep = torch.from_numpy(laser < Ls[sec])
+    bt = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    lt, ut = bt["laser"].numpy(), bt["u"].numpy().copy()
+    th0n = np.asarray(side_all["th0"], dtype=np.float64).copy()
+    moved = 0
+    for k in range(64):
+        ik = np.where(lt == k)[0]
+        if len(ik) and ut[ik[0]] != 0:
+            th0n[k] = float(np.angle(np.exp(1j * (th0n[k] + ut[ik[0]] * UNIT))))
+            ut[ik] -= ut[ik[0]]
+            moved += 1
+    assert moved > 0, "the test needs rows that start after their first return"
+    bt = dict(bt, u=torch.from_numpy(ut).to(bt["u"].dtype))
+    stream, st = codec.encode(model, kw, bt, posq, None, side_all=dict(side_all, th0=th0n))
+    vox, sd = codec.decode(model, kw, stream, None)
+    vin = np.round((bt["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
+    assert sd["side"]["K"] == 64 and list(sd["side"]["n"][6:]) == [0] * 58

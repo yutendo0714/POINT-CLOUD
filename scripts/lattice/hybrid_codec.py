@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
 sys.path.insert(0, str(ROOT / "scripts" / "anypcc"))
 sys.path.insert(0, str(ROOT / "third_party" / "AnyPcc" / "src"))
 from pcc.lattice import codec  # noqa: E402
-from pcc.lattice.context import build_context  # noqa: E402
+from pcc.lattice.context import UNIT, build_context  # noqa: E402
 from pcc.lattice.data import LatticeFrames, collate  # noqa: E402
 from pcc.lattice.model import OFF_MM  # noqa: E402
 from train_lattice import load_config, make_model, with_feedback, with_messages  # noqa: E402
@@ -127,6 +127,11 @@ def main():
     ap.add_argument("--cone-max-mm", type=float, default=512.0)
     ap.add_argument("--kw", default='{"lat_edge":true,"hdr_table":"kitti_hdl64_h026"}')
     ap.add_argument("--free", action="store_true")
+    ap.add_argument("--sector-choice", default=None,
+                    help="HB-200: JSON {file: {'<posq>_<n_sec>': {'Ls': [...]}}} (laser_split_sectors.py) - the lattice "
+                         "part is the returns of laser < L of their azimuth sector (rows with gaps; no extra side "
+                         "information: the decoder decodes each laser's count, the gaps are steps)")
+    ap.add_argument("--n-sec", type=int, default=16)
     ap.add_argument("--interior", action="store_true",
                     help="with --L-from: where the choice is L = 0 / 64 (one part only), the best split with both parts")
     ap.add_argument("--baselines", action="store_true",
@@ -146,6 +151,7 @@ def main():
         fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu")
     coder, wrap, est_model = octree_coder(a.weights, a.cone_max_mm)
     Lmap = json.loads(Path(ROOT / a.L_from).read_text()) if a.L_from else {}
+    Smap = json.loads(Path(ROOT / a.sector_choice).read_text()) if a.sector_choice else {}
     rows = []
     for q in a.posq:
         for fr in a.frames:
@@ -156,7 +162,9 @@ def main():
             idx = [np.where(laser == k)[0] for k in range(K)]
             side_all = {k_: np.array([b[k_].numpy()[ix[0]] for ix in idx]) for k_ in ("th0", "a", "c")}
             vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
-            if a.L:
+            if a.sector_choice:
+                Ls = [("sec", Smap[f][f"{q:g}_{a.n_sec}"]["Ls"])]
+            elif a.L:
                 Ls = a.L
             else:
                 Ls = [int(Lmap[f][f"{q:g}"])]
@@ -164,17 +172,43 @@ def main():
                     Ls = [int(Lmap[f][f"{q:g}_interior"])]
             side_state = None
             for L in Ls:
-                assert 0 < L < K, "the hybrid needs both parts (L = 0 / 64 are the octree / lattice alone)"
-                keep = b["laser"] < L
-                bt = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
-                with torch.no_grad():                     # the lattice part's estimate (top L lasers, full-frame context)
-                    ctx = build_context(b, q, **{k_: v for k_, v in kw.items() if k_ not in ("lat_edge", "units", "hdr_table")})
-                    if fb is not None:
-                        ctx = with_feedback(ctx, fb, b, q, kw)
-                    bits = model(with_messages(ctx, model)).double().numpy()
-                est_lat_model = float(bits[keep.numpy()].sum())
+                ckw = {k_: v for k_, v in kw.items() if k_ not in ("lat_edge", "units", "hdr_table")}
+                side_l = side_all
+                if isinstance(L, tuple):                  # HB-200: the per-sector split (rows with gaps)
+                    Lsec = np.array(L[1])
+                    pp = b["p"].numpy()
+                    bins = np.clip(((np.arctan2(pp[:, 1], pp[:, 0]) + math.pi) / (2 * math.pi) * 32).astype(np.int64),
+                                   0, 31)
+                    keep = torch.from_numpy(laser < Lsec[bins // (32 // len(Lsec))])
+                    L = 255                               # the container's mark of a free subset
+                    bt = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+                    with torch.no_grad():                 # the estimate on the lattice part's own context (gaps)
+                        ctx = build_context(bt, q, **ckw)
+                        if fb is not None:
+                            ctx = with_feedback(ctx, fb, bt, q, kw)
+                        est_lat_model = float(model(with_messages(ctx, model)).double().sum())
+                    # each laser's first kept return becomes its row's start: u from 0, th0 moved by the same units
+                    lt, ut = bt["laser"].numpy(), bt["u"].numpy().copy()
+                    th0n = np.asarray(side_all["th0"], dtype=np.float64).copy()
+                    for k in range(K):
+                        ik = np.where(lt == k)[0]
+                        if len(ik) and ut[ik[0]] != 0:
+                            th0n[k] = float(np.angle(np.exp(1j * (th0n[k] + ut[ik[0]] * UNIT))))
+                            ut[ik] -= ut[ik[0]]
+                    bt = dict(bt, u=torch.from_numpy(ut).to(bt["u"].dtype))
+                    side_l = dict(side_all, th0=th0n)
+                else:
+                    assert 0 < L < K, "the hybrid needs both parts (L = 0 / 64 are the octree / lattice alone)"
+                    keep = b["laser"] < L
+                    bt = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+                    with torch.no_grad():                 # the lattice part's estimate (top L lasers, full-frame context)
+                        ctx = build_context(b, q, **ckw)
+                        if fb is not None:
+                            ctx = with_feedback(ctx, fb, b, q, kw)
+                        bits = model(with_messages(ctx, model)).double().numpy()
+                    est_lat_model = float(bits[keep.numpy()].sum())
                 t0 = time.perf_counter()
-                s_lat, se = codec.encode(model, kw, bt, q, fb, free=a.free, device=a.device, side_all=side_all)
+                s_lat, se = codec.encode(model, kw, bt, q, fb, free=a.free, device=a.device, side_all=side_l)
                 enc_lat = time.perf_counter() - t0
                 vox_l, sd = codec.decode(model, kw, s_lat, fb, device=a.device)
                 side_state = sd["side"]
