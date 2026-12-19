@@ -8,6 +8,8 @@
 set -e
 cd /workspace/POINT-CLOUD
 while [ ! -f outputs/runs/ANA-HB199/best_L_EXP-0254_s20.json ]; do sleep 60; done
+# at most 2 GPU jobs (the queue's training + one): wait for HB-200's per-sector octree run on the GPU
+while [ ! -f outputs/logs/analysis/hb200_sec_octree204_20261219_232108.status ]; do sleep 60; done
 source env/activate.sh
 export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
 date

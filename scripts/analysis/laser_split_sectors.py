@@ -311,9 +311,80 @@ def exact(a):
     (OUT / f"sec_exact_{a.run}_s{a.stride}{a.tag}.json").write_text(json.dumps(rows))
 
 
+def seg_steps_bits(codec, b: dict, keep: np.ndarray, n_sec: int) -> tuple[float, int]:
+    """Segment-aware steps (an estimate of a coder that knows the per-sector splits): each laser's kept returns are
+    cut where the row skips returns of other sectors' rule; every segment is coded as its own LAT2 row (its first
+    return free), plus per cut the end of the previous segment (a step past the sector's end, 4 bits) and the next
+    segment's start from its sector's border (Exp-Golomb of the units, + 2 bits for the side of the border).
+    -> (bits, cuts)."""
+    from pcc.lattice.context import UNIT
+    laser = b["laser"].numpy()
+    p = b["p"].numpy()
+    az = np.arctan2(p[:, 1], p[:, 0])
+    u = b["u"].numpy().astype(np.int64)
+    K = int(laser.max()) + 1
+    w = 2 * math.pi / n_sec
+    u_list, counts, extra, cuts = [], [], 0.0, 0
+    for k in range(K):
+        ix = np.where(laser == k)[0]
+        kk = np.where(keep[ix])[0]
+        if len(kk) == 0:
+            continue
+        brk = np.where(np.diff(kk) > 1)[0]
+        starts = np.concatenate([[0], brk + 1])
+        ends = np.concatenate([brk + 1, [len(kk)]])
+        for j, (a0, a1) in enumerate(zip(starts, ends)):
+            seg = ix[kk[a0:a1]]
+            u_list.append(u[seg] - u[seg[0]])
+            counts.append(len(seg))
+            if j > 0:
+                cuts += 1
+                az0 = az[seg[0]] + math.pi
+                off = min(az0 % w, w - az0 % w) / UNIT
+                extra += 4.0 + 2.0 + 2 * math.floor(math.log2(off + 1.0)) + 1
+    e2 = codec.Enc()
+    codec.code_steps(e2, u_list, counts)
+    return float(e2.bits["steps"]) + extra, cuts
+
+
+def segsteps(a):
+    """The exact rows of a tag with the steps recounted by seg_steps_bits (the encoder keeps the cheaper count)."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import collate
+    tl, _, ctx_kw, _ = load_lattice(a)
+    rows = json.loads((OUT / f"sec_exact_{a.run}_s{a.stride}{a.tag}.json").read_text())
+    ds = tl.frames_for([r["file"] for r in rows], ctx_kw)
+    for i, r in enumerate(rows):
+        b = collate([ds[i]])
+        laser = b["laser"].numpy()
+        pp = b["p"].numpy()
+        bins = az_bin(pp[:, 0], pp[:, 1])
+        for key in [k for k in r if "_" in k and k[0].isdigit()]:
+            ns = int(key.split("_")[1])
+            Lp = np.array(r[key]["Ls"])[bins // (NB // ns)]
+            keep = laser < Lp
+            sb, cuts = seg_steps_bits(codec, b, keep, ns) if keep.sum() else (0.0, 0)
+            r[key]["steps_seg"], r[key]["cuts"] = sb, cuts
+            r[key]["bpp_seg"] = r[key]["bpp"] + (min(sb, r[key]["steps"]) - r[key]["steps"]) / r["n"]
+        print(f"  segsteps {i + 1} / {len(rows)}", flush=True)
+    (OUT / f"sec_exact_{a.run}_s{a.stride}{a.tag}_seg.json").write_text(json.dumps(rows))
+    for q in a.posq:
+        qs = f"{q:g}"
+        one = np.array([r[f"{qs}_1"]["bpp"] for r in rows])
+        for ns in a.n_sec:
+            k = f"{qs}_{ns}"
+            if k not in rows[0]:
+                continue
+            ex = np.array([r[k]["bpp"] for r in rows])
+            sg = np.array([r[k]["bpp_seg"] for r in rows])
+            print(f"  posQ {qs} {ns:2d} sec: exact {ex.mean():.4f} ({100 * (ex.mean() / one.mean() - 1):+.2f}% vs 1 sec), "
+                  f"segment-aware steps {sg.mean():.4f} ({100 * (sg.mean() / one.mean() - 1):+.2f}%), cuts "
+                  f"{np.mean([r[k]['cuts'] for r in rows]):.1f}")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=["lattice", "octree", "table", "exact"])
+    ap.add_argument("what", choices=["lattice", "octree", "table", "exact", "segsteps"])
     ap.add_argument("--run", default="EXP-0253")
     ap.add_argument("--config", default="EXP-0253_lattice_dev_h_off.yaml")
     ap.add_argument("--weights", default="outputs/runs/EXP-0202/model_final.pt")
@@ -326,7 +397,7 @@ def main():
     ap.add_argument("--lam", type=float, default=0.0, help="table: bits per interrupted row at a sector border (DP)")
     ap.add_argument("--tag", default="", help="suffix of the choice / exact files (e.g. _lam45)")
     a = ap.parse_args()
-    {"lattice": lattice_side, "octree": octree_side, "table": table, "exact": exact}[a.what](a)
+    {"lattice": lattice_side, "octree": octree_side, "table": table, "exact": exact, "segsteps": segsteps}[a.what](a)
 
 
 if __name__ == "__main__":
