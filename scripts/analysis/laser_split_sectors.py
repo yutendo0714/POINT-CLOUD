@@ -164,6 +164,47 @@ def octree_side(a):
     (OUT / f"sec_octree_{tag}_s{a.stride}.json").write_text(json.dumps(rows))
 
 
+def choose_dp(la: dict, oc: dict, qs: str, n_sec: int, lam: float):
+    """The per-sector split with a cost of lam bits per laser whose coder changes at a sector border (the row is
+    interrupted: the lattice's context across the gap, the steps): min over {L_s} of sum_s c(s, L_s) +
+    lam * sum_s |L_s - L_{s+1}| (circular), by dynamic programming over the sectors for each choice of L_0.
+    -> (total bits, [L per sector])."""
+    lb = np.array(la["bits"][qs])
+    cnt = np.array(la["cnt"])
+    cum = np.concatenate([np.zeros((1, NB)), np.cumsum(lb, 0)])
+    ccum = np.concatenate([np.zeros((1, NB)), np.cumsum(cnt, 0)])
+    w = NB // n_sec
+    C = np.zeros((n_sec, len(SPLITS)))
+    for s in range(n_sec):
+        sl = slice(s * w, (s + 1) * w)
+        for j, L in enumerate(SPLITS):
+            st = 0.0
+            if L > 0 and ccum[L].sum() > 0:
+                st = la["steps"][str(L)] * ccum[L][sl].sum() / ccum[L].sum()
+            C[s, j] = cum[L][sl].sum() + st + float(np.sum(oc["bits"][qs][str(L)][sl]))
+    Lv = np.array(SPLITS, dtype=np.float64)
+    T = lam * np.abs(Lv[:, None] - Lv[None, :])           # transition cost between neighbouring sectors
+    best = None
+    for j0 in range(len(SPLITS)):                          # fix the first sector's split (the ring closes on it)
+        D = np.full(len(SPLITS), np.inf)
+        D[j0] = C[0, j0]
+        back = []
+        for s in range(1, n_sec):
+            M = D[:, None] + T
+            arg = np.argmin(M, 0)
+            back.append(arg)
+            D = M[arg, np.arange(len(SPLITS))] + C[s]
+        D = D + T[:, j0]
+        jl = int(np.argmin(D))
+        if best is None or D[jl] < best[0]:
+            path = [jl]
+            for arg in reversed(back):
+                path.append(int(arg[path[-1]]))
+            best = (float(D[jl]), [SPLITS[j] for j in reversed(path)])
+    side = 0.0 if n_sec == 1 else 4.0 * n_sec
+    return best[0] + HDR + side, best[1]
+
+
 def choose(la: dict, oc: dict, qs: str, n_sec: int):
     """-> (total bits, [L per sector]) of the decomposed estimate for one frame."""
     lb = np.array(la["bits"][qs])                   # (K, NB)
@@ -206,7 +247,10 @@ def table(a):
         for ns in (1, 2, 4, 8, 16, 32):
             t = []
             for f in files:
-                tb, Ls = choose(lat[f], octr[f], qs, ns)
+                if a.lam > 0 and ns > 1:
+                    tb, Ls = choose_dp(lat[f], octr[f], qs, ns, a.lam)
+                else:
+                    tb, Ls = choose(lat[f], octr[f], qs, ns)
                 t.append(tb / lat[f]["n"])
                 choice[f][f"{qs}_{ns}"] = dict(Ls=Ls, bpp=tb / lat[f]["n"])
             t = np.minimum(np.array(t), sysmin)         # the encoder may still pick one coder for the whole frame
@@ -214,7 +258,7 @@ def table(a):
         print(line)
         print("          " + "  ".join(f"{ns} sec: {res[ns].mean():.4f} ({100 * (res[ns].mean() / sysmin.mean() - 1):+.2f}%)"
                                      for ns in res))
-    (OUT / f"sec_choice_{a.run}_s{a.stride}.json").write_text(json.dumps(choice))
+    (OUT / f"sec_choice_{a.run}_s{a.stride}{a.tag}.json").write_text(json.dumps(choice))
 
 
 def exact(a):
@@ -225,7 +269,7 @@ def exact(a):
     from pcc.lattice.data import collate
     tl, model, ctx_kw, fb = load_lattice(a)
     om = octree_model(a)
-    choice = json.loads((OUT / f"sec_choice_{a.run}_s{a.stride}.json").read_text())
+    choice = json.loads((OUT / f"sec_choice_{a.run}_s{a.stride}{a.tag}.json").read_text())
     lat = {r["file"]: r for r in json.loads((OUT / f"sec_lattice_{a.run}_s{a.stride}.json").read_text())}
     files = [f for f in files_for(a.stride) if f in choice][:: a.every]
     ds = tl.frames_for(files, ctx_kw)
@@ -264,7 +308,7 @@ def exact(a):
         print(json.dumps({k: (v if not isinstance(v, dict) else {kk: (round(vv, 4) if isinstance(vv, float) else vv)
                                                                    for kk, vv in v.items()}) for k, v in row.items()}),
               flush=True)
-    (OUT / f"sec_exact_{a.run}_s{a.stride}.json").write_text(json.dumps(rows))
+    (OUT / f"sec_exact_{a.run}_s{a.stride}{a.tag}.json").write_text(json.dumps(rows))
 
 
 def main():
@@ -279,6 +323,8 @@ def main():
     ap.add_argument("--posq", type=float, nargs="+", default=[16.0, 32.0, 64.0])
     ap.add_argument("--n-sec", type=int, nargs="+", default=[1, 8])
     ap.add_argument("--every", type=int, default=1, help="exact: every n-th frame of the table's")
+    ap.add_argument("--lam", type=float, default=0.0, help="table: bits per interrupted row at a sector border (DP)")
+    ap.add_argument("--tag", default="", help="suffix of the choice / exact files (e.g. _lam45)")
     a = ap.parse_args()
     {"lattice": lattice_side, "octree": octree_side, "table": table, "exact": exact}[a.what](a)
 
