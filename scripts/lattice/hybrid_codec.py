@@ -66,6 +66,18 @@ def octree_coder(weights: str, cone_max_mm: float):
     return coder, wrap, est
 
 
+def anypcc_framing(s: bytes) -> int:
+    """The bytes of upstream's AnyPcc stream outside its arithmetic-coded sub-streams (coder_intra.compress): posQ (2),
+    use_tuned (1), net_bits (8), the tuned parameters' length (4) and bytes, num_layers (1), the base nodes' count (1),
+    coordinates (3 each) and occupancy (1 each), the sub-streams' count (2) and a 4-byte length per sub-stream."""
+    (tl,) = struct.unpack_from("<I", s, 11)
+    off = 15 + tl
+    base_len = s[off + 1]
+    off += 2 + 4 * base_len
+    (n_sub,) = struct.unpack_from("<H", s, off)
+    return off + 2 + 4 * n_sub
+
+
 def side_sensor(side: dict) -> dict:
     """The octree's cone-prior side information from the lattice header (as the decoder has it)."""
     return dict(m=np.asarray(side["m"], dtype=np.float64), a=np.asarray(side["a"], dtype=np.float64),
@@ -96,6 +108,7 @@ def base_row(a, model, kw, fb, coder, wrap, est_model, b, side_all, side_state, 
     r = dict(run=a.run, frame=fr, seq=a.seq, posq=q, L="base", n=n, lattice_alone_bpp=8.0 * len(s_full) / n,
              octree_alone_bpp=8.0 * (len(s_oct) + se["header_bytes"]) / n, octree_alone_ok=oct_ok,
              est_octree_alone_bpp=est_oct / n, real_octree_alone_payload_bpp=8.0 * len(s_oct) / n,
+             octree_alone_framing_bytes=anypcc_framing(s_oct),
              est_lattice_alone_bpp=sum(se["est_bits"].values()) / n,
              lat_header_bytes=se["header_bytes"], enc_lat_full_s=enc_full, free=a.free)
     rows.append(r)
@@ -194,6 +207,8 @@ def main():
                          est_steps_bpp=se["est_bits"].get("steps", 0.0) / n,
                          real_lat_payload_bpp=8.0 * (len(s_lat) - se["header_bytes"]) / n,
                          est_oct_bpp=est_oct / n, real_oct_bpp=8.0 * len(s_oct) / n,
+                         oct_framing_bytes=anypcc_framing(s_oct),
+                         real_oct_coded_bpp=8.0 * (len(s_oct) - anypcc_framing(s_oct)) / n,
                          enc_lat_s=enc_lat, dec_lat_s=sd["dec_s"], enc_oct_s=enc_oct, free=a.free)
                 rows.append(r)
                 print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}), flush=True)

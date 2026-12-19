@@ -165,13 +165,21 @@ def elic_side(a):
 
 
 def table(a):
+    for oh in (0.0, 300.0):
+        table_one(a, oh)
+
+
+def table_one(a, oct_framing: float):
+    """oct_framing: bytes added to every split with an octree stream (L < 64) - upstream's AnyPcc container outside
+    the arithmetic-coded sub-streams (~200-400 bytes; ANA-0024 4.22, 22:58). The per-frame choice written for
+    hybrid_codec.py is the one with the framing (what a real encoder would choose)."""
     lat = {r["file"]: r for r in json.loads((OUT / f"lattice_{a.run}_s{a.stride}.json").read_text())}
     octr = {r["file"]: r for r in json.loads((OUT / f"octree_{a.octree}_s{a.stride}.json").read_text())}
     files = [f for f in lat if f in octr]
     hdr = 300 * 8.0       # the sensor side information once for every split (the compact header, HB-194: ~300 bytes;
     #                       the octree needs the same cones and motion), so it shifts all columns alike
     print(f"laser-split hybrid on 08 every {a.stride}th ({len(files)} frames): lattice {a.run} for the top L lasers, "
-          f"octree {a.octree} for the rest; bpp over all points")
+          f"octree {a.octree} for the rest; bpp over all points; the octree stream's framing {oct_framing:g} bytes")
     best_L = {f: {} for f in files}       # the encoder's choice per frame and rate (hybrid_codec.py --L-from)
     logs = []
     for q in a.posq:
@@ -182,7 +190,7 @@ def table(a):
             n = la["n"]
             for L in SPLITS:
                 lb = sum(la["per_laser"][qs][:L]) + la["steps"][str(L)]
-                ob = oc["bits"][qs][str(L)]
+                ob = oc["bits"][qs][str(L)] + (8.0 * oct_framing if L < 64 else 0.0)
                 tot[L].append((lb + ob + hdr) / n)
         T = {L: np.array(v) for L, v in tot.items()}
         best_frame = np.min(np.stack([T[L] for L in SPLITS], 1), 1)
@@ -203,7 +211,8 @@ def table(a):
     n_rates = 5
     print(f"  5-rate ratio (geometric mean, the rates not measured here counted as 1): "
           f"{100 * (math.exp(sum(logs) / n_rates) - 1):+.2f}%")
-    (OUT / f"best_L_{a.run}_s{a.stride}.json").write_text(json.dumps(best_L, indent=1))
+    tag = "" if oct_framing > 0 else "_noframing"
+    (OUT / f"best_L_{a.run}_s{a.stride}{tag}.json").write_text(json.dumps(best_L, indent=1))
 
 
 def main():
