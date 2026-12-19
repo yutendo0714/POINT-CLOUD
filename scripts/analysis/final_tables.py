@@ -65,8 +65,22 @@ OCTREE_1219 = {"test": {"intra": "outputs/runs/EXP-0202w/per_frame.json", "inter
                             "inter": "outputs/runs/EXP-0203wk/per_frame.json"}}
 
 
+# the round after HB-181 / HB-192 / HB-194 (2026-12-19): messages on the acquisition graph, the lasers' emitter offsets
+# (firing-azimuth steps), the geometric surprise in all four, the compact header; the steps and the header per frame
+# from steps_header_frames.py (the real encoder's min(LAT2, LAT3) in firing units + the compact header, payload length
+# included), so no separate header byte
+CONFIGS_1220 = [
+    ("F1''' intra, rate (0257: 0238-line + messages + emitter offsets)", "EXP-0257", False),
+    ("F2''' intra, speed (0258: 0239 + messages + emitter offsets)", "EXP-0258", False),
+    ("F3'''' inter, rate (0259: 0242 with geometric surprise + messages + emitter offsets)", "EXP-0259", True),
+    ("F4''' inter, speed (0260: 0240 + messages + emitter offsets)", "EXP-0260", True),
+]
+STEPS_1220 = {"test": "outputs/runs/ANA-steps-graph/steps_h0.026_kitti_hdl64_h026_test.json",
+              "kitti360": "outputs/runs/ANA-steps-graph/steps_h0.026_kitti_hdl64_h026_kitti360.json"}
+
+
 def configs_for(rnd: str):
-    return CONFIGS if rnd == "1217" else CONFIGS_1219
+    return {"1217": CONFIGS, "1219": CONFIGS_1219, "1220": CONFIGS_1220}[rnd]
 
 
 def key(path: str) -> str:
@@ -92,8 +106,9 @@ def bd(a: dict, b: dict) -> float:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="outputs/runs/ANA-0022/final_tables.json")
-    ap.add_argument("--round", default="1217", choices=["1217", "1219"],
-                    help="1217: the final confirmation of 2026-12-17 (unchanged); 1219: the round after HB-170")
+    ap.add_argument("--round", default="1217", choices=["1217", "1219", "1220"],
+                    help="1217: the final confirmation of 2026-12-17 (unchanged); 1219: the round after HB-170; "
+                         "1220: the round after HB-181 / HB-192 / HB-194")
     ap.add_argument("--real", action="store_true",
                     help="2026-12-19 (ANA-0024 4.8 / 4.10): scale each lattice configuration's composite estimate per rate "
                          "by its measured real / estimate ratio (outputs/runs/<run>/real45_free_gpu.json: the real codec "
@@ -115,14 +130,17 @@ def main():
             print(f"real / estimate {run} (45 test frames, free choices, edge escape): "
                   + " ".join(f"{100 * (ratios[run][q] - 1):+.2f}%" for q in RATES))
     configs = configs_for(a.round)
-    hdr_byte = 0.0 if a.round == "1217" else 8.0                 # the side_scales byte (bits per frame)
+    hdr_byte = 8.0 if a.round == "1219" else 0.0                 # the side_scales byte (bits per frame; 1220: included)
     out = {}
     for sname, S in SETS.items():
-        if a.round == "1219":
+        if a.round in ("1219", "1220"):
             S = dict(S, octree=OCTREE_1219[sname])
+        if a.round == "1220":
+            S = dict(S, steps=STEPS_1220[sname])
         val_files = [str(f) for f in lidar.semantickitti_files(ROOT / S["root"], S["seqs"], S["val_stride"])]
         frames = [key(f) for f in val_files if int(Path(f).stem) % S["frame_stride"] == 0]
-        steps = {key(r["file"]): (r["lat2"] + r["header_bpp"], r["n"]) for r in json.loads((ROOT / S["steps"]).read_text())}
+        steps = {key(r["file"]): (r.get("lat2", r.get("steps")) + r["header_bpp"], r["n"])
+                 for r in json.loads((ROOT / S["steps"]).read_text())}
         frames = [f for f in frames if f in steps]
         means = {}
         per = {}
