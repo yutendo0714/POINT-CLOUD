@@ -171,7 +171,7 @@ def table(a):
 
 def table_one(a, oct_framing: float):
     """oct_framing: bytes added to every split with an octree stream (L < 64) - upstream's AnyPcc container outside
-    the arithmetic-coded sub-streams (~200-400 bytes; ANA-0024 4.22, 22:58). The per-frame choice written for
+    the arithmetic-coded sub-streams (~200-400 bytes; ANA-0024 4.22, 22:47). The per-frame choice written for
     hybrid_codec.py is the one with the framing (what a real encoder would choose)."""
     lat = {r["file"]: r for r in json.loads((OUT / f"lattice_{a.run}_s{a.stride}.json").read_text())}
     octr = {r["file"]: r for r in json.loads((OUT / f"octree_{a.octree}_s{a.stride}.json").read_text())}
