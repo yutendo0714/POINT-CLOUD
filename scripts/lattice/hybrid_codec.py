@@ -203,7 +203,10 @@ def main():
             side_all = {k_: np.array([b[k_].numpy()[ix[0]] for ix in idx]) for k_ in ("th0", "a", "c")}
             vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
             if a.sector_choice:
-                Ls = [("sec", Smap[f][f"{q:g}_{a.n_sec}"]["Ls"])]
+                key = f"{q:g}_{a.n_sec}"
+                if key not in Smap.get(f, {}):            # no hybrid configuration with both parts for this frame
+                    continue
+                Ls = [("sec", Smap[f][key]["Ls"])]
             elif a.L:
                 Ls = a.L
             else:
