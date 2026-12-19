@@ -530,8 +530,9 @@ def build_context(b: dict, posq: float, prev: int = 4,
         h_t = T_(hk)
         o[:, 0] = -h_t * torch.sin(th_pred)
         o[:, 1] = h_t * torch.cos(th_pred)
-        assert row_key in ("decoded", "nominal") and az_feat == "decoded" and not grid, \
-            "h_off (HB-192): decoded rows / azimuth features only"
+        # the rows ranked by their observed decoded azimuths: row_key "decoded" (the nominal key is a firing azimuth)
+        assert row_key == "decoded" and az_feat == "decoded" and not grid, \
+            "h_off (HB-192): row_key / az_feat decoded only"
         # its observed azimuth at the range of the laser's previous decoded return (10 m without one; decodable)
         jl = (q - 1).clamp_min(0)
         okl = same(q - 1) & before(jl)

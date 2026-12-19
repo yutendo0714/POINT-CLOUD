@@ -53,7 +53,8 @@ def test_context_with_offsets_runs_and_aims_closer():
     f = _frame()
     b0 = collate([LatticeFrames([f])[0]])
     b1 = collate([LatticeFrames([f], h_off=0.026)[0]])
-    kw = dict(prev=8, M=8, target="voxseg", lateral=True, azpred="kalman", split="center", return_internal=True)
+    kw = dict(prev=8, M=8, target="voxseg", lateral=True, azpred="kalman", split="center", return_internal=True,
+              row_key="decoded")
     c0 = build_context(b0, 4.0, **kw)
     c1 = build_context(b1, 4.0, h_off=0.026, **kw)
     # the predicted firing direction plus the emitter offset reaches the true points' azimuths better
@@ -107,6 +108,7 @@ def test_codec_roundtrip_inter_with_offsets():
         pytest.skip("no checkpoint")
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
     cfg["model"]["h_off"] = 0.026
+    cfg["model"]["row_key"] = "decoded"                     # offsets need the decoded row keys (0225 predates them)
     model, kw = make_model(cfg["model"])
     assert kw.get("temporal") and kw.get("h_off") == 0.026
     model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
