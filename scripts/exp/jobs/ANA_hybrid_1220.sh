@@ -5,7 +5,8 @@
 # first run: they depend on the data and h_off only), the per-frame choice (one L; 16 sectors by the DP with lambda 45;
 # the octree framing 300 B) and its recomputation on the actual subsets, posQ 32 / 64. Octree: 0202 for the intra
 # finals, 0203 with the previous scan for the inter ones (estimates from ANA_hb199_final_octree.sh).
-# Final confirmation data (ADR-0018): computed for the final tables only - the table output goes to files, not looked at.
+# Then the real hybrid streams of 10 test frames x 2 rates (the per-part real / estimate ratios, the procedure of 01:05).
+# Final confirmation data (ADR-0018): computed for the final tables only - the outputs go to files, not looked at.
 set -e
 cd /workspace/POINT-CLOUD
 source env/activate.sh
@@ -17,6 +18,9 @@ declare -A CFG=([EXP-0257]=EXP-0257_lattice_test_f1_msg_hoff.yaml [EXP-0258]=EXP
                 [EXP-0259]=EXP-0259_lattice_test_f3_msg_hoff.yaml [EXP-0260]=EXP-0260_lattice_test_f4_msg_hoff.yaml)
 declare -A OCT=([EXP-0257]=EXP-0202 [EXP-0258]=EXP-0202 [EXP-0259]=EXP-0203 [EXP-0260]=EXP-0203)
 declare -A PREV=([EXP-0257]="" [EXP-0258]="" [EXP-0259]="--prev both" [EXP-0260]="--prev both")
+KW='{"lat_edge":true,"hdr_table":"kitti_hdl64_h026"}'
+FILES10=""
+for sq in 11 12 13 14 15 16 18 19 20 21; do FILES10="$FILES10 data/semantickitti/sequences/$sq/velodyne/000500.bin"; done
 FIRST=""
 pending="EXP-0257 EXP-0259 EXP-0258 EXP-0260"
 while [ -n "$pending" ]; do
@@ -38,6 +42,18 @@ while [ -n "$pending" ]; do
       --weights outputs/runs/${OCT[$r]}/model_final.pt ${PREV[$r]} > $OUT/exact_${r}_${ds}.log 2>&1
   done
   FIRST=${FIRST:-$r}
+  # the per-part real / estimate ratios (the procedure of 01:05): real hybrid streams on 10 test frames (each
+  # sequence's scan 000500; 17 has none) x posQ 32 / 64 with the finals' settings (the encoder's choices + edge +
+  # compact header); the untiled finals' lattice part on the CPU, the tiled ones' on the GPU (lead 6), as their real bytes
+  date; echo "== $r real hybrid streams"
+  nice -n 19 python scripts/analysis/hybrid_final_choice.py --run $r --files $FILES10 --out $OUT/real_choice_${r}.json \
+    > $OUT/real_choice_${r}.txt
+  dev="--device cpu"
+  case $r in EXP-0258|EXP-0260) dev="--device cuda --lead 6";; esac
+  OMP_NUM_THREADS=4 nice -n 19 python scripts/lattice/hybrid_codec.py --run $r --files $FILES10 --posq 32 64 \
+    --sector-choice $OUT/real_choice_${r}.json --n-sec 16 --free --kw "$KW" $dev \
+    --weights outputs/runs/${OCT[$r]}/model_final.pt ${PREV[$r]} --out $OUT/real_hybrid_final_${r}.json \
+    > $OUT/real_hybrid_final_${r}.log 2>&1
   pending=$(echo $pending | tr ' ' '\n' | grep -vx "$r" | tr '\n' ' ' | sed 's/ *$//')
 done
 date
