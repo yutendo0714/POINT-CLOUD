@@ -89,13 +89,15 @@ def main():
     ap.add_argument("--n", type=int, default=10)
     ap.add_argument("--window", type=int, default=48)
     ap.add_argument("--out", default="outputs/runs/ANA-0024/beat_pll_firstpass.json")
+    ap.add_argument("--h-off", type=float, default=0.0,
+                    help="HB-192 (2026-12-19): units from the firing azimuths with the lasers' emitter offsets (m)")
     a = ap.parse_args()
     files = [str(f) for f in lidar.semantickitti_files(ROOT / "data/semantickitti", ["08"], 400)][: a.n]
     coders = {k: KT(16) for k in ("firings", "beat_lat2", "beat_tracker", "beat_both")}
     lat2 = lat3 = 0.0
     N = 0
     for i, fpath in enumerate(files):
-        d = LatticeFrames([fpath])[0]
+        d = LatticeFrames([fpath], h_off=a.h_off)[0]
         laser, u = d["laser"].numpy(), d["u"].numpy().astype(np.int64)
         th0 = d["th0"].numpy()
         K = int(laser.max()) + 1
