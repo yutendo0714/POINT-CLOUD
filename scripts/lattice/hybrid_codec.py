@@ -44,11 +44,13 @@ OFF = 131072.0
 MAGIC = b"HYB1"
 
 
-def octree_coder(weights: str, cone_max_mm: float):
-    """The reference coder with the cone prior (real_cone.py's ConeTarget) and the estimate model (UCMCone)."""
+def octree_coder(weights: str, cone_max_mm: float, prev: str | None = None):
+    """The reference coder with the cone prior (real_cone.py's ConeTarget; with prev, the previous-scan prior of the
+    inter octree 0203) and the estimate model (UCMCone)."""
     from coder.coder_intra import AnyPcc_CoderIntra
     from real_cone import CKPT, ConeTarget
     from pcc.anypcc.model import UCMCone
+    from pcc.models.context.prev import N_FEAT as PREV_FEAT
     sd = torch.load(ROOT / weights, map_location="cpu")
     coder = AnyPcc_CoderIntra(model_path=str(CKPT), device="cuda:0", channels=64, kernel_size=5, posQ=1,
                               preprocess_scale=1.0, preprocess_shift=0.0, is_data_pre_quantized=True)
@@ -56,11 +58,19 @@ def octree_coder(weights: str, cone_max_mm: float):
     hidden = sd["cone_mlp.0.weight"].shape[0]
     cone_mlp = nn.Sequential(nn.Linear(18, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, 64))
     cone_mlp.load_state_dict({k[len("cone_mlp."):]: v for k, v in sd.items() if k.startswith("cone_mlp.")})
-    wrap = ConeTarget(coder.model.target_resnet, cone_mlp.cuda().eval(), max_node_mm=cone_max_mm).cuda()
+    prev_mlp = None
+    if prev:
+        d_prev = 2 * PREV_FEAT if prev == "both" else PREV_FEAT
+        prev_mlp = nn.Sequential(nn.Linear(d_prev, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(),
+                                 nn.Linear(hidden, 64))
+        prev_mlp.load_state_dict({k[len("prev_mlp."):]: v for k, v in sd.items() if k.startswith("prev_mlp.")})
+        prev_mlp = prev_mlp.cuda().eval()
+    wrap = ConeTarget(coder.model.target_resnet, cone_mlp.cuda().eval(), max_node_mm=cone_max_mm, prev_mlp=prev_mlp,
+                      prev=prev).cuda()
     coder.model.target_resnet = wrap
     coder.model.eval()
     coder._model_path = None
-    est = UCMCone(64, 5, device="cuda", cone=True, max_node_mm=cone_max_mm)
+    est = UCMCone(64, 5, device="cuda", cone=True, max_node_mm=cone_max_mm, prev=prev)
     est.load_state_dict(sd)
     est.eval()
     return coder, wrap, est
@@ -78,23 +88,30 @@ def anypcc_framing(s: bytes) -> int:
     return off + 2 + 4 * n_sub
 
 
-def side_sensor(side: dict) -> dict:
-    """The octree's cone-prior side information from the lattice header (as the decoder has it)."""
-    return dict(m=np.asarray(side["m"], dtype=np.float64), a=np.asarray(side["a"], dtype=np.float64),
-                c=np.asarray(side["c"], dtype=np.float64), rot=0.0, valid=True)
+def side_sensor(side: dict, inter: dict | None = None) -> dict:
+    """The octree's cone-prior side information from the lattice header (as the decoder has it); inter: dict(T, ref,
+    prev_side, posq) - the relative pose of the lattice stream, the previous scan's voxels at posq and the previous
+    frame's side state (as real_cone.py --prev with the written side information)."""
+    s = dict(m=np.asarray(side["m"], dtype=np.float64), a=np.asarray(side["a"], dtype=np.float64),
+             c=np.asarray(side["c"], dtype=np.float64), rot=0.0, valid=True)
+    if inter is None:
+        return s
+    from pcc.anypcc import side as side_io
+    return side_io.model_sensor(dict(s), inter["T"], inter["ref"], inter["prev_side"], inter["posq"])
 
 
-def base_row(a, model, kw, fb, coder, wrap, est_model, b, side_all, side_state, vin, q, fr, rows):
+def base_row(a, model, kw, fb, coder, wrap, est_model, b, side_all, side_state, vin, q, fr, rows, inter=None,
+             sq=None):
     """The current system's parts in real bytes on the same frame and rate: the lattice alone (the whole frame, the
     same container and encoder settings; encode only - the full-frame codec is checked elsewhere) and the octree alone
     (all voxels, decoded and checked), the octree charged the same side information as the hybrid (the lattice
     header; side_state = the decoder's side information from the hybrid's lattice part, which carries every laser's
     cones and the motion exactly as the full-frame header does)."""
     t0 = time.perf_counter()
-    s_full, se = codec.encode(model, kw, b, q, fb, free=a.free, device=a.device, side_all=side_all)
+    s_full, se = codec.encode(model, kw, b, q, fb, free=a.free, lead=a.lead, device=a.device, side_all=side_all)
     enc_full = time.perf_counter() - t0
     wrap.posq = float(q)
-    wrap.sensor = side_sensor(side_state)
+    wrap.sensor = side_sensor(side_state, inter)
     s_oct, _ = coder.compress(vin.astype(np.float32), return_metadata=True)
     dec_o, _ = coder.decompress(s_oct)
     dec_o = np.unique(np.round(np.asarray(dec_o)).astype(np.int64), axis=0)
@@ -105,7 +122,7 @@ def base_row(a, model, kw, fb, coder, wrap, est_model, b, side_all, side_state, 
         x = SparseTensor(coords=C.cuda(), feats=torch.ones(len(C), 1, device="cuda"))
         est_oct = float(est_model(x, sensor=wrap.sensor, posq=q, return_bits=True))
     n = len(b["p"])
-    r = dict(run=a.run, frame=fr, seq=a.seq, posq=q, L="base", n=n, lattice_alone_bpp=8.0 * len(s_full) / n,
+    r = dict(run=a.run, frame=fr, seq=sq or a.seq, posq=q, L="base", n=n, lattice_alone_bpp=8.0 * len(s_full) / n,
              octree_alone_bpp=8.0 * (len(s_oct) + se["header_bytes"]) / n, octree_alone_ok=oct_ok,
              est_octree_alone_bpp=est_oct / n, real_octree_alone_payload_bpp=8.0 * len(s_oct) / n,
              octree_alone_framing_bytes=anypcc_framing(s_oct),
@@ -127,6 +144,10 @@ def main():
     ap.add_argument("--cone-max-mm", type=float, default=512.0)
     ap.add_argument("--kw", default='{"lat_edge":true,"hdr_table":"kitti_hdl64_h026"}')
     ap.add_argument("--free", action="store_true")
+    ap.add_argument("--lead", type=int, default=None, help="the tiled configurations' lead (real_codec.py --lead)")
+    ap.add_argument("--prev", default=None, choices=["raw", "render", "both"],
+                    help="the inter octree (0203: both) - the reference is the whole previous scan")
+    ap.add_argument("--files", nargs="*", default=None, help="scan files instead of --seq / --frames")
     ap.add_argument("--sector-choice", default=None,
                     help="HB-200: JSON {file: {'<posq>_<n_sec>': {'Ls': [...]}}} (laser_split_sectors.py) - the lattice "
                          "part is the returns of laser < L of their azimuth sector (rows with gaps; no extra side "
@@ -149,14 +170,24 @@ def main():
     if cfg["model"].get("fb_base"):
         from train_lattice import load_fb_base
         fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu")
-    coder, wrap, est_model = octree_coder(a.weights, a.cone_max_mm)
+    coder, wrap, est_model = octree_coder(a.weights, a.cone_max_mm, a.prev)
     Lmap = json.loads(Path(ROOT / a.L_from).read_text()) if a.L_from else {}
     Smap = json.loads(Path(ROOT / a.sector_choice).read_text()) if a.sector_choice else {}
+    files = [str(x if Path(x).is_absolute() else ROOT / x) for x in a.files] if a.files else \
+        [str(ROOT / f"data/semantickitti/sequences/{a.seq}/velodyne/{fr}.bin") for fr in a.frames]
     rows = []
     for q in a.posq:
-        for fr in a.frames:
-            f = str(ROOT / f"data/semantickitti/sequences/{a.seq}/velodyne/{fr}.bin")
+        for f in files:
+            fr = Path(f).stem
             b = collate([LatticeFrames([f], temporal=bool(kw.get("temporal")), h_off=float(kw.get("h_off", 0.0)))[0]])
+            inter, pv = None, None
+            if kw.get("temporal") and len(b["pp"]):    # inter: the previous scan as the decoder has it (same posQ)
+                from pcc.anypcc import side as side_io
+                from pcc.lattice.data import sensor_for
+                pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64)
+                prev_f = str(Path(f).with_name(f"{int(Path(f).stem) - 1:06d}.bin"))
+                inter = dict(T=codec.pose_side(b["T"].numpy()[0])[1], ref=np.unique(pv, axis=0) if a.prev else None,
+                             prev_side=side_io.side_state(sensor_for(prev_f, 0.0)), posq=float(q))
             laser = b["laser"].numpy()
             K = int(laser.max()) + 1
             idx = [np.where(laser == k)[0] for k in range(K)]
@@ -208,16 +239,16 @@ def main():
                         bits = model(with_messages(ctx, model)).double().numpy()
                     est_lat_model = float(bits[keep.numpy()].sum())
                 t0 = time.perf_counter()
-                s_lat, se = codec.encode(model, kw, bt, q, fb, free=a.free, device=a.device, side_all=side_l)
+                s_lat, se = codec.encode(model, kw, bt, q, fb, free=a.free, lead=a.lead, device=a.device, side_all=side_l)
                 enc_lat = time.perf_counter() - t0
-                vox_l, sd = codec.decode(model, kw, s_lat, fb, device=a.device)
+                vox_l, sd = codec.decode(model, kw, s_lat, fb, lead=a.lead, device=a.device, prev_vox=pv)
                 side_state = sd["side"]
                 v_l_in = np.round((bt["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64)
                 u_dec, u_in = np.unique(vox_l, axis=0), np.unique(v_l_in, axis=0)   # the set (free: duplicates may move)
                 lat_ok = vox_l.shape == v_l_in.shape and u_dec.shape == u_in.shape and bool((u_dec == u_in).all())
                 # the octree part with the decoder's side information
                 wrap.posq = float(q)
-                wrap.sensor = side_sensor(sd["side"])
+                wrap.sensor = side_sensor(sd["side"], inter)
                 low = b["p"].numpy()[~keep.numpy()]
                 v_o = np.unique(np.round((low * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
                 t0 = time.perf_counter()
@@ -235,7 +266,8 @@ def main():
                 lossless = bool(lat_ok and oct_ok and union.shape == vin.shape and (union == vin).all())
                 stream = MAGIC + struct.pack("<BI", L, len(s_lat)) + s_lat + s_oct
                 n = len(b["p"])
-                r = dict(run=a.run, frame=fr, seq=a.seq, posq=q, L=L, n=n, lossless=lossless, lat_ok=lat_ok, oct_ok=oct_ok,
+                r = dict(run=a.run, frame=fr, seq=Path(f).parts[-3], posq=q, L=L, n=n, lossless=lossless, lat_ok=lat_ok,
+                         oct_ok=oct_ok,
                          bpp=8.0 * len(stream) / n, lat_bytes=len(s_lat), oct_bytes=len(s_oct),
                          lat_header_bytes=se["header_bytes"], est_lat_model_bpp=est_lat_model / n,
                          est_steps_bpp=se["est_bits"].get("steps", 0.0) / n,
@@ -249,7 +281,8 @@ def main():
                 Path(ROOT / a.out).parent.mkdir(parents=True, exist_ok=True)
                 Path(ROOT / a.out).write_text(json.dumps(rows, indent=1))
             if a.baselines and side_state is not None:
-                base_row(a, model, kw, fb, coder, wrap, est_model, b, side_all, side_state, vin, q, fr, rows)
+                base_row(a, model, kw, fb, coder, wrap, est_model, b, side_all, side_state, vin, q, fr, rows, inter,
+                         Path(f).parts[-3])
                 Path(ROOT / a.out).write_text(json.dumps(rows, indent=1))
 
 
