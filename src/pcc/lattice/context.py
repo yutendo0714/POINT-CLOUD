@@ -209,7 +209,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal", temporal_both: int = 0,
                   az_feat: str = "decoded", grid_src: str = "decoded", head_offsets: float = 0.0,
                   head_ground: bool = False, lat_edge: bool = False, units: dict | None = None,
-                  stagger: float = 0.0, laser_keep: int = 1, laser_flip: bool = False, h_off: float = 0.0) -> dict:
+                  stagger: float = 0.0, laser_keep: int = 1, laser_flip: bool = False, h_off: float = 0.0,
+                  hdr_table: str | None = None) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -304,6 +305,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
     decoded (default) or the smoothed azimuths. Training / estimate only.
     lat_edge (HB-176, 2026-12-18): the real codec's lateral escape from the model's edge classes - codec only, ignored
     here (the model is trained on the clamped classes either way).
+    hdr_table (HB-194, 2026-12-19): the real codec's compact header table (codec.HDR_TABLES) - codec only, ignored.
     units (HB-177, 2026-12-19): the real encoder's choice of the returns' 0.09-deg units (codec.choose_units) - codec
     only, ignored here (the context reads whatever units the batch carries).
     stagger (HB-179, 2026-12-19): with sectors and bands, brick-laid tiles - band b's sector boundaries moved earlier in

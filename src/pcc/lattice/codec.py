@@ -1990,7 +1990,156 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
 
 
 # ------------------------------------------------------------------------------------------------- entry points
-def header_bytes(st: FrameState, magic: bytes = MAGIC) -> bytes:
+# --- HB-194 (2026-12-19): the compact header ---------------------------------------------------------------------
+# The per-laser side information (n_k, th0_k, a_k, c_k: 8 bytes x 64 = 512 of KITTI's ~548 header bytes, 0.033 bpp;
+# nuScenes ~300 bytes on ~25k points, 0.096 bpp) coded against the sensor's constants: the same int16 codes (so the
+# decoder's values, the model's inputs and the payload are unchanged), each field either raw (16 bits per value) or as
+# signed Exp-Golomb residuals (n_k: from n_{k-1}; th0_k - th0_0: from the table's median; a_k, c_k: from the table's
+# medians) - one bit per field says which, so another sensor costs at most 4 bits more than the raw header. The tables
+# (src/pcc/lattice/header_tables/<name>.json: medians and Exp-Golomb orders) are fit on training sequences only
+# (scripts/lattice/fit_header_tables.py). Flagged by the high bit of the K byte, then a table id byte.
+HDR_TABLES = {1: "kitti_hdl64_h0", 2: "kitti_hdl64_h026", 3: "nusc_hdl32"}
+_HDR_CACHE: dict = {}
+
+
+def hdr_table(tid: int) -> dict:
+    if tid not in _HDR_CACHE:
+        import json
+        _HDR_CACHE[tid] = json.loads((Path(__file__).parent / "header_tables" / f"{HDR_TABLES[tid]}.json").read_text())
+    return _HDR_CACHE[tid]
+
+
+def hdr_table_id(name) -> int | None:
+    if not name:
+        return None
+    ids = {v: k for k, v in HDR_TABLES.items()}
+    assert name in ids, f"unknown header table {name}"
+    return ids[name]
+
+
+def _wrap_i16(v: int) -> int:
+    return (int(v) + 32768) % 65536 - 32768
+
+
+def eg_len(v: int, k: int) -> int:
+    """Bits of the signed (zigzag) Exp-Golomb code of order k."""
+    z = 2 * v if v >= 0 else -2 * v - 1
+    nb = (z + (1 << k)).bit_length()
+    return 2 * nb - 1 - k
+
+
+class BitW:
+    def __init__(self):
+        self.acc, self.n = 0, 0
+
+    def put(self, v: int, nb: int):
+        if nb > 0:
+            self.acc = (self.acc << nb) | (int(v) & ((1 << nb) - 1))
+            self.n += nb
+
+    def eg(self, v: int, k: int):
+        z = 2 * v if v >= 0 else -2 * v - 1
+        x = z + (1 << k)
+        nb = x.bit_length()
+        self.put(0, nb - 1 - k)
+        self.put(x, nb)
+
+    def bytes(self) -> bytes:
+        pad = (-self.n) % 8
+        return (self.acc << pad).to_bytes((self.n + pad) // 8, "big") if self.n else b""
+
+
+class BitR:
+    def __init__(self, data: bytes, off: int):
+        self.data, self.pos = data, 8 * off
+
+    def bit(self) -> int:
+        b = (self.data[self.pos >> 3] >> (7 - (self.pos & 7))) & 1
+        self.pos += 1
+        return b
+
+    def get(self, nb: int) -> int:
+        v = 0
+        for _ in range(nb):
+            v = (v << 1) | self.bit()
+        return v
+
+    def eg(self, k: int) -> int:
+        zeros = 0
+        while self.bit() == 0:
+            zeros += 1
+        x = (1 << (zeros + k)) | self.get(zeros + k)
+        z = x - (1 << k)
+        return z // 2 if z % 2 == 0 else -(z + 1) // 2
+
+    def end(self) -> int:
+        return (self.pos + 7) // 8
+
+
+def _field(w: BitW, vals: list[int], res: list[int], k: int):
+    """One field: raw 16-bit values or Exp-Golomb residuals, whichever is shorter (1 bit says which)."""
+    if sum(eg_len(r, k) for r in res) < 16 * len(vals):
+        w.put(1, 1)
+        for r in res:
+            w.eg(r, k)
+    else:
+        w.put(0, 1)
+        for v in vals:
+            w.put(v & 0xFFFF, 16)
+
+
+def compact_side(st: FrameState, tid: int) -> bytes:
+    T = hdr_table(tid)
+    K = st.K
+    w = BitW()
+    n = [int(x) for x in st.n]
+    w.put(n[0], 16)
+    _field(w, n[1:], [n[k] - n[k - 1] for k in range(1, K)], T["k_n"])
+    th = [int(x) for x in st.codes[0]]
+    w.put(th[0], 16)
+    _field(w, th[1:], [_wrap_i16(th[k] - th[0]) - T["med_dth0"][k - 1] for k in range(1, K)], T["k_th"])
+    a = [int(x) for x in st.codes[1]]
+    _field(w, a, [a[k] - T["med_a"][k] for k in range(K)], T["k_a"])
+    c = [int(x) for x in st.codes[2]]
+    _field(w, c, [c[k] - T["med_c"][k] for k in range(K)], T["k_c"])
+    return w.bytes()
+
+
+def read_compact_side(stream: bytes, off: int, K: int, tid: int):
+    """-> counts, (th0, a, c) int16 arrays, the offset after the field bits."""
+    T = hdr_table(tid)
+    r = BitR(stream, off)
+
+    def s16(v):
+        return v - 65536 if v >= 32768 else v
+
+    def field(K_, k, base):
+        if r.bit():
+            return [base(i, r.eg(k)) for i in range(K_)]
+        return [s16(r.get(16)) for _ in range(K_)]
+    n = [r.get(16)]
+    if r.bit():
+        for _ in range(K - 1):
+            n.append(n[-1] + r.eg(T["k_n"]))
+    else:
+        n += [r.get(16) for _ in range(K - 1)]
+    th0_0 = s16(r.get(16))
+    th = [th0_0] + field(K - 1, T["k_th"], lambda i, e: _wrap_i16(th0_0 + e + T["med_dth0"][i]))
+    a = field(K, T["k_a"], lambda i, e: e + T["med_a"][i])
+    c = field(K, T["k_c"], lambda i, e: e + T["med_c"][i])
+    arrs = [np.asarray(x, dtype=np.int64).astype(np.int16) for x in (th, a, c)]
+    return n, arrs, r.end()
+
+
+def header_bytes(st: FrameState, magic: bytes = MAGIC, table: int | None = None) -> bytes:
+    if table is not None and st.K == int(hdr_table(table)["K"]):     # HB-194: the compact header
+        h = magic + struct.pack("<HBB", int(round(st.posq)), st.K | 0x80, table)
+        h += compact_side(st, table)
+        h += struct.pack("<B", st.side_scale[0] | (st.side_scale[1] << 4))
+        h += np.asarray(st.m, dtype=np.float32).tobytes()
+        if st.unit is not None:
+            h += struct.pack("<f", st.unit)
+        return h
     h = magic + struct.pack("<HB", int(round(st.posq)), st.K)
     h += struct.pack(f"<{st.K}H", *[int(x) for x in st.n])
     for arr in st.codes:
@@ -2080,7 +2229,8 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
     code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free, device=device, tol=tol, ray=ray)
     payload = cd.finish()
     if ray is None:
-        head = header_bytes(st, b"LATN" if unit is not None else (b"LAT3" if lat3 else b"LAT2"))
+        head = header_bytes(st, b"LATN" if unit is not None else (b"LAT3" if lat3 else b"LAT2"),
+                            table=hdr_table_id(kw.get("hdr_table")))
     else:                                      # LATR: flags (bit 0: nuScenes - unit and return masks; bit 1: LAT3;
         flags = (1 if unit is not None else 0) | (2 if lat3 else 0)       # bit 2 / 3: firing offsets, 4 / 8 bits)
         extra = b""
@@ -2124,12 +2274,17 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
         latn = stream[:4] == b"LATN"
     posq, K = struct.unpack_from("<HB", stream, h0)
     off = h0 + 3
-    counts = list(struct.unpack_from(f"<{K}H", stream, off))
-    off += 2 * K
-    arrs = []
-    for _ in range(3):
-        arrs.append(np.frombuffer(stream, dtype="<i2", count=K, offset=off).astype(np.int16))
+    if K & 0x80:                               # HB-194: the compact header (table id, then the field bits)
+        K &= 0x7F
+        tid = stream[off]
+        counts, arrs, off = read_compact_side(stream, off + 1, K, tid)
+    else:
+        counts = list(struct.unpack_from(f"<{K}H", stream, off))
         off += 2 * K
+        arrs = []
+        for _ in range(3):
+            arrs.append(np.frombuffer(stream, dtype="<i2", count=K, offset=off).astype(np.int16))
+            off += 2 * K
     (sc_,) = struct.unpack_from("<B", stream, off)                  # the cone codes' scale (side_scales)
     off += 1
     m = np.frombuffer(stream, dtype=np.float32, count=6, offset=off).astype(np.float64)
