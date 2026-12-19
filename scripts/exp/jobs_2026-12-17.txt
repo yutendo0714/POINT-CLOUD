@@ -50,7 +50,15 @@ EXP-0256 lattice configs/lattice/EXP-0256_lattice_dev_fast_inter_msg_hoff.yaml
 EXP-0257 lattice configs/lattice/EXP-0257_lattice_test_f1_msg_hoff.yaml
 # 2026-12-20 03:55: EXP-0255 passed (BD -4.05% against 0236, every frame lower at every rate; criterion -3.05% / 90%) -
 # F2''' (0258). F3'''' (0259) goes between 0257 and 0258 if 0256 passes (~07:50); F4''' (0260) after 0258
+# 2026-12-20 08:40: EXP-0256 passed (BD -4.16% against 0237, every frame lower at every rate; criterion -3.05% / 90%) -
+# F3'''' (0259) before F2''' (0258), F4''' (0260) after it; then the round's KITTI-360 estimates, real bytes and tables
+# (alone on the GPU, waits for the CPU real bytes and the hybrid's computations)
+EXP-0259 lattice configs/lattice/EXP-0259_lattice_test_f3_msg_hoff.yaml
 EXP-0258 lattice configs/lattice/EXP-0258_lattice_test_f2_msg_hoff.yaml
+EXP-0260 lattice configs/lattice/EXP-0260_lattice_test_f4_msg_hoff.yaml
+ANA-FINAL1220-lat cmd scripts/exp/jobs/ANA_final_round_1220.sh
+# 2026-12-20 08:42: HB-207 runs outside the queue instead (session pcc-ana-hb207, my GPU slot after pcc-ana-hb200r, ~13:00)
+# ANA-HB207 cmd scripts/exp/jobs/ANA_hb207_cond_octree.sh
 # HELD 2026-12-19 14:45 (see above): EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
 # HELD 2026-12-19 14:45 (see above): EXP-0240 lattice configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
 # the KITTI-360 estimates of the four finals and the tables (waits for the checkpoints)
