@@ -52,8 +52,8 @@ def lattice_side(a):
     cfg = tl.load_config(str(ROOT / f"configs/lattice/{a.config}"))
     model, ctx_kw = tl.make_model(cfg["model"])
     model.load_state_dict(torch.load(ROOT / f"outputs/runs/{a.run}/ckpt_final.pt", map_location="cpu")["model"])
-    model.eval()
-    fb = tl.load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    model.to(a.device).eval()               # the context and the model on the device (as train_lattice.evaluate)
+    fb = tl.load_fb_base(str(cfg["model"]["fb_base"]), a.device) if cfg["model"].get("fb_base") else None
     files = files_for(a.stride)
     ds = tl.frames_for(files, ctx_kw)
     rows = []
@@ -76,10 +76,11 @@ def lattice_side(a):
             codec.code_steps_xl(e3, u_list[:L], counts[:L], codec.start_units(th0_q[:L]))
             steps[L] = float(min(e2.bits["steps"], e3.bits["steps"]))
         row = dict(file=f, n=int(len(laser)), K=K, counts=counts, steps=steps, per_laser={})
+        bd = {k: v.to(a.device) for k, v in b.items()}
         with torch.no_grad():
             for q in a.posq:
-                ctx = tl.with_messages(tl.with_feedback(build_context(b, q, **ctx_kw), fb, b, q, ctx_kw), model)
-                bits = model(ctx).double().numpy()
+                ctx = tl.with_messages(tl.with_feedback(build_context(bd, q, **ctx_kw), fb, bd, q, ctx_kw), model)
+                bits = model(ctx).double().cpu().numpy()
                 row["per_laser"][f"{q:g}"] = [float(bits[ix].sum()) for ix in idx]
         rows.append(row)
         print(f"  lattice {i + 1} / {len(files)}", flush=True)
@@ -226,6 +227,7 @@ def main():
     ap.add_argument("--cone-max-mm", type=float, default=512.0)
     ap.add_argument("--restrict-cones", action="store_true", help="the octree part gets only the cones of lasers >= L")
     ap.add_argument("--stride", type=int, default=200)
+    ap.add_argument("--device", default="cpu", help="lattice: the context and the model (cuda as the trainer's evaluation)")
     ap.add_argument("--posq", type=float, nargs="+", default=[16.0, 32.0, 64.0])
     a = ap.parse_args()
     {"lattice": lattice_side, "octree": octree_side, "elic": elic_side, "table": table}[a.what](a)
