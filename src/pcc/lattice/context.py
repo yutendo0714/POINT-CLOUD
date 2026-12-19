@@ -641,12 +641,13 @@ def build_context(b: dict, posq: float, prev: int = 4,
         if Np:
             for dl in temporal_rows:
                 lt_ = laser_t + int(dl)
-                j0 = torch.searchsorted(ks, fid_l.double() * 1000.0 + lt_.double() * 10.0 + th_pred)
+                # the placed points carry observed azimuths: the target's observed key (th_pred without offsets)
+                j0 = torch.searchsorted(ks, fid_l.double() * 1000.0 + lt_.double() * 10.0 + th_key)
                 for a_ in range(-(temporal // 2), temporal - temporal // 2):
                     j = (j0 + a_).clamp(0, Np - 1)
                     jj = srt[j]
                     # within 4 azimuth units of the predicted ray: KITTI 4 x 0.09 deg; nuScenes (HB-154) 4 firings
-                    okt = (fpp[jj] == fid_l) & (lpp[jj] == lt_) & ((azpp[jj] - th_pred).abs() < 4 * unit_t)
+                    okt = (fpp[jj] == fid_l) & (lpp[jj] == lt_) & ((azpp[jj] - th_key).abs() < 4 * unit_t)
                     idx.append(N + jj)
                     val.append(okt)
                     kind.append(200)
@@ -663,11 +664,11 @@ def build_context(b: dict, posq: float, prev: int = 4,
             Nr = qpr.shape[0]
             if Nr:
                 base_ = qd_all.shape[0]
-                j0 = torch.searchsorted(ksr, fid_l.double() * 1000.0 + laser_t.double() * 10.0 + th_pred)
+                j0 = torch.searchsorted(ksr, fid_l.double() * 1000.0 + laser_t.double() * 10.0 + th_key)
                 for a_ in range(-(temporal_both // 2), temporal_both - temporal_both // 2):
                     j = (j0 + a_).clamp(0, Nr - 1)
                     jj = srtr[j]
-                    okr = (fpr[jj] == fid_l) & (lpr[jj] == laser_t) & ((azpr[jj] - th_pred).abs() < 4 * unit_t)
+                    okr = (fpr[jj] == fid_l) & (lpr[jj] == laser_t) & ((azpr[jj] - th_key).abs() < 4 * unit_t)
                     idx.append(base_ + jj)
                     val.append(okr)
                     kind.append(201)
