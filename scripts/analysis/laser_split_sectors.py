@@ -95,6 +95,9 @@ def lattice_side(a):
     tl, model, ctx_kw, fb = load_lattice(a)
     files = files_for(a.stride, a.dataset)
     ds = tl.frames_for(files, ctx_kw)
+    reuse = {}
+    if a.steps_from:                        # the steps depend on the data and h_off only: reuse another run's counts
+        reuse = {r["file"]: r["steps"] for r in json.loads((OUT / a.steps_from).read_text())}
     rows = []
     for i, f in enumerate(files):
         b = collate([ds[i]])
@@ -106,7 +109,10 @@ def lattice_side(a):
         np.add.at(cnt, (laser, bins), 1.0)
         steps = {}
         for L in SPLITS:
-            steps[L] = 0.0 if L == 0 else steps_bits(codec, b, laser < L)
+            if f in reuse and str(L) in reuse[f]:
+                steps[L] = float(reuse[f][str(L)])
+            else:
+                steps[L] = 0.0 if L == 0 else steps_bits(codec, b, laser < L)
         row = dict(file=f, n=int(len(laser)), K=K, cnt=cnt.tolist(), steps=steps, bits={})
         bd = {k: v.to(a.device) for k, v in b.items()}
         with torch.no_grad():
@@ -422,6 +428,8 @@ def main():
     ap.add_argument("--prev", default=None, choices=["raw", "render", "both"],
                     help="the octree with the previous scan (EXP-0203: both); the reference is the whole previous scan")
     ap.add_argument("--splits", type=int, nargs="*", default=None, help="the L values (default SPLITS)")
+    ap.add_argument("--steps-from", default=None,
+                    help="lattice: a sec_lattice_*.json of the same frames and h_off whose step counts are reused")
     ap.add_argument("--device", default="cpu", help="lattice / exact: the context and the lattice model (cuda: as the "
                                                      "trainer's evaluation)")
     ap.add_argument("--oct-framing", type=float, default=0.0,
