@@ -55,8 +55,8 @@ def load_lattice(a):
     cfg = tl.load_config(str(ROOT / f"configs/lattice/{a.config}"))
     model, ctx_kw = tl.make_model(cfg["model"])
     model.load_state_dict(torch.load(ROOT / f"outputs/runs/{a.run}/ckpt_final.pt", map_location="cpu")["model"])
-    model.eval()
-    fb = tl.load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    model.to(a.device).eval()               # the context and the model on the device (as train_lattice.evaluate)
+    fb = tl.load_fb_base(str(cfg["model"]["fb_base"]), a.device) if cfg["model"].get("fb_base") else None
     return tl, model, ctx_kw, fb
 
 
@@ -96,10 +96,11 @@ def lattice_side(a):
         for L in SPLITS:
             steps[L] = 0.0 if L == 0 else steps_bits(codec, b, laser < L)
         row = dict(file=f, n=int(len(laser)), K=K, cnt=cnt.tolist(), steps=steps, bits={})
+        bd = {k: v.to(a.device) for k, v in b.items()}
         with torch.no_grad():
             for q in a.posq:
-                ctx = tl.with_messages(tl.with_feedback(build_context(b, q, **ctx_kw), fb, b, q, ctx_kw), model)
-                bits = model(ctx).double().numpy()
+                ctx = tl.with_messages(tl.with_feedback(build_context(bd, q, **ctx_kw), fb, bd, q, ctx_kw), model)
+                bits = model(ctx).double().cpu().numpy()
                 lb = np.zeros((K, NB))
                 np.add.at(lb, (laser, bins), bits)
                 row["bits"][f"{q:g}"] = lb.tolist()
@@ -299,9 +300,10 @@ def exact(a):
                 with torch.no_grad():
                     if keep.sum() > 0:
                         kt = torch.from_numpy(keep)
-                        bt = {k: (v[kt] if torch.is_tensor(v) and v.shape[:1] == kt.shape else v) for k, v in b.items()}
+                        bt = {k: (v[kt] if torch.is_tensor(v) and v.shape[:1] == kt.shape else v).to(a.device)
+                              if torch.is_tensor(v) else v for k, v in b.items()}
                         ctx = tl.with_messages(tl.with_feedback(build_context(bt, q, **ctx_kw), fb, bt, q, ctx_kw), model)
-                        dec["lat"] = float(model(ctx).double().sum())
+                        dec["lat"] = float(model(ctx).double().sum().cpu())
                         dec["steps"] = steps_bits(codec, b, keep)
                     else:
                         dec["lat"] = dec["steps"] = 0.0
@@ -403,6 +405,8 @@ def main():
     ap.add_argument("--every", type=int, default=1, help="exact: every n-th frame of the table's")
     ap.add_argument("--lam", type=float, default=0.0, help="table: bits per interrupted row at a sector border (DP)")
     ap.add_argument("--tag", default="", help="suffix of the choice / exact files (e.g. _lam45)")
+    ap.add_argument("--device", default="cpu", help="lattice / exact: the context and the lattice model (cuda: as the "
+                                                     "trainer's evaluation)")
     ap.add_argument("--oct-framing", type=float, default=0.0,
                     help="table / exact: bytes added once when any sector has an octree part (300 for the decision)")
     a = ap.parse_args()
