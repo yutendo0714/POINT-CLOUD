@@ -1,0 +1,8 @@
+base: configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
+exp_id: EXP-0258
+description: "Final configuration F2''' (prepared 2026-12-19 18h; queued only if EXP-0253 passes and the tiled joint dev run EXP-0255 confirms, ADR-0018): F2'' (0239: 8 sectors + 8 bands + geometric surprise + decoded-azimuth windows) with HB-181's messages and HB-192's emitter offsets - EXP-0255 trained on 00-10. Trained once on 00-10, evaluated once on 11-21 and KITTI-360; no selection follows."
+tags: [HB-181, HB-192, HB-194, ADR-0018, lattice, final, tiles, test-protocol]
+model:
+  messages: true
+  msg_drop: 0.25
+  h_off: 0.026

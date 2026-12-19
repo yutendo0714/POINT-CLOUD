@@ -1,0 +1,8 @@
+base: configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
+exp_id: EXP-0260
+description: "Final configuration F4''' (prepared 2026-12-19 18h; queued only if EXP-0253 passes and the tiled inter joint dev run EXP-0256 confirms, ADR-0018): F4'' (0240: 0229 + decoded-azimuth windows + prev_dedup) with HB-181's messages and HB-192's emitter offsets - EXP-0256 trained on 00-10. Trained once on 00-10, evaluated once on 11-21 and KITTI-360; no selection follows."
+tags: [HB-181, HB-192, HB-194, ADR-0018, lattice, final, tiles, temporal, inter, test-protocol]
+model:
+  messages: true
+  msg_drop: 0.25
+  h_off: 0.026
