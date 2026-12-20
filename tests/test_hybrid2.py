@@ -47,6 +47,16 @@ def test_steps_without_octree_units_identical():
         assert abs(L - e2.bits["steps"]) < 1e-6 * L
 
 
+def test_skipmap_lasers_without_octree_units():
+    """Lasers below every split (lattice everywhere) and lasers in the octree everywhere."""
+    from pcc.lattice import hybrid2
+    sk = hybrid2.SkipMap(np.zeros(3), [2] * 8 + [0] * 8, 16, umax=4200)   # rows start at 0 rad: 0..180 deg octree
+    assert sk.pos[0][0] == 2000 and sk.pos[0][-1] == 3999 and sk.left(0, 2000) == 1999
+    assert len(sk.pos[2]) == 0                                                # laser 2: octree everywhere
+    sk = hybrid2.SkipMap(np.zeros(2), [64] * 16, 16, umax=4200)              # lattice everywhere
+    assert sk.lat[0].all() and sk.left(0, 10) == 4201 - 11 and sk.left(1, 4199) == 1
+
+
 def test_steps_skip_roundtrip():
     """A per-sector split (the nominal sectors): the steps over the lattice units decode to the units, the rows'
     first units through code_u0; the restarts' long steps get cheap."""

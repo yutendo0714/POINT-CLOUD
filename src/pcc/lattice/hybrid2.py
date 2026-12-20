@@ -80,8 +80,11 @@ class SkipMap:
             self.pos.append(np.nonzero(lat)[0].astype(np.int64))
             self.C.append(np.cumsum(lat).astype(np.int64))
             sk_ = np.nonzero(~lat)[0]                     # nxt[v]: the first octree unit >= v (umax + 1 if none)
-            j = np.searchsorted(sk_, np.arange(umax + 2))
-            self.nxt.append(np.where(j < len(sk_), sk_[np.minimum(j, max(len(sk_) - 1, 0))], umax + 1).astype(np.int64))
+            if len(sk_):
+                j = np.searchsorted(sk_, np.arange(umax + 2))
+                self.nxt.append(np.where(j < len(sk_), sk_[np.minimum(j, len(sk_) - 1)], umax + 1).astype(np.int64))
+            else:
+                self.nxt.append(np.full(umax + 2, umax + 1, dtype=np.int64))
 
     def left(self, k: int, u: int) -> int:
         """The lattice units after u before laser k's next octree unit."""
