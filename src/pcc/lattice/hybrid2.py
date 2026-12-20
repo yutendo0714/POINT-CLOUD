@@ -37,7 +37,7 @@ import torch
 
 from pcc.lattice import codec
 from pcc.lattice.context import UNIT, undo_motion
-from pcc.lattice.model import wrap_pi
+from pcc.lattice.model import OFF_MM, wrap_pi
 
 SPLITS = [0, 8, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64]     # the container's 4-bit split codes (laser_split_sectors)
 MAGIC = b"HYB2"
@@ -379,12 +379,16 @@ def lattice_keep(b: dict, side_all: dict, n_sec: int, Ls) -> np.ndarray:
 
 
 def encode_part(model, kw: dict, b: dict, posq: float, side_all: dict, n_sec: int, Ls, fb=None, device=None,
-                D: float | None = 1e-3, gap: float = 128.0, lead: int | None = None, skip: bool = True):
+                D: float | None = 1e-3, gap: float = 128.0, lead: int | None = None, skip: bool = True,
+                free: bool = False):
     """The lattice part's stream of the whole frame b (LatticeFrames, the rows' units from their first returns):
-    -> (stream, keep, stats). skip False: the steps over every unit (HB-206 off, the nominal sectors kept)."""
+    -> (stream, keep, stats). skip False: the steps over every unit (HB-206 off, the nominal sectors kept). free: the
+    encoder's choices (HB-144, same decoder). Inter (kw temporal): the previous scan and the relative pose as in
+    codec.encode. Tiles (kw sectors / bands) without the anchors only (their spans are not cut at the tiles yet)."""
     torch.set_num_threads(1)
     install_hook()
-    assert not kw.get("temporal") and not kw.get("units") and not kw.get("head_offsets") and not kw.get("sectors")
+    assert not kw.get("units") and not kw.get("head_offsets") and not kw.get("temporal_render")
+    assert not (D and (kw.get("sectors") or kw.get("bands"))), "hybrid2: anchors with tiles not supported yet"
     t0 = time.perf_counter()
     p = b["p"].numpy()
     laser = b["laser"].numpy()
@@ -411,11 +415,18 @@ def encode_part(model, kw: dict, b: dict, posq: float, side_all: dict, n_sec: in
     lat3 = b3 < b2
     code_steps_skip(cd, u_list, counts, a0, skm, lat3, E=E_LEFT)
     stats: dict = {"progress": None}
+    pose_b = b""
+    if kw.get("temporal"):                     # inter: the previous scan at this posQ and the relative pose
+        assert "pp" in b and "T" in b, "inter: the batch needs the previous scan (pp) and the relative pose (T)"
+        pose_b, Tq = codec.pose_side(b["T"].numpy()[0])
+        pp = b["pp"].numpy()
+        pv = np.round((pp * 1000.0 + OFF_MM) / posq).astype(np.int64) if len(pp) else np.zeros((0, 3), dtype=np.int64)
+        st.prev_pre = codec.prev_scan_state(st, pv, Tq, dedup=bool(kw.get("prev_dedup")))
     if D:
         st.anc = Anchors(cd, st, D, gap, p_raw=np.concatenate([p[ix] for ix in idx]) if sum(counts) else np.zeros((0, 3)))
-    codec.code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, device=device)
+    codec.code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free, device=device)
     payload = cd.finish()
-    head = codec.header_bytes(st, b"LAT3" if lat3 else b"LAT2", table=codec.hdr_table_id(kw.get("hdr_table")))
+    head = codec.header_bytes(st, b"LAT3" if lat3 else b"LAT2", table=codec.hdr_table_id(kw.get("hdr_table"))) + pose_b
     stream = head + struct.pack("<I", len(payload)) + payload
     stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=int(sum(counts)),
                  lat3=lat3, steps_lat2_bits=b2, steps_lat3_bits=b3, est_bits=dict(cd.bits),
@@ -425,8 +436,9 @@ def encode_part(model, kw: dict, b: dict, posq: float, side_all: dict, n_sec: in
 
 
 def decode_part(model, kw: dict, stream: bytes, n_sec: int, Ls, fb=None, device=None, D: float | None = 1e-3,
-                gap: float = 128.0, lead: int | None = None, skip: bool = True):
-    """-> the lattice part's voxels (laser by laser, as codec.decode) and statistics (the decoded side information)."""
+                gap: float = 128.0, lead: int | None = None, skip: bool = True, prev_vox: np.ndarray | None = None):
+    """-> the lattice part's voxels (laser by laser, as codec.decode) and statistics (the decoded side information).
+    prev_vox (inter): the previous scan as the caller decoded it."""
     torch.set_num_threads(1)
     install_hook()
     t0 = time.perf_counter()
@@ -449,6 +461,10 @@ def decode_part(model, kw: dict, stream: bytes, n_sec: int, Ls, fb=None, device=
     off += 1
     m = np.frombuffer(stream, dtype=np.float32, count=6, offset=off).astype(np.float64)
     off += 24
+    Tq = None
+    if kw.get("temporal"):                     # inter: the relative pose after the header
+        Tq = codec.pose_from_side(np.frombuffer(stream, dtype=np.float32, count=6, offset=off))
+        off += 24
     (n_pay,) = struct.unpack_from("<I", stream, off)
     off += 4
     cd = codec.Dec(stream[off:off + n_pay])
@@ -459,6 +475,8 @@ def decode_part(model, kw: dict, stream: bytes, n_sec: int, Ls, fb=None, device=
                              E=E_LEFT)
     st = HybState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, lead=lead, side_scale=(sc_ & 15, sc_ >> 4),
                   h_off=float(kw.get("h_off", 0.0)))
+    if Tq is not None:
+        st.prev_pre = codec.prev_scan_state(st, prev_vox, Tq, dedup=bool(kw.get("prev_dedup")))
     if D:
         st.anc = Anchors(cd, st, D, gap)
     stats: dict = {"progress": None}

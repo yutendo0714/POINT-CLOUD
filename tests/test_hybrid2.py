@@ -137,3 +137,44 @@ def test_roundtrip_part(D):
     whole = hybrid2.pack(16, Lc, 1 if D else 0, stream, b"oct")
     n_sec, Ls2, fl, s_lat, s_oct = hybrid2.unpack(whole)
     assert n_sec == 16 and list(Ls2) == Lc and fl == (1 if D else 0) and s_lat == stream and s_oct == b"oct"
+
+
+@pytest.mark.parametrize("tiles,D", [(True, None), (False, 1e-3)])
+def test_roundtrip_part_inter(tiles, D):
+    """Inter (EXP-0256's model, the previous scan and the relative pose): with its tiles (lead 6, the encoder's choices,
+    no anchors) and without them (anchors): the part decodes to its voxel set."""
+    from pcc.lattice import hybrid2
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, load_fb_base, make_model
+    from hybrid_codec import subset
+
+    run = "EXP-0256"
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    kw = dict(kw, lat_edge=True)
+    lead = 6
+    if not tiles:
+        kw = {k_: v for k_, v in kw.items() if k_ not in ("sectors", "bands", "stagger")}
+        lead = None
+    fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    b = collate([LatticeFrames([str(SCAN)], temporal=True, h_off=float(kw.get("h_off", 0.0)))[0]])
+    b = subset(b, (b["laser"] < 8) & (b["u"] < 1400))
+    laser = b["laser"].numpy()
+    idx = [np.where(laser == k)[0] for k in range(8)]
+    side_all = {k_: np.array([b[k_].numpy()[ix[0]] for ix in idx]) for k_ in ("th0", "a", "c")}
+    Ls = [8 if s_ % 2 == 0 else (3 if s_ % 4 == 1 else 0) for s_ in range(16)]
+    posq = 32.0
+    stream, kp, st = hybrid2.encode_part(model, kw, b, posq, side_all, 16, Ls, fb, D=D, lead=lead, free=tiles)
+    pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    vox, sd = hybrid2.decode_part(model, kw, stream, 16, Ls, fb, D=D, lead=lead, prev_vox=pv)
+    vin = np.round((b["p"].numpy()[kp] * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    ud, ui = np.unique(vox, axis=0), np.unique(vin, axis=0)
+    assert vox.shape == vin.shape and ud.shape == ui.shape and (ud == ui).all()
+    if D:
+        assert st["restarts"] > 0 and sd["anchors"] == st["anchors"]
