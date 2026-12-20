@@ -57,7 +57,8 @@ EXP-0259 lattice configs/lattice/EXP-0259_lattice_test_f3_msg_hoff.yaml
 EXP-0258 lattice configs/lattice/EXP-0258_lattice_test_f2_msg_hoff.yaml
 EXP-0260 lattice configs/lattice/EXP-0260_lattice_test_f4_msg_hoff.yaml
 ANA-FINAL1220-lat cmd scripts/exp/jobs/ANA_final_round_1220.sh
-# 2026-12-20 08:42: HB-207 runs outside the queue instead (session pcc-ana-hb207, my GPU slot after pcc-ana-hb200r, ~13:00)
+# 2026-12-20 08:42: HB-207 runs outside the queue instead (09:40: session pcc-ana-hyb2gpu, my GPU slot after pcc-ana-hb200r and
+# the final hybrid job's 0257 part, ~15:30 - scripts/exp/jobs/ANA_hyb2_gpu_1220.sh)
 # ANA-HB207 cmd scripts/exp/jobs/ANA_hb207_cond_octree.sh
 # HELD 2026-12-19 14:45 (see above): EXP-0239 lattice configs/lattice/EXP-0239_lattice_test_fast_intra_rowkey.yaml
 # HELD 2026-12-19 14:45 (see above): EXP-0240 lattice configs/lattice/EXP-0240_lattice_test_fast_inter_rowkey.yaml
