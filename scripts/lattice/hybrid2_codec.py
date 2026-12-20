@@ -180,21 +180,24 @@ def octree_main(a):
         st = codec.FrameState(1.0, [0] * len(a_), *codes, m, [np.zeros(0, np.int64)] * len(a_), side_scale=(ka, kc))
         side = dict(K=len(a_), n=st.n, th0=st.th0, a=st.a, c=st.c, m=st.m)   # the lattice header's values
         p = b["p"].numpy()
+        cache: dict = {}                       # one octree stream per distinct split (file bins / nominal sectors)
         for r in rs:
             if (f, r["posq"], r["variant"]) in done:
                 continue
             q = float(r["posq"])
             Ls = choice[f][f"{q:g}_{a.n_sec}"]["Ls"]
-            keep = file_keep(b, Ls, a.n_sec) if r["variant"] in ("base", "base1") else \
-                hybrid2.lattice_keep(b, side_all, a.n_sec, Ls)
+            form = "file" if r["variant"] in ("base", "base1") else "nominal"
+            keep = file_keep(b, Ls, a.n_sec) if form == "file" else hybrid2.lattice_keep(b, side_all, a.n_sec, Ls)
             assert int(keep.sum()) == r["n_lat"]
-            v_o = np.unique(np.round((p[~keep] * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
-            wrap.posq = q
-            wrap.sensor = side_sensor(side)
-            s_oct, _ = coder.compress(v_o.astype(np.float32), return_metadata=True)
-            dec_o, _ = coder.decompress(s_oct)
-            dec_o = np.unique(np.round(np.asarray(dec_o)).astype(np.int64), axis=0)
-            oct_ok = dec_o.shape == v_o.shape and bool((dec_o == v_o).all())
+            if (q, form) not in cache:
+                v_o = np.unique(np.round((p[~keep] * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
+                wrap.posq = q
+                wrap.sensor = side_sensor(side)
+                s_o, _ = coder.compress(v_o.astype(np.float32), return_metadata=True)
+                dec_o, _ = coder.decompress(s_o)
+                dec_o = np.unique(np.round(np.asarray(dec_o)).astype(np.int64), axis=0)
+                cache[(q, form)] = (s_o, dec_o.shape == v_o.shape and bool((dec_o == v_o).all()))
+            s_oct, oct_ok = cache[(q, form)]
             cont = r.get("container", 9 if r["variant"] == "base" else 10 + (a.n_sec + 1) // 2)
             tot = cont + r["lat_bytes"] + len(s_oct)
             row = dict(file=f, frame=r["frame"], posq=q, variant=r["variant"], n=r["n"], oct_bytes=len(s_oct),
