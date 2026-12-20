@@ -39,7 +39,11 @@ for r in EXP-0257 EXP-0258 EXP-0259 EXP-0260; do
   while ! ready $r; do sleep 300; done
 done
 while [ ! -f outputs/logs/analysis/final_cpu_1220_20261220_022433.status ]; do sleep 300; done
-while [ ! -f outputs/logs/analysis/hybrid_1220_20261220_022452.status ]; do sleep 300; done
+# (2026-12-20 18:00) the hybrid job stopped at 13:23 (K < 64 frames in laser_split_sectors.py table, fixed) and was
+# relaunched as ANA_hybrid_1220b.sh (session pcc-ana-hyb1220): wait for its four real-stream files and its end
+while tmux has-session -t '=pcc-ana-hyb1220' 2>/dev/null || [ ! -f outputs/runs/ANA-HB199/real_hybrid_final_EXP-0257.json ] \
+      || [ ! -f outputs/runs/ANA-HB199/real_hybrid_final_EXP-0258.json ] || [ ! -f outputs/runs/ANA-HB199/real_hybrid_final_EXP-0259.json ] \
+      || [ ! -f outputs/runs/ANA-HB199/real_hybrid_final_EXP-0260.json ]; do sleep 300; done
 # 1. KITTI-360 (GPU)
 for c in EXP-0257_lattice_test_f1_msg_hoff EXP-0258_lattice_test_f2_msg_hoff EXP-0259_lattice_test_f3_msg_hoff \
          EXP-0260_lattice_test_f4_msg_hoff; do
