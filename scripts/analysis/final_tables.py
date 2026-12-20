@@ -102,6 +102,10 @@ def rows_by_key(path: str, field: str = "bpp") -> dict:
 HYB = ROOT / "outputs/runs/ANA-HB199"
 HYB_RATES = (32, 64)
 HYB_CONTAINER_BITS = 40.0      # the split / mode byte and the lattice stream's length (4 bytes)
+# round 1220 (2026-12-20, before any test value): HYB1's per-sector streams also carry the count of turned lasers (1 byte;
+# + 1 byte per turned laser, ~6% of dev frame-rates, ~0.4 byte per frame on average - not counted here), the fix of the
+# rows re-based past +pi (scripts/lattice/hybrid_codec.py, ANA-0025 7)
+HYB_CONTAINER_BITS_1220 = 48.0
 
 
 def hybrid_ratios(run: str) -> dict:
@@ -121,7 +125,7 @@ def hybrid_ratios(run: str) -> dict:
     return out
 
 
-def hybrid_system(run, sname, frames, lat, octr, steps, hdr_bpp):
+def hybrid_system(run, sname, frames, lat, octr, steps, hdr_bpp, container_bits: float = HYB_CONTAINER_BITS):
     """Per rate the mean of min(the system's choice, the hybrid candidates) + 1 bit per frame, and at posQ 32 / 64 the
     shares (hybrid chosen, 16 sectors chosen)."""
     ds = "test" if sname == "test" else "kitti360"
@@ -143,7 +147,7 @@ def hybrid_system(run, sname, frames, lat, octr, steps, hdr_bpp):
                     if not (any(L < 64 for L in e["Ls"]) and any(L > 0 for L in e["Ls"])):
                         continue
                     b = ((e["lat"] + e["steps"]) * rat[q]["lat"] + e["oct"] * rat[q]["oct"] + 8.0 * rat[q]["framing"]
-                         + HYB_CONTAINER_BITS) / n + hdr_bpp[f]
+                         + container_bits) / n + hdr_bpp[f]
                     if b < best:
                         best, kind = b, ns
             vals.append(best + 1.0 / n)
@@ -241,7 +245,8 @@ def main():
             means[f"system {cname}"] = sysb
             means[f"system {cname} (lattice share)"] = share
             if a.hybrid:
-                hyb, hshare = hybrid_system(run, sname, frames, lat, per[octn], steps, hdr_bpp)
+                hyb, hshare = hybrid_system(run, sname, frames, lat, per[octn], steps, hdr_bpp,
+                                            HYB_CONTAINER_BITS_1220 if a.round == "1220" else HYB_CONTAINER_BITS)
                 means[f"system {cname} + hybrid"] = hyb
                 means[f"system {cname} + hybrid (hybrid share)"] = hshare
         res = {"frames": len(frames), "means": means, "bd": {}}

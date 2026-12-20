@@ -3,7 +3,11 @@ adopted first form (HYB1 with HB-200's per-sector splits), on the same frames an
 
 Variants of the lattice part (the octree codes the rest of the frame):
   base        HB-200 as adopted: the file-azimuth sectors, rows re-based at their first lattice return, the codec's
-              C++ steps (hybrid_codec.py --sector-choice), container HYB1;
+              C++ steps (hybrid_codec.py --sector-choice), container HYB1 - with the wrap of rows moved past +pi
+              (found here, 2026-12-20; hybrid_codec.py's docstring);
+  base1       base with that fixed (hybrid_codec.turned; the container lists the turned lasers) - the same lattice
+              stream as base where no row wraps (reused);
+  nominal     the nominal-azimuth sectors and rows not re-based, nothing else (the first lattice unit sent);
   hb206       the nominal-azimuth sectors, rows not re-based, the steps over the lattice units (pcc.lattice.hybrid2);
   hb205_206   hb206 + the phase anchors at the restarts (D = 1 mrad, gap 128 units);
   hb205       the anchors with the steps over every unit (the nominal sectors kept) - the decomposition.
@@ -42,14 +46,16 @@ from pcc.lattice.model import OFF_MM  # noqa: E402
 
 OUT = ROOT / "outputs/runs/ANA-HB205"
 CHOICE = ROOT / "outputs/runs/ANA-HB199/sec_choice_EXP-0254_s20_lam45_fr300.json"
-VARIANTS = {"base": None, "hb206": dict(D=None, skip=True), "hb205_206": dict(D=1e-3, skip=True),
-            "hb205": dict(D=1e-3, skip=False)}
+VARIANTS = {"base": None, "base1": None, "hb206": dict(D=None, skip=True), "hb205_206": dict(D=1e-3, skip=True),
+            "hb205": dict(D=1e-3, skip=False), "nominal": dict(D=None, skip=False)}
 
 
 def frames(a) -> list[str]:
     from laser_split_sectors import files_for
     choice = json.loads(CHOICE.read_text())
     files = [f for f in files_for(20, "dev") if f in choice][:: a.every]
+    if a.only:
+        files = [f for f in files if Path(f).stem in a.only]
     return files[a.shard:: a.shards]
 
 
@@ -68,7 +74,7 @@ def side_of(b: dict) -> dict:
 
 
 def lattice_main(a):
-    from hybrid_codec import subset
+    from hybrid_codec import parse_turn, rebase_rows, subset, turn_bytes, turned
     from train_lattice import load_config, load_fb_base, make_model, with_feedback, with_messages
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{a.run}_*.yaml"))))
     model, kw = make_model(cfg["model"])
@@ -79,7 +85,7 @@ def lattice_main(a):
     ckw = {k_: v for k_, v in kw.items() if k_ not in ("lat_edge", "units", "hdr_table")}
     choice = json.loads(CHOICE.read_text())
     files = frames(a)
-    out = OUT / f"hyb2_lattice_{a.run}_s{a.shard}of{a.shards}.json"
+    out = OUT / f"hyb2_lattice_{a.run}{a.tag}_s{a.shard}of{a.shards}.json"
     rows = json.loads(out.read_text()) if (a.resume and out.exists()) else []
     done = {(r["file"], r["posq"], r["variant"]) for r in rows}
     t_start = time.time()
@@ -98,19 +104,20 @@ def lattice_main(a):
                     continue
                 t0 = time.perf_counter()
                 ovr = None
-                if v == "base":
+                turn = []
+                if v in ("base", "base1"):
                     keep = file_keep(b, Ls, a.n_sec)
                     bt = subset(b, torch.from_numpy(keep))
-                    lt, ut = bt["laser"].numpy(), bt["u"].numpy().copy()
-                    th0n = np.asarray(side_all["th0"], dtype=np.float64).copy()
-                    for k in range(K):                          # re-based rows (hybrid_codec.py)
-                        ik = np.where(lt == k)[0]
-                        if len(ik) and ut[ik[0]] != 0:
-                            th0n[k] = float(np.angle(np.exp(1j * (th0n[k] + ut[ik[0]] * UNIT))))
-                            ut[ik] -= ut[ik[0]]
-                    bt_c = dict(bt, u=torch.from_numpy(ut).to(bt["u"].dtype))
-                    s_lat, se = codec.encode(model, kw, bt_c, q, fb, side_all=dict(side_all, th0=th0n))
-                    extra = {}
+                    bt_c, side_l, turn = rebase_rows(bt, side_all)          # re-based rows (hybrid_codec.py)
+                    prev_base = next((r for r in rows if r["file"] == f and r["posq"] == q and r["variant"] == "base"), None)
+                    if v == "base1" and not turn and prev_base is not None:
+                        r = dict(prev_base, variant="base1", container=10, turned=[])     # the same lattice stream
+                        rows.append(r)
+                        out.write_text(json.dumps(rows))
+                        continue
+                    with turned(turn if v == "base1" else []):
+                        s_lat, se = codec.encode(model, kw, bt_c, q, fb, side_all=side_l)
+                    extra = dict(container=(10 + len(turn)) if v == "base1" else 9, turned=turn)
                 else:
                     cv = VARIANTS[v]
                     s_lat, keep, se = hybrid2.encode_part(model, kw, b, q, side_all, a.n_sec, Ls, fb, D=cv["D"],
@@ -118,7 +125,8 @@ def lattice_main(a):
                     bt = subset(b, torch.from_numpy(keep))
                     if cv["D"]:
                         ovr = se.pop("ovr")
-                    extra = dict(restarts=se.get("restarts", 0), n_anchors=len(se.get("anchors", [])))
+                    extra = dict(restarts=se.get("restarts", 0), n_anchors=len(se.get("anchors", [])),
+                                 container=10 + (a.n_sec + 1) // 2)
                 enc_s = time.perf_counter() - t0
                 with torch.no_grad():                           # the model's estimate on the part (the codec's inputs)
                     bb = dict(bt) if ovr is None else dict(bt, th_pred_ovr=torch.from_numpy(ovr))
@@ -126,8 +134,9 @@ def lattice_main(a):
                     est_model = float(model(ctx).double().sum())
                 ok = None
                 if fi < a.decode:
-                    if v == "base":
-                        vox, _ = codec.decode(model, kw, s_lat, fb)
+                    if v in ("base", "base1"):
+                        with turned(parse_turn(turn_bytes(turn))[0] if v == "base1" else []):
+                            vox, _ = codec.decode(model, kw, s_lat, fb)
                     else:
                         vox, _ = hybrid2.decode_part(model, kw, s_lat, a.n_sec, Ls, fb, D=VARIANTS[v]["D"],
                                                      skip=VARIANTS[v]["skip"])
@@ -176,7 +185,8 @@ def octree_main(a):
                 continue
             q = float(r["posq"])
             Ls = choice[f][f"{q:g}_{a.n_sec}"]["Ls"]
-            keep = file_keep(b, Ls, a.n_sec) if r["variant"] == "base" else hybrid2.lattice_keep(b, side_all, a.n_sec, Ls)
+            keep = file_keep(b, Ls, a.n_sec) if r["variant"] in ("base", "base1") else \
+                hybrid2.lattice_keep(b, side_all, a.n_sec, Ls)
             assert int(keep.sum()) == r["n_lat"]
             v_o = np.unique(np.round((p[~keep] * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
             wrap.posq = q
@@ -185,7 +195,7 @@ def octree_main(a):
             dec_o, _ = coder.decompress(s_oct)
             dec_o = np.unique(np.round(np.asarray(dec_o)).astype(np.int64), axis=0)
             oct_ok = dec_o.shape == v_o.shape and bool((dec_o == v_o).all())
-            cont = 9 if r["variant"] == "base" else 10 + (a.n_sec + 1) // 2
+            cont = r.get("container", 9 if r["variant"] == "base" else 10 + (a.n_sec + 1) // 2)
             tot = cont + r["lat_bytes"] + len(s_oct)
             row = dict(file=f, frame=r["frame"], posq=q, variant=r["variant"], n=r["n"], oct_bytes=len(s_oct),
                        oct_framing=anypcc_framing(s_oct), oct_ok=oct_ok, lat_bytes=r["lat_bytes"], container=cont,
@@ -201,16 +211,17 @@ def summarize(rows):
     tab: dict = {}
     for r in rows:
         tab.setdefault((r["file"], r["posq"]), {})[r["variant"]] = r["bpp"]
-    for q in sorted({r["posq"] for r in rows}):
-        for v in [x for x in VARIANTS if x != "base"]:
-            pairs = [(t["base"], t[v]) for (f, q_), t in tab.items() if q_ == q and "base" in t and v in t]
-            if not pairs:
-                continue
-            bs, vs = np.array(pairs).T
-            rel = vs / bs - 1
-            print(f"posQ {q:g} {v}: {len(pairs)} frames, base {bs.mean():.4f} -> {vs.mean():.4f} bpp "
-                  f"({100 * (vs.mean() / bs.mean() - 1):+.2f}%, median {100 * np.median(rel):+.2f}%, "
-                  f"lower on {100 * np.mean(rel < 0):.0f}%)")
+    for ref in ("base", "base1"):
+        for q in sorted({r["posq"] for r in rows}):
+            for v in [x for x in VARIANTS if x != ref]:
+                pairs = [(t[ref], t[v]) for (f, q_), t in tab.items() if q_ == q and ref in t and v in t]
+                if not pairs:
+                    continue
+                bs, vs = np.array(pairs).T
+                rel = vs / bs - 1
+                print(f"against {ref}: posQ {q:g} {v}: {len(pairs)} frames, {bs.mean():.4f} -> {vs.mean():.4f} bpp "
+                      f"({100 * (vs.mean() / bs.mean() - 1):+.2f}%, median {100 * np.median(rel):+.2f}%, "
+                      f"lower on {100 * np.mean(rel < 0):.0f}%)")
 
 
 def main():
@@ -226,6 +237,8 @@ def main():
     ap.add_argument("--variants", nargs="+", default=list(VARIANTS))
     ap.add_argument("--decode", type=int, default=0, help="decode the shard's first N frames and compare")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--only", nargs="*", default=None, help="frame stems (a check on chosen frames)")
+    ap.add_argument("--tag", default="", help="output name tag (e.g. _check: not read by the octree step)")
     ap.add_argument("--weights", default="outputs/runs/EXP-0202/model_final.pt")
     ap.add_argument("--cone-max-mm", type=float, default=512.0)
     a = ap.parse_args()

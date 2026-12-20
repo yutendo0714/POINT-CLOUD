@@ -2,7 +2,14 @@
 AnyPcc + cone (upstream's reference coder with the cone prior, as scripts/anypcc/real_cone.py), the decoder's voxel set
 the union of both parts.
 
-Container: b"HYB1" + L (uint8) + the lattice stream's length (uint32) + the lattice stream + the octree stream.
+Container: b"HYB1" + L (uint8) + the lattice stream's length (uint32) [+ with L = 255 (HB-200's per-sector split): the
+count of turned lasers (uint8) and their indices (uint8 each)] + the lattice stream + the octree stream.
+  * HB-200's rows start at their first lattice return (th0 moved by its units). A row moved past +pi (KITTI's rows start
+    near 0 rad and run a full turn) wraps in the header's int16 code to -pi..0, a turn below its neighbours' unwrapped
+    azimuths, and the rows-above windows lost it (2026-12-20, ANA-0025 7: 08/000480 lattice part +8% / +15% over its
+    estimate at posQ 32 / 64; 6 of 102 dev frame-rates). Fix (before any test value): the container lists those lasers
+    and both sides add one turn to their dequantised start azimuth and start units (turned(): codec.FrameState and
+    codec.start_units wrapped while the part is coded, this process only).
   * The lattice stream (pcc.lattice.codec.encode(side_all=...)) carries every laser's side information (n_k = 0 below L),
     so the octree part needs none of its own: both sides build its cone prior from the lattice header's dequantised
     cones and motion (the decoder's values, also on the encoder side).
@@ -42,6 +49,71 @@ from train_lattice import load_config, make_model, with_feedback, with_messages 
 
 OFF = 131072.0
 MAGIC = b"HYB1"
+TURN_UNITS = int(round(2 * math.pi / UNIT))       # 4,000 units per turn
+
+
+class turned:
+    """While the lattice part is coded (encode or decode): the lasers in `lasers` get one turn (2 pi, 4,000 units)
+    added to their dequantised start azimuth and start units - codec.FrameState and codec.start_units wrapped, restored
+    on exit (this process only; nothing changes for an empty set)."""
+
+    def __init__(self, lasers):
+        self.lasers = sorted(int(k) for k in lasers)
+
+    def __enter__(self):
+        self.fs, self.su = codec.FrameState, codec.start_units
+        if not self.lasers:
+            return self
+        lasers, base_fs, base_su = self.lasers, self.fs, self.su
+
+        class TurnState(base_fs):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                for k in lasers:
+                    if k < self.K:
+                        self.th0[k] += 2 * math.pi
+                un = UNIT if self.unit is None else self.unit
+                self.nom = [self.th0[k] + un * self.u[k] for k in range(self.K)]
+                self.nom_flat = np.concatenate(self.nom) if int(self.off[-1]) else np.zeros(0)
+
+        def start_units(th0_codes):
+            a0 = base_su(th0_codes)
+            return [x + (TURN_UNITS if k in lasers else 0) for k, x in enumerate(a0)]
+
+        codec.FrameState, codec.start_units = TurnState, start_units
+        return self
+
+    def __exit__(self, *exc):
+        codec.FrameState, codec.start_units = self.fs, self.su
+        return False
+
+
+def turn_bytes(lasers) -> bytes:
+    ls = sorted(int(k) for k in lasers)
+    return struct.pack(f"<B{len(ls)}B", len(ls), *ls)
+
+
+def rebase_rows(bt: dict, side_all: dict):
+    """HB-200: each laser's first kept return becomes its row's start (u from 0, th0 moved by the same units) ->
+    (the part with re-based units, the side information with the moved start azimuths, the lasers moved past +pi)."""
+    lt, ut = bt["laser"].numpy(), bt["u"].numpy().copy()
+    th0n = np.asarray(side_all["th0"], dtype=np.float64).copy()
+    turn = []
+    for k in range(len(th0n)):
+        ik = np.where(lt == k)[0]
+        if len(ik) and ut[ik[0]] != 0:
+            moved = th0n[k] + ut[ik[0]] * UNIT
+            th0n[k] = float(np.angle(np.exp(1j * moved)))
+            if moved > math.pi:
+                turn.append(k)
+            ut[ik] -= ut[ik[0]]
+    return dict(bt, u=torch.from_numpy(ut).to(bt["u"].dtype)), dict(side_all, th0=th0n), turn
+
+
+def parse_turn(data: bytes, off: int = 0) -> tuple[list[int], int]:
+    """-> the turned lasers and the offset after the list."""
+    n = data[off]
+    return list(data[off + 1:off + 1 + n]), off + 1 + n
 
 
 def octree_coder(weights: str, cone_max_mm: float, prev: str | None = None):
@@ -230,18 +302,10 @@ def main():
                         if fb is not None:
                             ctx = with_feedback(ctx, fb, bt, q, kw)
                         est_lat_model = float(model(with_messages(ctx, model)).double().sum())
-                    # each laser's first kept return becomes its row's start: u from 0, th0 moved by the same units
-                    lt, ut = bt["laser"].numpy(), bt["u"].numpy().copy()
-                    th0n = np.asarray(side_all["th0"], dtype=np.float64).copy()
-                    for k in range(K):
-                        ik = np.where(lt == k)[0]
-                        if len(ik) and ut[ik[0]] != 0:
-                            th0n[k] = float(np.angle(np.exp(1j * (th0n[k] + ut[ik[0]] * UNIT))))
-                            ut[ik] -= ut[ik[0]]
-                    bt = dict(bt, u=torch.from_numpy(ut).to(bt["u"].dtype))
-                    side_l = dict(side_all, th0=th0n)
+                    bt, side_l, turn = rebase_rows(bt, side_all)
                 else:
                     assert 0 < L < K, "the hybrid needs both parts (L = 0 / 64 are the octree / lattice alone)"
+                    turn = None
                     keep = b["laser"] < L
                     bt = subset(b, keep)
                     with torch.no_grad():                 # the lattice part's estimate (top L lasers, full-frame context)
@@ -251,9 +315,13 @@ def main():
                         bits = model(with_messages(ctx, model)).double().numpy()
                     est_lat_model = float(bits[keep.numpy()].sum())
                 t0 = time.perf_counter()
-                s_lat, se = codec.encode(model, kw, bt, q, fb, free=a.free, lead=a.lead, device=a.device, side_all=side_l)
+                with turned(turn or []):
+                    s_lat, se = codec.encode(model, kw, bt, q, fb, free=a.free, lead=a.lead, device=a.device,
+                                             side_all=side_l)
                 enc_lat = time.perf_counter() - t0
-                vox_l, sd = codec.decode(model, kw, s_lat, fb, lead=a.lead, device=a.device, prev_vox=pv)
+                turn_dec = parse_turn(turn_bytes(turn))[0] if turn is not None else []   # the decoder's list (container)
+                with turned(turn_dec):
+                    vox_l, sd = codec.decode(model, kw, s_lat, fb, lead=a.lead, device=a.device, prev_vox=pv)
                 side_state = sd["side"]
                 v_l_in = np.round((bt["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64)
                 u_dec, u_in = np.unique(vox_l, axis=0), np.unique(v_l_in, axis=0)   # the set (free: duplicates may move)
@@ -276,7 +344,8 @@ def main():
                     est_oct = float(est_model(x, sensor=wrap.sensor, posq=q, return_bits=True))
                 union = np.unique(np.concatenate([vox_l, dec_o]), axis=0)
                 lossless = bool(lat_ok and oct_ok and union.shape == vin.shape and (union == vin).all())
-                stream = MAGIC + struct.pack("<BI", L, len(s_lat)) + s_lat + s_oct
+                stream = MAGIC + struct.pack("<BI", L, len(s_lat)) + (turn_bytes(turn) if turn is not None else b"") \
+                    + s_lat + s_oct
                 n = len(b["p"])
                 r = dict(run=a.run, frame=fr, seq=Path(f).parts[-3], posq=q, L=L, n=n, lossless=lossless, lat_ok=lat_ok,
                          oct_ok=oct_ok,
@@ -287,7 +356,9 @@ def main():
                          est_oct_bpp=est_oct / n, real_oct_bpp=8.0 * len(s_oct) / n,
                          oct_framing_bytes=anypcc_framing(s_oct),
                          real_oct_coded_bpp=8.0 * (len(s_oct) - anypcc_framing(s_oct)) / n,
-                         enc_lat_s=enc_lat, dec_lat_s=sd["dec_s"], enc_oct_s=enc_oct, free=a.free)
+                         enc_lat_s=enc_lat, dec_lat_s=sd["dec_s"], enc_oct_s=enc_oct, free=a.free,
+                         turned=list(turn) if turn is not None else None,
+                         container_bytes=len(stream) - len(s_lat) - len(s_oct))
                 rows.append(r)
                 print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}), flush=True)
                 Path(ROOT / a.out).parent.mkdir(parents=True, exist_ok=True)
