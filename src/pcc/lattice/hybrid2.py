@@ -10,8 +10,9 @@ Here the container sends the splits L_s (4 bits each, codes into SPLITS) and:
   * HB-206: the sectors come from each return's nominal azimuth th0_k + 0.09 deg x u (the header's dequantised start
     azimuth, the row not re-based), so both sides know every laser's octree units (sectors with L_s <= k): the steps
     are coded as counts of the laser's lattice units (the gap's units skipped), while the step coders' states (LAT2's
-    beat, LAT3's references at absolute units) advance by the true steps. A row whose start unit is an octree unit sends
-    its first lattice return as its index among the row's lattice units.
+    beat, LAT3's references at absolute units) advance by the true steps; a step from a return with at most E_LEFT
+    lattice units left before an octree unit has its own adaptive table (the crossings: 2.6 instead of ~5 bits). A row
+    whose start unit is an octree unit sends its first lattice return as its index among the row's lattice units.
   * HB-205: at each restart (a row's first lattice return more than `gap` units after the row's start, or a return
     after a gap of more than `gap` units) the encoder sends the residual between the true phase (the raw point's firing
     azimuth minus 0.09 deg x its units) and the decoder's built-in prediction there, quantised with step D, as an
@@ -42,6 +43,8 @@ SPLITS = [0, 8, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64]     # the container's 4-
 MAGIC = b"HYB2"
 UMAX = 8191                     # units per row the skip maps cover (a turn is ~4,000)
 WK = 32                         # build_context's Kalman window (azpred "kalman")
+E_LEFT = 1                      # the steps' own tables where <= 1 lattice unit is left before an octree unit (2026-12-20:
+                                # 13 dev frames, -35 / -60 bits per frame at posQ 32 / 64 against none; 0 / 2 / 3 / 5 less)
 QK = (0.05e-3) ** 2
 JIT = (0.02e-3) ** 2
 HALF = None
@@ -70,12 +73,19 @@ class SkipMap:
         Ls = np.asarray(Ls, dtype=np.int64)
         uu = np.arange(umax + 1, dtype=np.float64)
         self.umax = umax
-        self.pos, self.C, self.lat = [], [], []
+        self.pos, self.C, self.lat, self.nxt = [], [], [], []
         for k in range(len(th0)):
             lat = Ls[nominal_sector(float(th0[k]) + UNIT * uu, n_sec)] > k
             self.lat.append(lat)
             self.pos.append(np.nonzero(lat)[0].astype(np.int64))
             self.C.append(np.cumsum(lat).astype(np.int64))
+            sk_ = np.nonzero(~lat)[0]                     # nxt[v]: the first octree unit >= v (umax + 1 if none)
+            j = np.searchsorted(sk_, np.arange(umax + 2))
+            self.nxt.append(np.where(j < len(sk_), sk_[np.minimum(j, max(len(sk_) - 1, 0))], umax + 1).astype(np.int64))
+
+    def left(self, k: int, u: int) -> int:
+        """The lattice units after u before laser k's next octree unit."""
+        return int(self.nxt[k][u + 1]) - (u + 1)
 
 
 def uint_bits(v: int) -> float:
@@ -84,13 +94,15 @@ def uint_bits(v: int) -> float:
 
 
 # ------------------------------------------------------------------------------------------------- the steps
-def code_steps_skip(cd, u_list, counts, a0, sk: SkipMap | None, lat3: bool, u0s=None, R: int = 6):
+def code_steps_skip(cd, u_list, counts, a0, sk: SkipMap | None, lat3: bool, u0s=None, R: int = 6, E: int = -1):
     """The step classes of codec.code_steps_py (lat3 False) / code_steps_xl_py (lat3 True), each step coded as the count
     of the laser's lattice units it advances (sk None: all units, the same symbols as those coders). cd: an Enc / Dec,
     or None for the code length only (returns it). u_list: the encoder's units (None: decode, with u0s the rows' first
-    units). The coders' states use the true steps."""
+    units). The coders' states use the true steps. E >= 0: where at most E lattice units are left before the laser's
+    next octree unit (decodable), the step's own adaptive table per left count (the steps over an octree range)."""
     cnt_l = np.ones((16, 16, 16), dtype=np.int64)
     cnt_x = np.ones((23, 5, 16), dtype=np.int64)
+    cnt_e = np.ones((max(E, 0) + 1, 16), dtype=np.int64)
     evs: list[np.ndarray] = []
     out = []
     bits = 0.0
@@ -116,7 +128,10 @@ def code_steps_skip(cd, u_list, counts, a0, sk: SkipMap | None, lat3: bool, u0s=
                     key = (sum(al.hits[-8:]), al.conf())
                     if bkey is None or key > bkey:
                         best, bkey = al, key
-            if best is not None and best.conf() >= 2:
+            e = sk.left(k, int(u[j - 1])) if (sk is not None and E >= 0) else E + 1
+            if e <= E:
+                c = cnt_e[e]
+            elif best is not None and best.conf() >= 2:
                 c = cnt_x[int(np.clip(best.pred - here, -2, 20)) + 2, best.conf()]
             else:
                 c = cnt_l[min(since, 15), period]
@@ -388,10 +403,10 @@ def encode_part(model, kw: dict, b: dict, posq: float, side_all: dict, n_sec: in
     cd = codec.Enc()
     code_u0(cd, sk, counts, [int(u[0]) if len(u) else 0 for u in u_list])
     skm = sk if skip else None
-    b2 = code_steps_skip(None, u_list, counts, a0, skm, False)
-    b3 = code_steps_skip(None, u_list, counts, a0, skm, True)
+    b2 = code_steps_skip(None, u_list, counts, a0, skm, False, E=E_LEFT)
+    b3 = code_steps_skip(None, u_list, counts, a0, skm, True, E=E_LEFT)
     lat3 = b3 < b2
-    code_steps_skip(cd, u_list, counts, a0, skm, lat3)
+    code_steps_skip(cd, u_list, counts, a0, skm, lat3, E=E_LEFT)
     stats: dict = {"progress": None}
     if D:
         st.anc = Anchors(cd, st, D, gap, p_raw=np.concatenate([p[ix] for ix in idx]) if sum(counts) else np.zeros((0, 3)))
@@ -437,7 +452,8 @@ def decode_part(model, kw: dict, stream: bytes, n_sec: int, Ls, fb=None, device=
     th0d = np.asarray(arrs[0], dtype=np.int16).astype(np.float64) * codec.Q_TH0
     sk = SkipMap(th0d, Ls, n_sec)
     u0 = code_u0(cd, sk, counts, None)
-    u_list = code_steps_skip(cd, None, counts, codec.start_units(arrs[0]), sk if skip else None, lat3, u0s=u0)
+    u_list = code_steps_skip(cd, None, counts, codec.start_units(arrs[0]), sk if skip else None, lat3, u0s=u0,
+                             E=E_LEFT)
     st = HybState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, lead=lead, side_scale=(sc_ & 15, sc_ >> 4),
                   h_off=float(kw.get("h_off", 0.0)))
     if D:

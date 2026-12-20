@@ -65,14 +65,19 @@ def test_steps_skip_roundtrip():
     sk = hybrid2.SkipMap(th0d, Ls, 16)
     a0 = codec.start_units(codes)
     for lat3 in (False, True):
-        e = codec.Enc()
-        u0 = [int(u[0]) if len(u) else 0 for u in u_list]
-        hybrid2.code_u0(e, sk, counts, u0)
-        hybrid2.code_steps_skip(e, u_list, counts, a0, sk, lat3)
-        d = codec.Dec(e.finish())
-        u0d = hybrid2.code_u0(d, sk, counts, None)
-        back = hybrid2.code_steps_skip(d, None, counts, a0, sk, lat3, u0s=u0d)
-        assert all(np.array_equal(x, y) for x, y in zip(u_list, back))
+        for E in (-1, hybrid2.E_LEFT):
+            e = codec.Enc()
+            u0 = [int(u[0]) if len(u) else 0 for u in u_list]
+            hybrid2.code_u0(e, sk, counts, u0)
+            hybrid2.code_steps_skip(e, u_list, counts, a0, sk, lat3, E=E)
+            d = codec.Dec(e.finish())
+            u0d = hybrid2.code_u0(d, sk, counts, None)
+            back = hybrid2.code_steps_skip(d, None, counts, a0, sk, lat3, u0s=u0d, E=E)
+            assert all(np.array_equal(x, y) for x, y in zip(u_list, back))
+            e0 = codec.Enc()                     # the first units' bits alone (code_u0 counts as "steps" too)
+            hybrid2.code_u0(e0, sk, counts, u0)
+            L = hybrid2.code_steps_skip(None, u_list, counts, a0, sk, lat3, E=E)
+            assert abs(L + e0.bits.get("steps", 0.0) - e.bits["steps"]) < 1e-6 * L
         with_skip = hybrid2.code_steps_skip(None, u_list, counts, a0, sk, lat3)
         plain = hybrid2.code_steps_skip(None, u_list, counts, a0, None, lat3)
         assert with_skip < plain
