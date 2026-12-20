@@ -190,13 +190,22 @@ def framing_bits(Ls) -> float:
     return 8.0 * OCT_FRAMING[0] if any(L < 64 for L in Ls) else 0.0
 
 
+def rows64(x) -> np.ndarray:
+    """(K, NB) -> (64, NB). A frame whose lowest lasers have no returns has K < 64 (3 of the 413 test frames:
+    K = 60, 60, 63; the final round's hybrid job stopped on it, 2026-12-20 13:23): the missing rows hold no returns
+    and no bits, so a split L >= K keeps every laser on the lattice."""
+    x = np.asarray(x, dtype=np.float64)
+    K = max(SPLITS)
+    return np.concatenate([x, np.zeros((K - len(x), x.shape[1]))]) if len(x) < K else x
+
+
 def choose_dp(la: dict, oc: dict, qs: str, n_sec: int, lam: float):
     """The per-sector split with a cost of lam bits per laser whose coder changes at a sector border (the row is
     interrupted: the lattice's context across the gap, the steps): min over {L_s} of sum_s c(s, L_s) +
     lam * sum_s |L_s - L_{s+1}| (circular), by dynamic programming over the sectors for each choice of L_0.
     -> (total bits, [L per sector])."""
-    lb = np.array(la["bits"][qs])
-    cnt = np.array(la["cnt"])
+    lb = rows64(la["bits"][qs])
+    cnt = rows64(la["cnt"])
     cum = np.concatenate([np.zeros((1, NB)), np.cumsum(lb, 0)])
     ccum = np.concatenate([np.zeros((1, NB)), np.cumsum(cnt, 0)])
     w = NB // n_sec
@@ -233,8 +242,8 @@ def choose_dp(la: dict, oc: dict, qs: str, n_sec: int, lam: float):
 
 def choose(la: dict, oc: dict, qs: str, n_sec: int):
     """-> (total bits, [L per sector]) of the decomposed estimate for one frame."""
-    lb = np.array(la["bits"][qs])                   # (K, NB)
-    cnt = np.array(la["cnt"])
+    lb = rows64(la["bits"][qs])                     # (64, NB)
+    cnt = rows64(la["cnt"])
     cum = np.concatenate([np.zeros((1, NB)), np.cumsum(lb, 0)])           # bits of the top L lasers per bin
     ccum = np.concatenate([np.zeros((1, NB)), np.cumsum(cnt, 0)])
     w = NB // n_sec
