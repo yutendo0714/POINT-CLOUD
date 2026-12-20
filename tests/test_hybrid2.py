@@ -139,10 +139,11 @@ def test_roundtrip_part(D):
     assert n_sec == 16 and list(Ls2) == Lc and fl == (1 if D else 0) and s_lat == stream and s_oct == b"oct"
 
 
-@pytest.mark.parametrize("tiles,D", [(True, None), (False, 1e-3)])
+@pytest.mark.parametrize("tiles,D", [(True, None), (False, 1e-3), (True, 1e-3)])
 def test_roundtrip_part_inter(tiles, D):
-    """Inter (EXP-0256's model, the previous scan and the relative pose): with its tiles (lead 6, the encoder's choices,
-    no anchors) and without them (anchors): the part decodes to its voxel set."""
+    """Inter (EXP-0256's model, the previous scan and the relative pose): with its tiles (lead 6, the encoder's choices)
+    and without them, with and without the anchors (with tiles their spans stay in their chains): the part decodes to
+    its voxel set."""
     from pcc.lattice import hybrid2
     from pcc.lattice.data import LatticeFrames, collate
     from pcc.lattice.model import OFF_MM
@@ -177,4 +178,7 @@ def test_roundtrip_part_inter(tiles, D):
     ud, ui = np.unique(vox, axis=0), np.unique(vin, axis=0)
     assert vox.shape == vin.shape and ud.shape == ui.shape and (ud == ui).all()
     if D:
-        assert st["restarts"] > 0 and sd["anchors"] == st["anchors"]
+        # with tiles (8 sectors of 45 deg) a lattice part that stops at a 22.5-deg octree sector resumes in the next
+        # tile: the restart is a chain head (nominal azimuth, as the tiled codec) - no anchors in this crop
+        assert (st["restarts"] == 0) if tiles else (st["restarts"] > 0)
+        assert sd["anchors"] == st["anchors"]

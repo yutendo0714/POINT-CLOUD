@@ -225,24 +225,42 @@ class Anchors:
         N = int(st.off[-1])
         self.ovr_flat = np.full(N, np.nan)
         self.done = np.zeros(N, dtype=bool)
+        self.restart = self.span = self.sec = None              # set at the first wavefront step (_spans)
+        self.N = N
+        self.phi: dict = {}
+        self.cnt = np.ones(16, dtype=np.int64)
+        self.p_raw = p_raw
+        self.syms: list[int] = []
+
+    def _spans(self, st):
+        """The restarts and their spans, once the codec has cut the tiles (code_geometry's set_sectors): untiled, a
+        row's first lattice return more than `gap` units after its start and every return after a gap of more than
+        `gap` units; with tiles (chains = laser x sector) only the latter within a chain (a chain's head keeps the
+        nominal azimuth, as the tiled codec). A span: the restart and the next returns of its chain, up to WK, until
+        the next restart."""
+        N = self.N
         self.restart = np.zeros(N, dtype=bool)
         self.span = np.full(N, -1, dtype=np.int64)
+        tiles = st.sec is not None
+        assert not st.stagger, "hybrid2 anchors: not with stagger (HB-179)"
+        self.sec = st.sec_flat if tiles else np.zeros(N, dtype=np.int64)
         for k in range(st.K):
             u = st.u[k]
             if not len(u):
                 continue
             o = int(st.off[k])
-            r = np.r_[u[0] > self.gap, np.diff(u) > self.gap]
+            s_ = self.sec[o:o + len(u)]
+            jump = np.r_[False, np.diff(u) > self.gap]
+            if tiles:
+                r = jump & np.r_[False, s_[1:] == s_[:-1]]
+            else:
+                r = jump | np.r_[u[0] > self.gap, np.zeros(len(u) - 1, dtype=bool)]
             self.restart[o:o + len(u)] = r
             for i in np.nonzero(r)[0].tolist():
                 for e in range(i, min(i + WK, len(u))):
-                    if e > i and r[e]:
+                    if e > i and (r[e] or s_[e] != s_[i]):
                         break
                     self.span[o + e] = o + i
-        self.phi: dict = {}
-        self.cnt = np.ones(16, dtype=np.int64)
-        self.p_raw = p_raw
-        self.syms: list[int] = []
 
     def _true_phase(self, st, g: int) -> float:
         pt = torch.from_numpy(np.asarray(self.p_raw[g], dtype=np.float64)[None])
@@ -259,10 +277,13 @@ class Anchors:
     def _builtin(self, st, k: int, i: int) -> float:
         """The built-in phase prediction at return i of laser k (its previous <= WK decoded returns; the nominal start
         azimuth without one)."""
-        if i == 0:
-            return float(st.th0[k])
         o = int(st.off[k])
-        g = np.arange(o + max(0, i - WK), o + i)
+        j0 = i
+        while j0 > max(0, i - WK) and self.sec[o + j0 - 1] == self.sec[o + i]:     # the chain's previous returns
+            j0 -= 1
+        if j0 == i:
+            return float(st.th0[k])                                                   # nominal: th0 + UNIT u - UNIT u
+        g = np.arange(o + j0, o + i)
         off, Kg, _ = _phase_obs(st, g)
         # weight of j: K_j prod_{l > j} (1 - K_l) over the window
         tail = np.concatenate([np.cumprod((1.0 - Kg)[::-1])[::-1][1:], [1.0]])
@@ -294,6 +315,8 @@ class Anchors:
     def prepare(self, st, targets):
         """Before a wavefront step's symbols: the restarts among the targets send their phases (in target order), and
         every target in a restart's span gets its anchored prediction."""
+        if self.restart is None:
+            self._spans(st)
         for k, i in targets:
             g = int(st.off[k]) + int(i)
             if self.done[g]:
@@ -384,11 +407,10 @@ def encode_part(model, kw: dict, b: dict, posq: float, side_all: dict, n_sec: in
     """The lattice part's stream of the whole frame b (LatticeFrames, the rows' units from their first returns):
     -> (stream, keep, stats). skip False: the steps over every unit (HB-206 off, the nominal sectors kept). free: the
     encoder's choices (HB-144, same decoder). Inter (kw temporal): the previous scan and the relative pose as in
-    codec.encode. Tiles (kw sectors / bands) without the anchors only (their spans are not cut at the tiles yet)."""
+    codec.encode. Tiles (kw sectors / bands): the anchors' spans stay in their chains (Anchors._spans)."""
     torch.set_num_threads(1)
     install_hook()
     assert not kw.get("units") and not kw.get("head_offsets") and not kw.get("temporal_render")
-    assert not (D and (kw.get("sectors") or kw.get("bands"))), "hybrid2: anchors with tiles not supported yet"
     t0 = time.perf_counter()
     p = b["p"].numpy()
     laser = b["laser"].numpy()
@@ -430,7 +452,8 @@ def encode_part(model, kw: dict, b: dict, posq: float, side_all: dict, n_sec: in
     stream = head + struct.pack("<I", len(payload)) + payload
     stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=int(sum(counts)),
                  lat3=lat3, steps_lat2_bits=b2, steps_lat3_bits=b3, est_bits=dict(cd.bits),
-                 restarts=int(st.anc.restart.sum()) if D else 0, anchors=list(st.anc.syms) if D else [],
+                 restarts=int(st.anc.restart.sum()) if (D and st.anc.restart is not None) else 0,
+                 anchors=list(st.anc.syms) if D else [],
                  ovr=st.anc.ovr_flat.copy() if D else None, enc_s=time.perf_counter() - t0)
     return stream, keep, stats
 
