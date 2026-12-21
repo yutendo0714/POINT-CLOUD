@@ -58,6 +58,9 @@ def main():
     ap.add_argument("--octree-side-bpp", type=float, default=None,
                     help="side info added to an estimated octree (default: 152 bytes per scan / its points)")
     ap.add_argument("--base", nargs="*", default=[], help='"name=path" per baseline')
+    ap.add_argument("--lattice-alt", default=None,
+                    help="2026-12-21: a second lattice the encoder may choose per frame (e.g. the intra EXP-0205 next to "
+                         "the inter EXP-0243 - a scene's first sweep has no previous one): RUN:TAG:SIDE_TAG[:REAL]")
     ap.add_argument("--real", default=None,
                     help="2026-12-19 (ANA-0024 4.13): real-bytes rows of the lattice run (real_codec.py --dataset nuscenes, "
                          "e.g. outputs/runs/EXP-0205/real_test31_free_cpu.json): the lattice column is scaled per rate "
@@ -67,28 +70,34 @@ def main():
     files = nuscenes.split_files(root, args.split, True, args.stride)
     keys = [key(f) for f in files]
     cols = {}
+    specs = []
     if args.lattice:
-        ev = json.loads((ROOT / "outputs/runs" / args.lattice / f"eval_{args.lattice_tag}.json").read_text())["val"]
+        specs.append(("lattice", args.lattice, args.lattice_tag, args.side_tag, args.real))
+    if args.lattice_alt:
+        a_ = args.lattice_alt.split(":")
+        specs.append(("lattice_alt", a_[0], a_[1], a_[2], a_[3] if len(a_) > 3 else None))
+    for col, run, tag, stag, real in specs:
+        ev = json.loads((ROOT / "outputs/runs" / run / f"eval_{tag}.json").read_text())["val"]
         side = {key(r["file"]): (r["steps"], r["header_bpp"])
-                for r in json.loads((ROOT / f"outputs/runs/ANA-nusc/steps_{args.split}301{args.side_tag}.json").read_text())}
+                for r in json.loads((ROOT / f"outputs/runs/ANA-nusc/steps_{args.split}301{stag}.json").read_text())}
         lat = {}
         for q in RATES:
             pf = ev[f"{q:g}"]["per_frame"]
             assert len(pf) == len(keys), (len(pf), len(keys))
             for k, v in zip(keys, pf):
                 lat[(k, q)] = v + side[k][0] + side[k][1]
-        if args.real:                         # measured real / estimate per rate (the encoder's choices, edge escape)
-            rr = json.loads((ROOT / args.real).read_text())
+        if real:                              # measured real / estimate per rate (the encoder's choices, edge escape)
+            rr = json.loads((ROOT / real).read_text())
             for q in RATES:
                 rq = [r for r in rr if int(r["posq"]) == q]
                 assert rq and all(r["lossless"] in (True, None) for r in rq), q
                 ratio = float(np.mean([r["bpp"] for r in rq])
                               / np.mean([r["est_range_bpp"] + r["est_lateral_bpp"] + r["steps_bpp"] + r["header_bpp"]
                                          for r in rq]))
-                print(f"real / estimate at posQ {q}: {100 * (ratio - 1):+.2f}% ({len(rq)} keyframes)")
+                print(f"{col} ({run}) real / estimate at posQ {q}: {100 * (ratio - 1):+.2f}% ({len(rq)} keyframes)")
                 for k in keys:
                     lat[(k, q)] *= ratio
-        cols["lattice"] = lat
+        cols[col] = lat
     if args.octree:
         o = load_table(args.octree)
         if not args.octree_is_real:
@@ -107,15 +116,20 @@ def main():
         if "lattice" in cols and "octree" in cols:
             L = np.array([cols["lattice"][(k, q)] for k in keys])
             O = np.array([cols["octree"][(k, q)] for k in keys])
-            r["per_frame"] = float(np.minimum(L, O).mean() + 1.0 / 25000)
+            if "lattice_alt" in cols:                 # three choices per frame: 2 bits
+                A = np.array([cols["lattice_alt"][(k, q)] for k in keys])
+                r["per_frame"] = float(np.minimum(np.minimum(L, A), O).mean() + 2.0 / 25000)
+                r["alt_share"] = float(((A < L) & (A < O)).mean())
+            else:
+                r["per_frame"] = float(np.minimum(L, O).mean() + 1.0 / 25000)
             r["lattice_share"] = float((L < O).mean())
         rows.append(r)
     df = pd.DataFrame(rows)
-    names = [c for c in df.columns if c not in ("posq", "lattice_share")]
+    names = [c for c in df.columns if c not in ("posq", "lattice_share", "alt_share")]
     print(f"nuScenes {args.split}, {len(keys)} keyframes")
     print("bpp: " + "  ".join(f"{n}: " + " / ".join(f"{v:.3f}" for v in df[n]) for n in names))
-    ours = [n for n in ("per_frame", "lattice", "octree") if n in df.columns]
-    bases = [n for n in names if n not in ("per_frame", "lattice", "octree")]
+    ours = [n for n in ("per_frame", "lattice", "lattice_alt", "octree") if n in df.columns]
+    bases = [n for n in names if n not in ("per_frame", "lattice", "lattice_alt", "octree")]
     for o in ours:
         for b in bases:
             rr = df[o] / df[b]
@@ -125,6 +139,8 @@ def main():
             print(f"{o:10s} vs {b:18s}: " + " / ".join(f"{100 * (x - 1):+.1f}%" for x in rr) + f"   BD {bd:+.1f}%")
     if "lattice_share" in df.columns:
         print("frames where the lattice is smaller: " + " / ".join(f"{v:.2f}" for v in df["lattice_share"]))
+    if "alt_share" in df.columns:
+        print("frames where the alternative lattice is chosen: " + " / ".join(f"{v:.3f}" for v in df["alt_share"]))
 
 
 if __name__ == "__main__":
