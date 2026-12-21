@@ -210,7 +210,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   az_feat: str = "decoded", grid_src: str = "decoded", grid_prev: str = "grid", head_offsets: float = 0.0,
                   head_ground: bool = False, lat_edge: bool = False, units: dict | None = None,
                   stagger: float = 0.0, laser_keep: int = 1, laser_flip: bool = False, h_off: float = 0.0,
-                  hdr_table: str | None = None) -> dict:
+                  hdr_table: str | None = None, temporal_motion: bool = False) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -848,6 +848,18 @@ def build_context(b: dict, posq: float, prev: int = 4,
         for h_ in range(ok_hyp.shape[1]):
             gl.append(ok_hyp[:, h_].double())
             gl.append(torch.where(ok_hyp[:, h_], (ls_hyp[:, h_] - lshat).clamp(-3, 3), torch.zeros_like(lshat)))
+    if temporal and temporal_motion:
+        # HB-210 (2026-12-21): the temporal edges' reliability - the scans' relative motion seen from the target's
+        # predicted point: the previous sensor origin in this frame (T's translation; side information) split along and
+        # across the predicted ray, over the predicted range (the motion parallax), and the displacement itself. A
+        # scan without a previous one: T = identity, all zero. Training / estimate path (b["T"] per frame).
+        assert "T" in b and "prev_pre" not in b, "temporal_motion: the batch's relative poses (not the codec yet)"
+        tv = b["T"][fid_t][:, :3, 3].to(d.dtype)
+        along = (tv * d).sum(1)
+        across = (tv - along[:, None] * d).norm(dim=1)
+        gl.append(torch.log((across / shat).clamp_min(1e-4)) / 4.0)
+        gl.append((along / shat).clamp(-0.5, 0.5) * 4.0)
+        gl.append(torch.log(tv.norm(dim=1).clamp_min(1e-3)) / 4.0)
     f_glob = torch.stack(gl, 1)
     if target == "bins":                     # uniform bins of width dr (training loss of EXP-0138 - 0149)
         lo = torch.log(((e - 0.5) * dr).clamp_min(1e-4))

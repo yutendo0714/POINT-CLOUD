@@ -78,6 +78,9 @@ EXP-0243 lattice configs/lattice/EXP-0243_lattice_nusc_inter.yaml
 EXP-0263 lattice configs/lattice/EXP-0263_lattice_dev_centre_pred_bounded.yaml
 ANA-DECPROF2-lat cmd scripts/exp/jobs/ANA_decode_profile_1219.sh
 EXP-0265 lattice configs/lattice/EXP-0265_lattice_dev_inter_msg_hoff.yaml
+# 2026-12-21 HB-210: the scans' relative motion (parallax) as features of the inter lattice, pair 0265 (the KITTI model
+# may under-trust the previous scan on slow frames: the inter gain is flat over speed, nuScenes' is not)
+EXP-0270 lattice configs/lattice/EXP-0270_lattice_dev_inter_motion.yaml
 EXP-0264 lattice configs/lattice/EXP-0264_lattice_dev_centre_neighbor_free.yaml
 # 2026-12-21 (ANA-0026 4.1): the grid control with the graph's own history - splits 0246's loss into the own
 # history (missed firings) and the rows-above correspondence (pixels vs decoded-azimuth ranks)

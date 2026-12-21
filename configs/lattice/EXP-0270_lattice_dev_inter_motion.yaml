@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0265_lattice_dev_inter_msg_hoff.yaml
+exp_id: EXP-0270
+description: "HB-210 (2026-12-21): the temporal edges' reliability as features - the scans' relative motion seen from the target's predicted point (the previous sensor origin in this frame, across the predicted ray over the predicted range = the motion parallax, along it, and the displacement; side information T), 3 global features inserted with zero weights (the model starts exactly as 0265). On KITTI the previous scan predicts slow frames as well as nuScenes does (median range residual of the nearest placed point: steps 0.78% vs 9.4% on fast frames), yet the inter gain is flat over speed (-6..-7% at posQ 64 in every speed bin, 0213 / 0225), while nuScenes gains -25 / -31% on its slow frames: the KITTI model, trained mostly on fast frames, may under-trust the previous scan where it is reliable. Same seed, data order and budget as 0265; pair 0265, evaluated on 08 every 10th scan."
+tags: [HB-210, HB-209, lattice, temporal, inter, dev-protocol]
+model:
+  temporal_motion: true
