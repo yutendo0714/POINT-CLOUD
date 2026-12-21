@@ -158,19 +158,22 @@ def octree_main(a):
     from train_lattice import load_config, make_model
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{a.run}_*.yaml"))))
     _, kw = make_model(cfg["model"])
-    coder, wrap, est_model = octree_coder(a.weights, a.cone_max_mm, None)
+    coder, wrap, est_model = octree_coder(a.weights, a.cone_max_mm, "raw" if a.cond else None,
+                                          a.max_prev_mm if a.cond else 512.0)
     lat = []
     for p_ in sorted(OUT.glob(f"hyb2_lattice_{a.run}_s*of*.json")):
         lat += json.loads(p_.read_text())
     by_file: dict = {}
     for r in lat:
         by_file.setdefault(r["file"], []).append(r)
-    out = OUT / f"hyb2_octree_{a.run}.json"
+    out = OUT / f"hyb2_octree_{a.run}{a.tag}.json"
     rows = json.loads(out.read_text()) if (a.resume and out.exists()) else []
     done = {(r["file"], r["posq"], r["variant"]) for r in rows}
     choice = json.loads(CHOICE.read_text())
     t_start = time.time()
     for f, rs in by_file.items():
+        if a.only and Path(f).stem not in a.only:
+            continue
         b = collate([LatticeFrames([f], h_off=float(kw.get("h_off", 0.0)))[0]])
         side_all = side_of(b)
         a_, c_ = np.asarray(side_all["a"], dtype=np.float64), np.asarray(side_all["c"], dtype=np.float64)
@@ -191,9 +194,14 @@ def octree_main(a):
             assert int(keep.sum()) == r["n_lat"]
             if (q, form) not in cache:
                 v_o = np.unique(np.round((p[~keep] * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
+                sens = side_sensor(side)
+                if a.cond and keep.any():         # HB-207: the lattice part (decoded first) as the prior's raw cue
+                    v_l = np.unique(np.round((p[keep] * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
+                    sens.update(prev=(v_l.astype(np.float64) * q - OFF_MM) / 1000.0, T=np.eye(4), prev_q=q)
                 wrap.posq = q
-                wrap.sensor = side_sensor(side)
+                wrap.sensor = dict(sens)
                 s_o, _ = coder.compress(v_o.astype(np.float32), return_metadata=True)
+                wrap.sensor = dict(sens)          # the decoder's own copy (no cached cue)
                 dec_o, _ = coder.decompress(s_o)
                 dec_o = np.unique(np.round(np.asarray(dec_o)).astype(np.int64), axis=0)
                 cache[(q, form)] = (s_o, dec_o.shape == v_o.shape and bool((dec_o == v_o).all()))
@@ -244,6 +252,9 @@ def main():
     ap.add_argument("--tag", default="", help="output name tag (e.g. _check: not read by the octree step)")
     ap.add_argument("--weights", default="outputs/runs/EXP-0202/model_final.pt")
     ap.add_argument("--cone-max-mm", type=float, default=512.0)
+    ap.add_argument("--cond", action="store_true", help="octree: --weights is lattice-conditioned (HB-207, EXP-0262): "
+                    "the variant's lattice part goes to the prior's raw cue (identity pose); use --tag for the output")
+    ap.add_argument("--max-prev-mm", type=float, default=4096.0)
     a = ap.parse_args()
     lattice_main(a) if a.what == "lattice" else octree_main(a)
 
