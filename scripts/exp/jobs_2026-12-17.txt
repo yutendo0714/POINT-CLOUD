@@ -84,6 +84,8 @@ EXP-0270 lattice configs/lattice/EXP-0270_lattice_dev_inter_motion.yaml
 # 2026-12-21 HB-211: the previous scan's fit at the decoded neighbours (L1, U) as features, pair 0265 (the fit is
 # spatially coherent: P(target well predicted) 0.235 -> 0.70 when L1 and U are; ANA-0027)
 EXP-0271 lattice configs/lattice/EXP-0271_lattice_dev_inter_consistency.yaml
+# HB-173: the rendered previous scan next to the raw one in the temporal slots (dev); rebased 2026-12-21 onto 0265, pair 0265
+EXP-0244 lattice configs/lattice/EXP-0244_lattice_dev_fast_inter_both.yaml
 EXP-0264 lattice configs/lattice/EXP-0264_lattice_dev_centre_neighbor_free.yaml
 # 2026-12-21 (ANA-0026 4.1): the grid control with the graph's own history - splits 0246's loss into the own
 # history (missed firings) and the rows-above correspondence (pixels vs decoded-azimuth ranks)
@@ -93,8 +95,6 @@ EXP-0245 lattice configs/lattice/EXP-0245_lattice_nusc_fast_inter.yaml
 # 2026-12-19 1:30: HB-175 after the finals - on top of the adopted HB-176 edge mode the untrained offsets lose
 # (+0.08 / +0.24 / +0.30%), so the finals do not wait for it; the retrained test still runs
 EXP-0247 lattice configs/lattice/EXP-0247_lattice_dev_fast_intra_heads.yaml
-# HB-173: the rendered previous scan next to the raw one in the temporal slots (dev), pair 0237
-EXP-0244 lattice configs/lattice/EXP-0244_lattice_dev_fast_inter_both.yaml
 # the real-byte tables of the four finals with the encoder's choices (waits for the checkpoints)
 # 2026-12-18 22h: ANA-REAL1219 runs outside the queue (session pcc-ana-real1219; the 8 GB rule would hold it until the trainings end)
 # ANA-REAL1219 cmd scripts/exp/jobs/ANA_real_tables_1219.sh
