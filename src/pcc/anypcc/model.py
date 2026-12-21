@@ -41,6 +41,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn as nn
 from torchsparse import SparseTensor
@@ -91,10 +92,19 @@ def _node_bits(prob: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
     return torch.clamp(-torch.log2(prob.float().gather(1, gt.long()) + 1e-10), 0, 50)[:, 0]
 
 
+def lat_sensor(sensor: dict, posq: float) -> dict:
+    """HB-207: the lattice part (sensor["lat"], metres, this frame) as a raw-cue reference with the identity pose, decoded
+    at this posQ; kept in the sensor dict so that its voxels are computed once for all levels."""
+    key = ("_lat_sensor", float(posq))
+    if key not in sensor:
+        sensor[key] = dict(prev=sensor["lat"], T=np.eye(4), prev_q=float(posq), rot=float(sensor.get("rot", 0.0)))
+    return sensor[key]
+
+
 class UCMCone(UCM_Context_Model):
     def __init__(self, channels: int = 64, kernel_size: int = 5, device: str = "cuda", cone: bool = True,
                  n_cones: int = 2, hidden: int = 64, max_node_mm: float = 128.0, prev: str | None = None,
-                 max_prev_mm: float = 512.0, split: str = "z"):
+                 max_prev_mm: float = 512.0, split: str = "z", lat: bool = False, max_lat_mm: float = 4096.0):
         # as upstream's coder / compress / decompress / test (2026-12-10: with torchsparse's default
         # "hashmap_on_the_fly" the dyadic downscaling and the child expansion disagreed on our offset grid - 139 vs 135
         # nodes at one level; global setting)
@@ -132,6 +142,18 @@ class UCMCone(UCM_Context_Model):
                                               nn.GELU(), nn.Linear(hidden, channels))
             nn.init.zeros_(self.prev_mlp[-1].weight)
             nn.init.zeros_(self.prev_mlp[-1].bias)
+        # HB-207 (2026-12-21, EXP-0261-0262's follow-up): the hybrid's lattice part (this frame, decoded before the
+        # octree part) as a second reference next to the previous scan - sensor["lat"] (metres, the identity pose, at
+        # this posQ), the same 17 raw-cue features through its own zero-initialised MLP, nodes 2 x posQ .. max_lat_mm
+        self.lat = bool(lat)
+        self.max_lat_mm = max_lat_mm
+        if self.lat:
+            with torch.random.fork_rng(devices=[]):
+                torch.manual_seed(0x1A7 + PREV_FEAT)
+                self.lat_mlp = nn.Sequential(nn.Linear(PREV_FEAT, hidden), nn.GELU(), nn.Linear(hidden, hidden),
+                                             nn.GELU(), nn.Linear(hidden, channels))
+            nn.init.zeros_(self.lat_mlp[-1].weight)
+            nn.init.zeros_(self.lat_mlp[-1].bias)
         self.device = device
         self.to(device)
 
@@ -140,7 +162,7 @@ class UCMCone(UCM_Context_Model):
         if isinstance(sd, dict) and "model_state_dict" in sd:
             sd = sd["model_state_dict"]
         missing, unexpected = self.load_state_dict(sd, strict=False)
-        bad = [k for k in missing if not k.startswith(("cone_mlp.", "prev_mlp.", "split_emb."))]
+        bad = [k for k in missing if not k.startswith(("cone_mlp.", "prev_mlp.", "split_emb.", "lat_mlp."))]
         if bad or unexpected:
             raise RuntimeError(f"checkpoint mismatch: missing {bad[:5]}, unexpected {list(unexpected)[:5]}")
         return self
@@ -180,6 +202,8 @@ class UCMCone(UCM_Context_Model):
         use_cone = self.cone and sensor is not None and sensor.get("valid", True) and posq is not None
         use_prev = bool(self.prev) and sensor is not None and sensor.get("prev") is not None and posq is not None
         q_prev = float(sensor.get("prev_q") or posq) if use_prev else 0.0
+        use_lat = getattr(self, "lat", False) and sensor is not None and sensor.get("lat") is not None and posq is not None
+        lat_s = lat_sensor(sensor, posq) if use_lat else None
         total = torch.zeros((), device=self.device)
         for depth in range(L - 1):
             x_C, x_O = data_ls[depth]
@@ -202,6 +226,10 @@ class UCMCone(UCM_Context_Model):
                     f = torch.cat([prev_features(gt_C[:, 1:], scale, float(posq), sensor, cue=cue)
                                    for cue in (("raw", "render") if self.prev == "both" else (self.prev,))], 1)
                 feats = feats + self.prev_mlp(f.to(feats.dtype))
+            if use_lat and 2 * posq <= scale * posq <= self.max_lat_mm:
+                with torch.no_grad():
+                    f = prev_features(gt_C[:, 1:], scale, float(posq), lat_s, cue="raw")
+                feats = feats + self.lat_mlp(f.to(feats.dtype))
             self._scale = scale                              # for the per-node collection (_group)
             g1, g2 = self.get_3d_checkerboard_groups(gt_C)
             cls = split_class(gt_C[:, 1:], scale, posq if posq is not None else 1.0) if self.split == "sensor" else None

@@ -127,7 +127,7 @@ def octree_coder(weights: str, cone_max_mm: float, prev: str | None = None, max_
     sd = torch.load(ROOT / weights, map_location="cpu")
     coder = AnyPcc_CoderIntra(model_path=str(CKPT), device="cuda:0", channels=64, kernel_size=5, posQ=1,
                               preprocess_scale=1.0, preprocess_shift=0.0, is_data_pre_quantized=True)
-    coder.model.load_state_dict({k: v for k, v in sd.items() if not k.startswith(("cone_mlp.", "prev_mlp."))})
+    coder.model.load_state_dict({k: v for k, v in sd.items() if not k.startswith(("cone_mlp.", "prev_mlp.", "lat_mlp."))})
     hidden = sd["cone_mlp.0.weight"].shape[0]
     cone_mlp = nn.Sequential(nn.Linear(18, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, 64))
     cone_mlp.load_state_dict({k[len("cone_mlp."):]: v for k, v in sd.items() if k.startswith("cone_mlp.")})
@@ -138,12 +138,19 @@ def octree_coder(weights: str, cone_max_mm: float, prev: str | None = None, max_
                                  nn.Linear(hidden, 64))
         prev_mlp.load_state_dict({k[len("prev_mlp."):]: v for k, v in sd.items() if k.startswith("prev_mlp.")})
         prev_mlp = prev_mlp.cuda().eval()
+    lat_mlp = None
+    if "lat_mlp.0.weight" in sd:                 # HB-207: the lattice part's pathway (UCMCone lat)
+        lat_mlp = nn.Sequential(nn.Linear(PREV_FEAT, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(),
+                                nn.Linear(hidden, 64))
+        lat_mlp.load_state_dict({k[len("lat_mlp."):]: v for k, v in sd.items() if k.startswith("lat_mlp.")})
+        lat_mlp = lat_mlp.cuda().eval()
     wrap = ConeTarget(coder.model.target_resnet, cone_mlp.cuda().eval(), max_node_mm=cone_max_mm, prev_mlp=prev_mlp,
-                      prev=prev, max_prev_mm=max_prev_mm).cuda()
+                      prev=prev, max_prev_mm=max_prev_mm, lat_mlp=lat_mlp).cuda()
     coder.model.target_resnet = wrap
     coder.model.eval()
     coder._model_path = None
-    est = UCMCone(64, 5, device="cuda", cone=True, max_node_mm=cone_max_mm, prev=prev, max_prev_mm=max_prev_mm)
+    est = UCMCone(64, 5, device="cuda", cone=True, max_node_mm=cone_max_mm, prev=prev, max_prev_mm=max_prev_mm,
+                  lat=lat_mlp is not None)
     est.load_state_dict(sd)
     est.eval()
     return coder, wrap, est

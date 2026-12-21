@@ -42,11 +42,13 @@ class ConeTarget(nn.Module):
     UCMCone.forward."""
 
     def __init__(self, resnet: nn.Module, cone_mlp: nn.Module, n_cones: int = 2, max_node_mm: float = 128.0,
-                 prev_mlp: nn.Module | None = None, prev: str | None = None, max_prev_mm: float = 512.0):
+                 prev_mlp: nn.Module | None = None, prev: str | None = None, max_prev_mm: float = 512.0,
+                 lat_mlp: nn.Module | None = None, max_lat_mm: float = 4096.0):
         super().__init__()
         self.resnet, self.cone_mlp = resnet, cone_mlp
         self.n_cones, self.max_node_mm = n_cones, max_node_mm
         self.prev_mlp, self.prev, self.max_prev_mm = prev_mlp, prev, max_prev_mm
+        self.lat_mlp, self.max_lat_mm = lat_mlp, max_lat_mm          # HB-207: the hybrid's lattice part (UCMCone lat)
         self.posq, self.sensor = None, None
 
     def forward(self, x):
@@ -67,6 +69,11 @@ class ConeTarget(nn.Module):
                 f = torch.cat([prev_features(c, scale, float(self.posq), self.sensor, cue=cue)
                                for cue in (("raw", "render") if self.prev == "both" else (self.prev,))], 1)
                 y.feats = y.feats + self.prev_mlp(f.to(y.feats.dtype))
+            if (self.lat_mlp is not None and self.sensor.get("lat") is not None
+                    and 2 * self.posq <= scale * self.posq <= self.max_lat_mm):
+                from pcc.anypcc.model import lat_sensor
+                f = prev_features(c, scale, float(self.posq), lat_sensor(self.sensor, self.posq), cue="raw")
+                y.feats = y.feats + self.lat_mlp(f.to(y.feats.dtype))
         return y
 
 

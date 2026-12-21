@@ -167,8 +167,12 @@ def main():
     ap.add_argument("--hybrid-part", action="store_true", help="HB-207: train on the hybrid's octree part (see above)")
     ap.add_argument("--cond-lattice", action="store_true", help="HB-207: the lattice part as the prior's reference")
     ap.add_argument("--max-prev-mm", type=float, default=512.0, help="largest node (mm) that gets the prior's features")
+    ap.add_argument("--lat-cue", action="store_true", help="HB-207 inter: the lattice part through its own pathway "
+                    "(UCMCone lat), next to the previous scan of --prev; with --hybrid-part the previous scan is decoded "
+                    "at the step's posQ")
     args = ap.parse_args()
     assert not args.cond_lattice or (args.hybrid_part and args.prev == "raw"), "--cond-lattice: --hybrid-part --prev raw"
+    assert not args.lat_cue or (args.hybrid_part and not args.cond_lattice), "--lat-cue: --hybrid-part, not --cond-lattice"
     out = ROOT / "outputs/runs" / args.exp_id
     out.mkdir(parents=True, exist_ok=True)
     random.seed(args.seed)
@@ -176,11 +180,11 @@ def main():
     torch.manual_seed(args.seed)
 
     model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev, max_node_mm=args.cone_max_mm,
-                    max_prev_mm=args.max_prev_mm, split=args.child_split).load_upstream(str(CKPT))
+                    max_prev_mm=args.max_prev_mm, split=args.child_split, lat=args.lat_cue).load_upstream(str(CKPT))
     model.eval()
-    model.cone, model.prev, model.split = False, None, "z"     # the check runs the upstream path (no sensor)
+    model.cone, model.prev, model.split, model.lat = False, None, "z", False   # the check runs the upstream path
     check_port(model)
-    model.cone, model.prev, model.split = args.cone, args.prev, args.child_split
+    model.cone, model.prev, model.split, model.lat = args.cone, args.prev, args.child_split, args.lat_cue
     if args.check_only:
         return
     files = dataset_files(args.dataset, "train" if args.dataset != "kitti" else args.seqs, 1)
@@ -197,7 +201,7 @@ def main():
         qs = [ql[rng.randrange(len(ql))] for _ in range(args.steps)]
     if args.hybrid_part:
         splits = [draw_split(rng, q) for q in qs]
-    is_new = lambda n: n.startswith(("cone_mlp.", "prev_mlp.", "split_emb."))  # noqa: E731
+    is_new = lambda n: n.startswith(("cone_mlp.", "prev_mlp.", "split_emb.", "lat_mlp."))  # noqa: E731
     new = [p for n, p in model.named_parameters() if is_new(n)]
     old = [p for n, p in model.named_parameters() if not is_new(n)]
     groups = [{"params": old, "lr": args.lr}] + ([{"params": new, "lr": args.lr_new}] if new else [])
@@ -234,7 +238,11 @@ def main():
         with_prev = bool(args.prev) and not args.cond_lattice
         sensor = sensor_any(f, rots[step], with_prev=with_prev) if (args.cone or args.prev) else None
         if args.prev and sensor is not None and not args.cond_lattice:
-            sensor["prev_q"] = prev_qs[step]
+            # the previous scan decoded coarsely (drawn); with --hybrid-part at the step's own posQ (the hybrid's rate)
+            sensor["prev_q"] = q if args.hybrid_part else prev_qs[step]
+        if args.lat_cue:                          # HB-207 inter: the lattice part through its own pathway
+            sensor = dict(sensor) if sensor is not None else dict(valid=False, rot=float(rots[step]))
+            sensor["lat"] = ref if ref is not None and len(ref) else None
         if args.cond_lattice:                     # the lattice part, decoded at the step's posQ, identity pose
             sensor = dict(sensor) if sensor is not None else dict(valid=False, rot=float(rots[step]))
             sensor.update(prev=ref if ref is not None and len(ref) else None, T=np.eye(4), prev_q=q)

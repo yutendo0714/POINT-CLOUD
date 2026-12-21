@@ -52,12 +52,15 @@ def main():
     models = {}
     for spec in a.model:
         name, w = spec.split("=", 1)
-        cond = w.endswith(":cond")
-        w = w[: -len(":cond")] if cond else w
-        m = UCMCone(64, 5, device="cuda", cone=True, max_node_mm=a.cone_max_mm, prev="raw" if cond else None,
-                    max_prev_mm=a.max_prev_mm)
+        flags = set(w.split(":", 1)[1].split("+")) if ":" in w else set()
+        w = w.split(":", 1)[0]
+        assert flags <= {"cond", "inter", "lat"}, flags
+        cond, inter, lat = "cond" in flags, "inter" in flags, "lat" in flags
+        m = UCMCone(64, 5, device="cuda", cone=True, max_node_mm=a.cone_max_mm,
+                    prev="raw" if cond else ("both" if inter else None),
+                    max_prev_mm=a.max_prev_mm if cond else 512.0, lat=lat)
         m.load_state_dict(torch.load(ROOT / w, map_location="cpu"))
-        models[name] = (m.eval(), cond)
+        models[name] = (m.eval(), flags)
     ref = a.ref or next(iter(models))
     choice = json.loads(CHOICE.read_text())
     files = [f for f in files_for(20, "dev") if f in choice][:: a.every]
@@ -74,19 +77,25 @@ def main():
         for i, f in enumerate(files):
             xyz, laser = read_lattice(f)
             sensor = sensor_any(f, 0.0, with_prev=False)
+            sensor_p = sensor_any(f, 0.0, with_prev=True) if any("inter" in fl for _, fl in models.values()) else None
             row = dict(file=f, frame=Path(f).stem, n=int(len(xyz)))
             for q in a.posq:
                 keep = hybrid_split(xyz, laser, choice[f][f"{q:g}_16"]["Ls"])
                 oct_ = xyz[~keep]
                 C = voxels(oct_, q)
                 r = dict(n_oct=int((~keep).sum()), vox_oct=int(len(C)), lat_bits=base1.get((row["frame"], q)))
-                for name, (m, cond) in models.items():
+                for name, (m, flags) in models.items():
                     if len(C) == 0:
                         r[name] = 0.0
                         continue
-                    s = dict(sensor) if sensor is not None else dict(valid=False, rot=0.0)
-                    if cond:
+                    base_s = sensor_p if "inter" in flags else sensor
+                    s = dict(base_s) if base_s is not None else dict(valid=False, rot=0.0)
+                    if "cond" in flags:
                         s.update(prev=xyz[keep] if keep.any() else None, T=np.eye(4), prev_q=q)
+                    if "inter" in flags and s.get("prev") is not None:
+                        s["prev_q"] = q                      # the previous frame decoded at the same rate
+                    if "lat" in flags:
+                        s["lat"] = xyz[keep] if keep.any() else None
                     x = SparseTensor(coords=C.cuda(), feats=torch.ones(len(C), 1, device="cuda"))
                     r[name] = float(m(x, sensor=s, posq=q, return_bits=True))
                 row[f"{q:g}"] = r
