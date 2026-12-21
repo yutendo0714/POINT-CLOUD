@@ -1,0 +1,7 @@
+base: configs/lattice/EXP-0256_lattice_dev_fast_inter_msg_hoff.yaml
+exp_id: EXP-0265
+description: "The review of 2026-12-21 (section 5, ANA-0026): the dev counterpart of F3'''' (0259) - EXP-0256 (the inter dev model: 12 previous-scan slots + prev_dedup + geometric surprise + decoded-azimuth windows + messages + emitter offsets) without its tiles (no sectors, no bands), trained without 08. With 0254 (untiled intra), 0255 (tiled intra) and 0256 (tiled inter) it completes temporal reference x tiles on dev; 0259 was trained on 00-10 (08 included) and cannot stand in. Same seed, data order and budget; pairs 0254 / 0256, evaluated on 08 every 10th scan."
+tags: [ANA-0026, HB-164, lattice, temporal, inter, dev-protocol]
+model:
+  sectors: 0
+  bands: []

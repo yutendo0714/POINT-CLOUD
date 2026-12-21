@@ -150,7 +150,8 @@ class LatticeRangeModel(nn.Module):
 
     def __init__(self, n_slots: int, n_lasers: int = 64, width: int = 256, depth: int = 3, K: int = 5,
                  laser_emb: int = 16, anchors: bool = False, n_glob: int = 5, n_hyp: int = 0, slot_feats: int = 5,
-                 lateral: bool = False, anchor_ptr: bool = False, slot_groups: tuple = (), anchor_free: bool = False):
+                 lateral: bool = False, anchor_ptr: bool = False, slot_groups: tuple = (), anchor_free: bool = False,
+                 anchor_mode: str = ""):
         """n_hyp (EXP-0156): physical hypotheses from build_context(hyp=True), one anchored component each.
         slot_feats: 5 (build_context), 6 with the feedback feature of EXP-0157 (appended by the caller).
         lateral (EXP-0160): also code the voxel's lateral correction (per axis 15 classes, -7..7, axes in turn) from the
@@ -192,6 +193,13 @@ class LatticeRangeModel(nn.Module):
         # free (the base prediction + a learned offset, as the free components) instead of the neighbours' depths -
         # the control of 'where the peaks are put' at an equal number of components and output layer
         self.anchor_free = bool(anchor_free) and anchors
+        # the review of 2026-12-21 (section 3.1): anchor_free changes two things at once - the centre's base (the
+        # neighbour's depth -> the base prediction) and the offset's constraint (0.01 tanh -> free). anchor_mode separates
+        # them: "pred_bounded" (base prediction + the same bounded offset) and "neighbor_free" (the neighbour's depth + a
+        # free offset); "" keeps the default (neighbour + bounded) or anchor_free (base prediction + free)
+        assert anchor_mode in ("", "pred_bounded", "neighbor_free"), anchor_mode
+        assert not (anchor_mode and anchor_free), "anchor_mode and anchor_free are exclusive"
+        self.anchor_mode = anchor_mode if anchors else ""
         if self.anchor_ptr:
             # HB-160 (2026-12-15): a pointer over the graph neighbours. The anchor head is positional (one output per
             # slot index); this adds, per anchor, a term scored from the anchor's own features and its relations to the
@@ -219,6 +227,10 @@ class LatticeRangeModel(nn.Module):
         mu = lsA + 0.01 * torch.tanh(ha[:, S:2 * S])                       # within 1% of the anchor's range
         if self.anchor_free:
             mu = torch.cat([lrhat[:, None] + ha[:, S:S + self.n_slots], mu[:, self.n_slots:]], 1)
+        elif getattr(self, "anchor_mode", "") == "pred_bounded":
+            mu = torch.cat([lrhat[:, None] + 0.01 * torch.tanh(ha[:, S:S + self.n_slots]), mu[:, self.n_slots:]], 1)
+        elif getattr(self, "anchor_mode", "") == "neighbor_free":
+            mu = torch.cat([lsA[:, : self.n_slots] + ha[:, S:S + self.n_slots], mu[:, self.n_slots:]], 1)
         return mu
 
     def anchor_raw(self, z: torch.Tensor, ctx: dict, t: torch.Tensor | None = None) -> torch.Tensor:

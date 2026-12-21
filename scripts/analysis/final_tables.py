@@ -121,13 +121,18 @@ def hybrid_ratios(run: str) -> dict:
             lat=float(np.sum([r["real_lat_payload_bpp"] for r in rr] * n) /
                       np.sum([r["est_lat_model_bpp"] + r["est_steps_bpp"] for r in rr] * n)),
             oct=float(np.sum([r["real_oct_coded_bpp"] for r in rr] * n) / np.sum([r["est_oct_bpp"] for r in rr] * n)),
-            framing=float(np.mean([r["oct_framing_bytes"] for r in rr])), frames=len(rr))
+            framing=float(np.mean([r["oct_framing_bytes"] for r in rr])), frames=len(rr),
+            container=float(np.mean([r["container_bytes"] for r in rr])) if all("container_bytes" in r for r in rr)
+            else None)
     return out
 
 
-def hybrid_system(run, sname, frames, lat, octr, steps, hdr_bpp, container_bits: float = HYB_CONTAINER_BITS):
+def hybrid_system(run, sname, frames, lat, octr, steps, hdr_bpp, container_bits: float = HYB_CONTAINER_BITS,
+                  inter: bool = False, exact: bool = False):
     """Per rate the mean of min(the system's choice, the hybrid candidates) + 1 bit per frame, and at posQ 32 / 64 the
-    shares (hybrid chosen, 16 sectors chosen)."""
+    shares (hybrid chosen, 16 sectors chosen). exact (2026-12-21, the review of 12-21 section 4.1): the container as the
+    real HYB1 streams carry it (their mean: magic, split, length, turned lasers) and, for the inter runs, the relative
+    pose (24 bytes, in the lattice part's header; the round-1220 table left it out of the hybrid candidates)."""
     ds = "test" if sname == "test" else "kitti360"
     ex = {key(r["file"]): r for r in json.loads((HYB / f"sec_exact_{run}_{ds}_lam45_fr300.json").read_text())}
     rat = hybrid_ratios(run)
@@ -146,8 +151,9 @@ def hybrid_system(run, sname, frames, lat, octr, steps, hdr_bpp, container_bits:
                     e = ex[f][f"{q}_{ns}"]
                     if not (any(L < 64 for L in e["Ls"]) and any(L > 0 for L in e["Ls"])):
                         continue
+                    cb = (8.0 * rat[q]["container"] + (24 * 8.0 if inter else 0.0)) if exact else container_bits
                     b = ((e["lat"] + e["steps"]) * rat[q]["lat"] + e["oct"] * rat[q]["oct"] + 8.0 * rat[q]["framing"]
-                         + container_bits) / n + hdr_bpp[f]
+                         + cb) / n + hdr_bpp[f]
                     if b < best:
                         best, kind = b, ns
             vals.append(best + 1.0 / n)
@@ -180,6 +186,9 @@ def main():
                          "(laser_split_sectors.py exact) scaled by the per-part real / estimate ratios of its real "
                          "hybrid streams (10 test frames x 2 rates), plus the measured octree framing, the frame's header "
                          "and 5 bytes of container")
+    ap.add_argument("--hyb-exact", action="store_true",
+                    help="2026-12-21: the hybrid candidates with the real container (the measured mean) and, inter, the "
+                         "24-byte pose (see hybrid_system)")
     a = ap.parse_args()
     ratios = {}
     if a.real:
@@ -246,7 +255,8 @@ def main():
             means[f"system {cname} (lattice share)"] = share
             if a.hybrid:
                 hyb, hshare = hybrid_system(run, sname, frames, lat, per[octn], steps, hdr_bpp,
-                                            HYB_CONTAINER_BITS_1220 if a.round == "1220" else HYB_CONTAINER_BITS)
+                                            HYB_CONTAINER_BITS_1220 if a.round == "1220" else HYB_CONTAINER_BITS,
+                                            inter=inter, exact=a.hyb_exact)
                 means[f"system {cname} + hybrid"] = hyb
                 means[f"system {cname} + hybrid (hybrid share)"] = hshare
         res = {"frames": len(frames), "means": means, "bd": {}}

@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0254_lattice_dev_messages_h_off.yaml
+exp_id: EXP-0263
+description: "The review of 2026-12-21 (section 3.1, ANA-0026), the centre-position control on the current dev model: EXP-0254 (0238 + messages + emitter offsets) with the 32 neighbour components' centres at the base prediction + the same bounded offset (0.01 tanh) instead of the neighbours' depths + that offset - the masks, weights, scales and the 4 hypothesis components unchanged. 0234 (EXP-0213 with the base prediction + a free offset) changed the base and the constraint at once; with 0254 and 0264 (neighbour + free) this completes base x constraint. Same seed, data order and budget; pair 0254, evaluated on 08 every 10th scan."
+tags: [ANA-0026, HB-114, lattice, anchors, control, dev-protocol]
+model:
+  anchor_mode: pred_bounded

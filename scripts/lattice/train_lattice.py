@@ -72,6 +72,7 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
                               lateral=bool(mcfg.get("lateral", False)),
                               anchor_ptr=bool(mcfg.get("anchor_ptr", False)),
                               anchor_free=bool(mcfg.get("anchor_free", False)),
+                              anchor_mode=str(mcfg.get("anchor_mode", "")),
                               slot_groups=tuple([prev] + ([nxt] if nxt else []) + [len(offs) for _, offs in rows]
                                                 + ([temporal] * len(trows) if temporal else []) + ([tboth] if tboth else [])))
     model.messages = bool(n_msg)

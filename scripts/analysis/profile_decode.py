@@ -36,12 +36,18 @@ def main():
     ap.add_argument("--posq", type=float, default=16.0)
     ap.add_argument("--lead", type=int, default=6)
     ap.add_argument("--device", default="cuda")
-    ap.add_argument("--repeat", type=int, default=2, help="decodes timed (the first also warms the kernels up)")
+    ap.add_argument("--repeat", type=int, default=2, help="decodes timed, after --warmup untimed ones, profiler off")
+    ap.add_argument("--warmup", type=int, default=1, help="untimed decodes first (kernels, caches)")
+    ap.add_argument("--profile", type=int, default=1, help="1: one more decode under cProfile (function times only)")
+    ap.add_argument("--kw", default=None, help="codec options as the final jobs (JSON, e.g. lat_edge, hdr_table)")
+    ap.add_argument("--free", action="store_true", help="the encoder's choices (HB-144), as the final real bytes")
     ap.add_argument("--max-laser", type=int, default=0, help="test: keep only the lasers below this index")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{a.run}_*.yaml"))))
     model, kw = make_model(cfg["model"])
+    if a.kw:
+        kw = dict(kw, **json.loads(a.kw))
     model.load_state_dict(torch.load(ROOT / "outputs/runs" / a.run / "ckpt_final.pt", map_location="cpu")["model"])
     model.eval()
     fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
@@ -55,36 +61,49 @@ def main():
     pv = None
     if kw.get("temporal") and len(b["pp"]):
         pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64)
-    stream, se = codec.encode(model, kw, b, q, fb, lead=a.lead, device=a.device)
-    times = []
-    pr = None
-    for r in range(a.repeat):
-        if r == a.repeat - 1:
-            pr = cProfile.Profile()
-            pr.enable()
+    stream, se = codec.encode(model, kw, b, q, fb, lead=a.lead, device=a.device, free=a.free)
+
+    def dec():
         if a.device.startswith("cuda"):
             torch.cuda.synchronize()
         t0 = time.perf_counter()
-        vox, sd = codec.decode(model, kw, stream, fb, lead=a.lead, device=a.device, prev_vox=pv)
+        out = codec.decode(model, kw, stream, fb, lead=a.lead, device=a.device, prev_vox=pv)
         if a.device.startswith("cuda"):
             torch.cuda.synchronize()
-        times.append(time.perf_counter() - t0)
-        if pr is not None:
-            pr.disable()
+        return out, time.perf_counter() - t0
+
+    # the review of 2026-12-21 (section 4.3): the times come from decodes after a warm-up with the profiler off; the
+    # function-level profile is a separate decode (cProfile slows the Python-heavy steps)
+    warm = [dec()[1] for _ in range(a.warmup)]
+    times = []
+    for _ in range(a.repeat):
+        (vox, sd), t = dec()
+        times.append(t)
+    pr = None
+    if a.profile:
+        pr = cProfile.Profile()
+        pr.enable()
+        (vox, sd), t_prof = dec()
+        pr.disable()
     vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
     ok = bool(np.array_equal(np.unique(vox, axis=0), vin))
     steps = int(se["steps"])
+    med = float(np.median(times)) if times else float("nan")
     res = dict(run=a.run, frame=a.frame, posq=q, device=a.device, n=int(se["n"]), steps=steps, lossless=ok,
-               decode_s=times, ms_per_step=1000.0 * times[-1] / max(steps, 1), bpp=8.0 * se["bytes"] / se["n"])
+               warmup_s=warm, decode_s=times, decode_median_s=med, ms_per_step=1000.0 * med / max(steps, 1),
+               decode_profiled_s=t_prof if pr is not None else None, bpp=8.0 * se["bytes"] / se["n"], free=a.free,
+               kw=a.kw)
     print(json.dumps(res), flush=True)
-    s = io.StringIO()
-    st = pstats.Stats(pr, stream=s)
-    st.sort_stats("tottime").print_stats(25)
-    st.sort_stats("cumulative").print_stats(30)
-    print(s.getvalue())
+    if pr is not None:
+        s = io.StringIO()
+        st = pstats.Stats(pr, stream=s)
+        st.sort_stats("tottime").print_stats(25)
+        st.sort_stats("cumulative").print_stats(30)
+        print(s.getvalue())
     if a.out:
         (ROOT / a.out).parent.mkdir(parents=True, exist_ok=True)
-        pr.dump_stats(str(ROOT / a.out))
+        if pr is not None:
+            pr.dump_stats(str(ROOT / a.out))
         (ROOT / a.out).with_suffix(".json").write_text(json.dumps(res, indent=1))
 
 

@@ -71,12 +71,16 @@ ANA-FINAL1220-lat cmd scripts/exp/jobs/ANA_final_round_1220.sh
 EXP-0246 lattice configs/lattice/EXP-0246_lattice_dev_grid_smoothed.yaml
 # HB-154: the inter lattice on nuScenes (val), pair 0205
 EXP-0243 lattice configs/lattice/EXP-0243_lattice_nusc_inter.yaml
+# 2026-12-21 (the review of 12-21, ANA-0026): the centre-position control on the current dev model (section 3.1),
+# then the decode times alone on the GPU (section 4.3; the job waits for my HB-207 pair pcc-exp-hb207), then the
+# untiled inter dev model that completes temporal reference x tiles on dev (section 5), then the other corner of
+# the centre control. 0252 (HB-189, about -0.1% expected) moved to the end.
+EXP-0263 lattice configs/lattice/EXP-0263_lattice_dev_centre_pred_bounded.yaml
+ANA-DECPROF2-lat cmd scripts/exp/jobs/ANA_decode_profile_1219.sh
+EXP-0265 lattice configs/lattice/EXP-0265_lattice_dev_inter_msg_hoff.yaml
+EXP-0264 lattice configs/lattice/EXP-0264_lattice_dev_centre_neighbor_free.yaml
 # HB-154: the fast inter lattice on nuScenes (val), pair 0230
 EXP-0245 lattice configs/lattice/EXP-0245_lattice_nusc_fast_inter.yaml
-# 2026-12-19 12:05: HB-189 (bottom-first laser order, 0238 + laser_flip). The first pass calibrated by 0238's bits
-# gives -0.26 / -0.41% (q16 / q64), and that mapping overstates measured row effects ~3x (band loss, chain-only
-# control 0218): about -0.1% expected, so it runs after the finals and the controls, not before 0239 / 0240
-EXP-0252 lattice configs/lattice/EXP-0252_lattice_dev_bottom_first.yaml
 # 2026-12-19 1:30: HB-175 after the finals - on top of the adopted HB-176 edge mode the untrained offsets lose
 # (+0.08 / +0.24 / +0.30%), so the finals do not wait for it; the retrained test still runs
 EXP-0247 lattice configs/lattice/EXP-0247_lattice_dev_fast_intra_heads.yaml
@@ -89,5 +93,7 @@ EXP-0244 lattice configs/lattice/EXP-0244_lattice_dev_fast_inter_both.yaml
 # same scans (32 / 16 lasers), against G-PCC on the same points (CPU) - analysis for the paper, not a selection
 EXP-0250 lattice configs/lattice/EXP-0250_lattice_dev_32lasers.yaml
 EXP-0251 lattice configs/lattice/EXP-0251_lattice_dev_16lasers.yaml
-# decode-only GPU times of F2'' / F4'' alone on the GPU (after everything else)
-ANA-DECPROF2-lat cmd scripts/exp/jobs/ANA_decode_profile_1219.sh
+# 2026-12-19 12:05: HB-189 (bottom-first laser order, 0238 + laser_flip). The first pass calibrated by 0238's bits
+# gives -0.26 / -0.41% (q16 / q64), and that mapping overstates measured row effects ~3x (band loss, chain-only
+# control 0218): about -0.1% expected, so it runs after the finals and the controls, not before 0239 / 0240
+EXP-0252 lattice configs/lattice/EXP-0252_lattice_dev_bottom_first.yaml

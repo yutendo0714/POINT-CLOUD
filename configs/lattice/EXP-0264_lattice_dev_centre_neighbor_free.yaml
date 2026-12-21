@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0254_lattice_dev_messages_h_off.yaml
+exp_id: EXP-0264
+description: "The review of 2026-12-21 (section 3.1, ANA-0026), the other corner of the centre control: EXP-0254 with the 32 neighbour components' centres at the neighbours' depths + a free (unbounded) offset instead of 0.01 tanh. With 0254 (neighbour + bounded) and 0263 (base prediction + bounded) it separates the centre's base from the offset's constraint. Same seed, data order and budget; pair 0254, evaluated on 08 every 10th scan."
+tags: [ANA-0026, HB-114, lattice, anchors, control, dev-protocol]
+model:
+  anchor_mode: neighbor_free
