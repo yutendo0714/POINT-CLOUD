@@ -132,6 +132,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
             ctx_kw["temporal_motion"] = True
         if mcfg.get("temporal_consistency", False):      # HB-211: the previous scan's fit at L1 and U
             ctx_kw["temporal_consistency"] = True
+        if mcfg.get("temporal_fallback", False):         # HB-213: chain starts predicted from the previous scan
+            ctx_kw["temporal_fallback"] = True
     if mcfg.get("lateral", False):
         ctx_kw["lateral"] = True
     if mcfg.get("azpred", "median") != "median":

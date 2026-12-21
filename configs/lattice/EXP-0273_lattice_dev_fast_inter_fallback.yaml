@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0256_lattice_dev_fast_inter_msg_hoff.yaml
+exp_id: EXP-0273
+description: "HB-213 (2026-12-22): in the tiled inter model (F4's dev counterpart 0256: 8 sectors x 8 bands + the previous scan), a return without its laser's history (the first return of each (laser, sector) chain) takes its base prediction from the previous scan's nearest placed point on its laser instead of the row above (first pass on 0256's context: median range error 4.31% from the row above vs 1.05% from the previous scan, closer on 80%; the sector starts carry 53-79% of the tiles' remaining cost with the previous scan, ANA-0026 4.3). No extra computation; the codec path is tested. Same seed, data order and budget; pair 0256, evaluated on 08 every 10th scan."
+tags: [HB-213, HB-164, lattice, tiles, temporal, inter, speed, dev-protocol]
+model:
+  temporal_fallback: true

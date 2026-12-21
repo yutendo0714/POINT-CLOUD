@@ -211,7 +211,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   head_ground: bool = False, lat_edge: bool = False, units: dict | None = None,
                   stagger: float = 0.0, laser_keep: int = 1, laser_flip: bool = False, h_off: float = 0.0,
                   hdr_table: str | None = None, temporal_motion: bool = False,
-                  temporal_consistency: bool = False) -> dict:
+                  temporal_consistency: bool = False, temporal_fallback: bool = False) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -736,6 +736,22 @@ def build_context(b: dict, posq: float, prev: int = 4,
         shat = torch.where(L_ok & U_ok, med3, torch.where(L_ok, sL, torch.where(U_ok, sU, torch.full_like(sL, 10.0))))
     else:
         shat = torch.where(L_ok, sL, torch.full_like(sL, 10.0))
+    if temporal and temporal_fallback:
+        # HB-213 (2026-12-22): a return without its laser's history (a chain start: the first return of a laser or of a
+        # tile's sector) takes the base prediction from the previous scan - the placed point on its own laser nearest in
+        # azimuth (temporal row 0) - instead of the row above (0256's context: median range error 4.31% from the row
+        # above, 1.05% from the previous scan, closer on 80%). Decodable: the placed previous scan is known.
+        trows_ = list(temporal_rows)
+        if 0 in trows_:
+            c0 = len(kind_l) - (len(trows_) - trows_.index(0)) * temporal - (int(temporal_both) if temporal_both else 0)
+            tcols = _const(range(c0, c0 + temporal), dev)
+            assert all(kind_l[int(c)] == 200 for c in tcols.tolist()), "temporal_fallback: the temporal slots' columns"
+            okt_ = ok[:, tcols]
+            dd_t = dphi[:, tcols].abs().masked_fill(~okt_, float("inf"))
+            it_ = dd_t.argmin(1, keepdim=True)
+            sT = s_nb[:, tcols].gather(1, it_)[:, 0]
+            T_ok = okt_.any(1)
+            shat = torch.where(~L_ok & T_ok, sT, shat)
     if nxt > 0:                                                    # interpolation along the chain
         ncol = [i_ for i_, k_ in enumerate(kind_l) if k_ == 100][0]
         both = ok[:, 0] & ok[:, ncol]

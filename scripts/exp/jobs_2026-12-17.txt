@@ -95,6 +95,8 @@ EXP-0264 lattice configs/lattice/EXP-0264_lattice_dev_centre_neighbor_free.yaml
 EXP-0266 lattice configs/lattice/EXP-0266_lattice_dev_grid_rows_only.yaml
 # HB-154: the fast inter lattice on nuScenes (val), pair 0230
 EXP-0245 lattice configs/lattice/EXP-0245_lattice_nusc_fast_inter.yaml
+# 2026-12-22 HB-213: chain starts (no own-laser history) predicted from the previous scan in the tiled inter model, pair 0256
+EXP-0273 lattice configs/lattice/EXP-0273_lattice_dev_fast_inter_fallback.yaml
 # 2026-12-19 1:30: HB-175 after the finals - on top of the adopted HB-176 edge mode the untrained offsets lose
 # (+0.08 / +0.24 / +0.30%), so the finals do not wait for it; the retrained test still runs
 EXP-0247 lattice configs/lattice/EXP-0247_lattice_dev_fast_intra_heads.yaml
