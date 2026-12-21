@@ -1,0 +1,170 @@
+"""The final system's real bytes on every test frame (2026-12-21, the review of 12-21 section 4.1, ANA-0026).
+
+The round-1220 tables scale the estimates by real / estimate ratios measured on samples of the same test set. Here each
+(frame, rate) of the 413 test frames is written for real with the coder the table's system chose for it
+(final_tables.py --dump-choice: lattice / octree / hyb1 (one split) / hyb16 (16 sectors)); the bytes of every stream
+are counted (plus one frame byte for the mode), and a pre-specified sample (frame index % --decode-every == 0, in the
+test file order) is decoded in a fresh decoder state and compared with the input's voxel set, with the times.
+
+Intra configurations (F1 0257 / F2 0258): the lattice with the final real bytes' settings (the encoder's choices, the
+edge escape, the compact header; tiles: lead 6), the octree 0202 with its side information written in front
+(as EXP-0202w), the hybrid HYB1 as hybrid_codec.py (rows re-based, turned lasers listed; the octree part's side
+information from the lattice part's header).
+
+  python scripts/analysis/system_real.py --run EXP-0258 --shard 0 --shards 2 --out outputs/runs/ANA-0026/sysreal_EXP-0258_s0of2.json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import struct
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[2]
+for p in ("src", "scripts/lattice", "scripts/anypcc", "scripts/analysis", "third_party/AnyPcc/src"):
+    sys.path.insert(0, str(ROOT / p))
+
+OFF = 131072.0
+N_SEC = 16
+
+
+def voxset(xyz: np.ndarray, posq: float) -> np.ndarray:
+    return np.unique(np.round((np.asarray(xyz, dtype=np.float64) * 1000.0 + OFF) / posq).astype(np.int64), axis=0)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run", default="EXP-0258")
+    ap.add_argument("--dataset", default="test")
+    ap.add_argument("--choice", default="outputs/runs/ANA-0026/choice_1220_v2.json")
+    ap.add_argument("--posq", type=float, nargs="+", default=[4.0, 8.0, 16.0, 32.0, 64.0])
+    ap.add_argument("--kw", default='{"lat_edge":true,"hdr_table":"kitti_hdl64_h026"}')
+    ap.add_argument("--octree", default="outputs/runs/EXP-0202/model_final.pt")
+    ap.add_argument("--lead", type=int, default=6)
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--decode-every", type=int, default=10)
+    ap.add_argument("--shard", type=int, default=0)
+    ap.add_argument("--shards", type=int, default=1)
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    from final_tables import key
+    from hybrid_codec import MAGIC, octree_coder, parse_turn, rebase_rows, side_sensor, subset, turn_bytes, turned
+    from pcc.anypcc.side import model_sensor, side_decode, side_encode
+    from pcc.data import lidar
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate, sensor_for
+    from train_lattice import load_config, load_fb_base, make_model
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{a.run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    assert not kw.get("temporal"), "intra configurations only (the inter reference is the next step)"
+    kw = dict(kw, **json.loads(a.kw))
+    model.load_state_dict(torch.load(ROOT / "outputs/runs" / a.run / "ckpt_final.pt", map_location="cpu")["model"])
+    model.eval()
+    fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    coder, wrap, _ = octree_coder(a.octree, 512.0, None)
+    choice = json.loads((ROOT / a.choice).read_text())[a.run][a.dataset]
+    files = [str(f) for f in lidar.semantickitti_files(ROOT / "data/semantickitti", lidar.KITTI_TEST, 10)
+             if int(Path(f).stem) % 50 == 0]
+    assert len(files) == 413, len(files)
+    todo = [(i, f) for i, f in enumerate(files)][a.shard:: a.shards]
+    if a.limit:
+        todo = todo[: a.limit]
+    out = ROOT / a.out
+    rows = json.loads(out.read_text()) if out.exists() else []
+    done = {(r["key"], r["posq"]) for r in rows}
+    t_all = time.time()
+    for i, f in todo:
+        k = key(f)
+        b = None
+        for q in a.posq:
+            if (k, q) in done:
+                continue
+            c = choice[f"{q:g}"][k]
+            kind = c["kind"]
+            dec = i % a.decode_every == 0
+            if b is None:
+                b = collate([LatticeFrames([f], h_off=float(kw.get("h_off", 0.0)))[0]])
+                xyz, laser = b["p"].numpy(), b["laser"].numpy()
+                K = int(laser.max()) + 1
+                vin = {}
+            vin.setdefault(q, voxset(xyz, q))
+            r = dict(key=k, idx=i, posq=q, kind=kind, n=int(len(xyz)), est_bpp=c["est_bpp"], decoded=dec)
+            t0 = time.time()
+            if kind == "lattice":
+                body, se = codec.encode(model, kw, b, q, fb, free=True, lead=a.lead, device=a.device)
+                r["enc_s"] = time.time() - t0
+                if dec:
+                    vox, sd = codec.decode(model, kw, body, fb, lead=a.lead, device=a.device)
+                    rec = np.unique(np.asarray(vox, dtype=np.int64), axis=0)
+                    r["dec_s"] = sd["dec_s"]
+            elif kind == "octree":
+                h = side_encode(sensor_for(f, 0.0), None)
+                side, Tq, hl = side_decode(h)
+                wrap.posq, wrap.sensor = q, model_sensor(side, Tq, None, None, q)
+                bs, _ = coder.compress(vin[q].astype(np.float32), return_metadata=True)
+                body = h + bs
+                r["enc_s"] = time.time() - t0
+                if dec:
+                    t1 = time.time()
+                    side, Tq, hl = side_decode(body)
+                    wrap.sensor = model_sensor(side, Tq, None, None, q)
+                    xo, _ = coder.decompress(body[hl:])
+                    rec = np.unique(np.round(np.asarray(xo, dtype=np.float64)).astype(np.int64), axis=0)
+                    r["dec_s"] = time.time() - t1
+            else:                                         # hyb1 / hyb16: HYB1 as hybrid_codec.py
+                Ls = list(c["Ls"])
+                idx = [np.where(laser == kk)[0] for kk in range(K)]
+                side_all = {k_: np.array([b[k_].numpy()[ix[0]] for ix in idx]) for k_ in ("th0", "a", "c")}
+                if kind == "hyb16":
+                    bins = np.clip(((np.arctan2(xyz[:, 1], xyz[:, 0]) + np.pi) / (2 * np.pi) * 32).astype(np.int64),
+                                   0, 31)
+                    keep = torch.from_numpy(laser < np.asarray(Ls)[bins // (32 // N_SEC)])
+                    bt, side_l, turn = rebase_rows(subset(b, keep), side_all)
+                    L_byte, tb = 255, turn_bytes(turn)
+                else:
+                    L1 = int(Ls[0])
+                    keep = torch.from_numpy(laser < L1)
+                    bt, side_l, turn, L_byte, tb = subset(b, keep), side_all, [], L1, b""
+                with turned(turn):
+                    s_lat, se = codec.encode(model, kw, bt, q, fb, free=True, lead=a.lead, device=a.device,
+                                             side_all=side_l)
+                from seq_switch_test2 import header_side
+                side_h, _ = header_side(s_lat, kw)
+                wrap.posq, wrap.sensor = q, side_sensor(side_h, None)
+                v_o = voxset(xyz[~keep.numpy()], q)
+                s_oct, _ = coder.compress(v_o.astype(np.float32), return_metadata=True)
+                body = MAGIC + struct.pack("<BI", L_byte, len(s_lat)) + tb + s_lat + s_oct
+                r.update(enc_s=time.time() - t0, lat_bytes=len(s_lat), oct_bytes=len(s_oct), turned=list(turn),
+                         container_bytes=len(body) - len(s_lat) - len(s_oct))
+                if dec:
+                    t1 = time.time()
+                    Lb, n_lat = struct.unpack_from("<BI", body, 4)
+                    off, tl = 9, []
+                    if Lb == 255:
+                        tl, off = parse_turn(body, off)
+                    with turned(tl):
+                        vox_l, sd = codec.decode(model, kw, body[off:off + n_lat], fb, lead=a.lead, device=a.device)
+                    wrap.sensor = side_sensor(sd["side"], None)
+                    xo, _ = coder.decompress(body[off + n_lat:])
+                    v_od = np.unique(np.round(np.asarray(xo, dtype=np.float64)).astype(np.int64), axis=0)
+                    rec = np.unique(np.concatenate([np.asarray(vox_l, dtype=np.int64), v_od]), axis=0)
+                    r["dec_s"] = time.time() - t1
+            nbytes = 1 + len(body)                        # the frame byte (the mode) + the stream
+            r.update(bytes=nbytes, bpp=8.0 * nbytes / len(xyz))
+            if dec:
+                r["lossless"] = bool(rec.shape == vin[q].shape and (rec == vin[q]).all())
+            rows.append(r)
+            print(json.dumps({kk: (round(v, 4) if isinstance(v, float) else v) for kk, v in r.items()})
+                  + f" ({time.time() - t_all:.0f} s)", flush=True)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(rows))
+
+
+if __name__ == "__main__":
+    main()

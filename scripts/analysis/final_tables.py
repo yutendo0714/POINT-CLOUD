@@ -140,12 +140,15 @@ def hybrid_system(run, sname, frames, lat, octr, steps, hdr_bpp, container_bits:
         f"posQ {q}: lattice {100 * (rat[q]['lat'] - 1):+.2f}%, octree coded {100 * (rat[q]['oct'] - 1):+.2f}%, "
         f"framing {rat[q]['framing']:.0f} B ({rat[q]['frames']} streams)" for q in HYB_RATES))
     out, share = {}, {}
+    choice = {}                                   # 2026-12-21 (ANA-0026): the per-frame choice, for the real streams
     for q in RATES:
         vals, hy, h16 = [], 0, 0
+        choice[q] = {}
         for f in frames:
             n = steps[f][1]
             base = min(lat[q][f], octr[q][f])
             best, kind = base, None
+            Ls_best = None
             if q in HYB_RATES:
                 for ns in (1, 16):
                     e = ex[f][f"{q}_{ns}"]
@@ -156,11 +159,15 @@ def hybrid_system(run, sname, frames, lat, octr, steps, hdr_bpp, container_bits:
                          + cb) / n + hdr_bpp[f]
                     if b < best:
                         best, kind = b, ns
+                        Ls_best = list(e["Ls"])
             vals.append(best + 1.0 / n)
+            choice[q][f] = dict(kind=("lattice" if lat[q][f] <= octr[q][f] else "octree") if kind is None else
+                                f"hyb{kind}", Ls=Ls_best, est_bpp=float(best))
             hy += kind is not None
             h16 += kind == 16
         out[q] = float(np.mean(vals))
         share[q] = (hy / len(frames), h16 / len(frames)) if q in HYB_RATES else None
+    hybrid_system.last_choice = choice
     return out, share
 
 
@@ -186,10 +193,13 @@ def main():
                          "(laser_split_sectors.py exact) scaled by the per-part real / estimate ratios of its real "
                          "hybrid streams (10 test frames x 2 rates), plus the measured octree framing, the frame's header "
                          "and 5 bytes of container")
+    ap.add_argument("--dump-choice", default=None, help="2026-12-21: write the per-frame choice of the systems with the "
+                    "hybrid (kind: lattice / octree / hyb1 / hyb16, the splits, the estimate) to this JSON")
     ap.add_argument("--hyb-exact", action="store_true",
                     help="2026-12-21: the hybrid candidates with the real container (the measured mean) and, inter, the "
                          "24-byte pose (see hybrid_system)")
     a = ap.parse_args()
+    dumped: dict = {}
     ratios = {}
     if a.real:
         for _, run, _ in configs_for(a.round):
@@ -259,6 +269,8 @@ def main():
                                             inter=inter, exact=a.hyb_exact)
                 means[f"system {cname} + hybrid"] = hyb
                 means[f"system {cname} + hybrid (hybrid share)"] = hshare
+                if a.dump_choice:
+                    dumped.setdefault(run, {})[sname] = {str(q): v for q, v in hybrid_system.last_choice.items()}
         res = {"frames": len(frames), "means": means, "bd": {}}
         refs = ["ELiC official", "AnyPcc official", "G-PCC octree IDCM 1"]
         print(f"\n== {sname}: {len(frames)} frames (bpp per input point; BD = geometric mean of the bpp ratios)")
@@ -280,6 +292,9 @@ def main():
     if a.round != "1217":
         (ROOT / a.out).parent.mkdir(parents=True, exist_ok=True)
         (ROOT / a.out).write_text(json.dumps(out, indent=1))
+        if a.dump_choice:
+            (ROOT / a.dump_choice).parent.mkdir(parents=True, exist_ok=True)
+            (ROOT / a.dump_choice).write_text(json.dumps(dumped))
         return
     for part in "abcd":
         f = ROOT / f"outputs/runs/EXP-0192/real45_{part}.json"

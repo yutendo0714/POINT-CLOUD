@@ -2352,4 +2352,5 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
         vox = np.concatenate([st.vt[k] for k in range(K)])
     stats["dec_s"] = time.perf_counter() - t0
     stats["side"] = dict(K=K, n=st.n.copy(), th0=st.th0.copy(), a=st.a.copy(), c=st.c.copy(), m=st.m.copy())   # HB-199
+    stats["T"] = Tq                            # the relative pose as decoded (inter; None intra) - 2026-12-21, ANA-0026
     return vox, stats
