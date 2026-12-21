@@ -83,7 +83,26 @@ def sweep_time(th0, u, unit, guard: float = 0.05):
     return (start + unit * u) / (2 * np.pi) - 1.0
 
 
-def previous_inputs(path: str, d: dict, back: str = "sweep") -> dict:
+def icp_pose(prev_path: str, path: str) -> np.ndarray:
+    """2026-12-21 (the robustness of HB-154): the relative pose from the previous sweep's lidar frame into this scan's,
+    estimated by the encoder with point-to-plane ICP on the scene points (scripts/data/estimate_relposes.icp, 2-80 m,
+    voxel 1.0 / 0.5 / 0.25 m, identity start) instead of the dataset's ego poses (same convention as prev_sweep's T)."""
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "data"))
+    import open3d as o3d
+    from estimate_relposes import icp
+
+    def pc(f):
+        xyz = nuscenes.read_scan(f)[0]
+        r = np.linalg.norm(xyz, axis=1)
+        out = o3d.geometry.PointCloud()
+        out.points = o3d.utility.Vector3dVector(xyz[(r > 2.0) & (r < 80.0)])
+        return out
+    T, _, _ = icp(pc(prev_path), pc(path), np.eye(4))
+    return np.asarray(T, dtype=np.float64)
+
+
+def previous_inputs(path: str, d: dict, back: str = "sweep", pose: str = "ego") -> dict:
     """HB-154 (2026-12-18): the previous LIDAR_TOP sweep (0.05 s earlier) for the temporal slots, in the form of
     pcc.lattice.data.LatticeFrames(temporal=True): its scene points mirrored as this scan ("pp", its own frame), the
     transform from its frame into this scan's ("T": ground-truth ego poses x the calibrated sensor, conjugated by the
@@ -94,6 +113,10 @@ def previous_inputs(path: str, d: dict, back: str = "sweep") -> dict:
     if pf is None:
         pp, T = np.zeros((0, 3)), np.eye(4)
     else:
+        if pose == "icp":                    # the encoder's ICP instead of the dataset's ego poses (robustness)
+            T = icp_pose(pf, path)
+        else:
+            assert pose == "ego", pose
         pp, _, _ = nuscenes.read_scan(pf)
         pp = pp.copy()
         pp[:, 1] = -pp[:, 1]
@@ -152,10 +175,11 @@ def previous_masks(path: str, back: str = "sweep") -> dict | None:
 class NuScenesLatticeFrames(torch.utils.data.Dataset):
     """As pcc.lattice.data.LatticeFrames for nuScenes keyframes; temporal (HB-154): with the previous sweep."""
 
-    def __init__(self, files: list[str], temporal: bool = False, prev_back: str = "sweep"):
+    def __init__(self, files: list[str], temporal: bool = False, prev_back: str = "sweep", prev_pose: str = "ego"):
         self.files = [f for f in files if nuscenes.sensor_for(f) is not None]
         self.temporal = temporal
         self.prev_back = prev_back                     # "keyframe": the previous keyframe (2 Hz analysis)
+        self.prev_pose = prev_pose                     # "icp": the encoder's ICP instead of the ego poses
 
     def __len__(self):
         return len(self.files)
@@ -163,7 +187,7 @@ class NuScenesLatticeFrames(torch.utils.data.Dataset):
     def __getitem__(self, i):
         d = frame_inputs(self.files[i])
         if self.temporal:
-            d.update(previous_inputs(self.files[i], d, self.prev_back))
+            d.update(previous_inputs(self.files[i], d, self.prev_back, self.prev_pose))
         return {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in d.items()}
 
 

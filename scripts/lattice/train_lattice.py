@@ -254,25 +254,25 @@ def ctx_noise(p: torch.Tensor, ncfg: dict, gen: torch.Generator) -> torch.Tensor
     return p + a * u + b * eh
 
 
-def frames_for(files: list[str], ctx_kw: dict, prev_back: str = "sweep"):
+def frames_for(files: list[str], ctx_kw: dict, prev_back: str = "sweep", prev_pose: str = "ego"):
     """The lattice dataset of the files: KITTI (LatticeFrames) or nuScenes keyframes (ADR-0016,
     pcc.lattice.data_nuscenes: mirrored, laser 0 = the highest ring, side-information times)."""
     if files and files[0].endswith(".pcd.bin"):
         from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
         assert int(ctx_kw.get("temporal_scans", 1)) == 1, "nuScenes: one previous sweep"
         return NuScenesLatticeFrames(files, temporal=ctx_kw.get("temporal", 0) > 0,       # HB-154: previous sweep
-                                     prev_back=prev_back)                                  # ("keyframe": 2 Hz)
+                                     prev_back=prev_back, prev_pose=prev_pose)             # ("keyframe": 2 Hz)
     return LatticeFrames(files, temporal=ctx_kw.get("temporal", 0) > 0, scans=int(ctx_kw.get("temporal_scans", 1)),
                          laser_keep=int(ctx_kw.get("laser_keep", 1)), laser_flip=bool(ctx_kw.get("laser_flip", False)),
                          h_off=float(ctx_kw.get("h_off", 0.0)))
 
 
 @torch.no_grad()
-def evaluate(model, ctx_kw, files, posqs, device, fb=None, prev_back: str = "sweep") -> dict:
+def evaluate(model, ctx_kw, files, posqs, device, fb=None, prev_back: str = "sweep", prev_pose: str = "ego") -> dict:
     """Mean bits per point at each posQ. Frames are read one at a time (all rates per frame; 2026-12-09: holding the
     2,045 test frames at once took 29.6 GB of RAM in EXP-0169); results are identical to the earlier per-rate loop."""
     model.eval()
-    ds = frames_for(files, ctx_kw, prev_back)
+    ds = frames_for(files, ctx_kw, prev_back, prev_pose)
     per = {q: [] for q in posqs}
     parts = {q: [] for q in posqs}
     with torch.no_grad():
@@ -368,8 +368,9 @@ def main():
             w[:n] = w[::args.emb_stride][:n].clone()          # row j <- the trained row j * stride
             print(f"[lattice] laser embedding remapped: row j <- row {args.emb_stride} j (j < {n})", flush=True)
         pb = str(dcfg.get("prev_back", "sweep"))     # nuScenes: "keyframe" = the previous keyframe (2 Hz analysis)
-        res = dict(val=evaluate(model, ctx_kw, val_files, val_posq, device, fb, pb),
-                   ana10=evaluate(model, ctx_kw, ana_files, val_posq, device, fb, pb))
+        po = str(dcfg.get("prev_pose", "ego"))       # nuScenes: "icp" = the encoder's ICP poses (robustness)
+        res = dict(val=evaluate(model, ctx_kw, val_files, val_posq, device, fb, pb, po),
+                   ana10=evaluate(model, ctx_kw, ana_files, val_posq, device, fb, pb, po))
         print(json.dumps({k: {q: v["bits"] for q, v in r.items()} for k, r in res.items()}), flush=True)
         (out_dir / f"eval_{args.eval_tag}.json").write_text(json.dumps(res, indent=1))
         return
