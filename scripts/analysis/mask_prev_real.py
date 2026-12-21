@@ -25,6 +25,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", default="val")
     ap.add_argument("--stride", type=int, default=20)
+    ap.add_argument("--back", default="sweep", help="sweep: the previous sweep (0.05 s); keyframe: the previous keyframe (2 Hz)")
     ap.add_argument("--out", default="outputs/runs/ANA-HB208/mask_prev_real_val.json")
     a = ap.parse_args()
     root = ROOT / ("data/nuscenes_test" if a.split == "test" else "data/nuscenes")
@@ -44,7 +45,7 @@ def main():
         e0 = codec.Enc()
         codec.code_steps_mask(e0, ul, cn, f0)
         b0 = e0.finish()
-        pm = previous_masks(f)
+        pm = previous_masks(f, a.back)
         r = dict(frame=Path(f).name, n=n, first=pm is None, latn_bpp=8.0 * len(b0) / n)
         if pm is not None:
             e1 = codec.Enc()
@@ -69,7 +70,8 @@ def main():
           f"{sum(dec)}/{len(dec)}")
     out = ROOT / a.out
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(dict(split=a.split, stride=a.stride, latn_bpp=t0, latm_bpp=t1, rows=rows), indent=1))
+    out.write_text(json.dumps(dict(split=a.split, stride=a.stride, back=a.back, latn_bpp=t0, latm_bpp=t1, rows=rows),
+                              indent=1))
 
 
 if __name__ == "__main__":

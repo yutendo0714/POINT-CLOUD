@@ -39,7 +39,8 @@ def header_sizes(b: dict, table: str):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--set", choices=["kitti08", "nuscval"], required=True)
+    ap.add_argument("--set", choices=["kitti08", "nuscval", "nusctest200"], required=True,
+                    help="nusctest200 (2026-12-21): the 31 test keyframes of the nuScenes real-byte records (every 200th)")
     ap.add_argument("--h-off", type=float, default=0.026)
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
@@ -54,7 +55,10 @@ def main():
     else:
         from pcc.data import nuscenes
         from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
-        files = nuscenes.split_files(ROOT / "data/nuscenes", "val", True, 20)
+        if a.set == "nuscval":
+            files = nuscenes.split_files(ROOT / "data/nuscenes", "val", True, 20)
+        else:
+            files = nuscenes.split_files(ROOT / "data/nuscenes_test", "test", True, 200)
         table = "nusc_hdl32"
         ds = NuScenesLatticeFrames(files)
     for i, f in enumerate(files):
