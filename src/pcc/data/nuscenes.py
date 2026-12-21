@@ -191,9 +191,10 @@ def lidar_poses(root: str | Path) -> dict:
     return out
 
 
-def prev_sweep(path: str) -> tuple[str | None, np.ndarray | None]:
+def prev_sweep(path: str, back: str = "sweep") -> tuple[str | None, np.ndarray | None]:
     """The previous LIDAR_TOP sweep of a scan (its absolute path) and the transform from its lidar frame into this
-    scan's (ground-truth ego poses; 4 x 4), or (None, None) at a scene's first scan."""
+    scan's (ground-truth ego poses; 4 x 4), or (None, None) at a scene's first scan. back="keyframe" (2026-12-21, the
+    2 Hz analysis of HB-154): the previous keyframe instead (about 0.5 s earlier; walks back over the sweeps)."""
     p = Path(path)
     root = p.parents[2]
     P = lidar_poses(root)
@@ -201,5 +202,12 @@ def prev_sweep(path: str) -> tuple[str | None, np.ndarray | None]:
     if i is None or P["prev"][i] < 0:
         return None, None
     j = int(P["prev"][i])
+    if back == "keyframe":
+        while j >= 0 and not str(P["files"][j]).startswith("samples/"):
+            j = int(P["prev"][j])
+        if j < 0:
+            return None, None
+    else:
+        assert back == "sweep", back
     T = np.linalg.inv(P["G"][i]) @ P["G"][j]
     return str(root / str(P["files"][j])), T

@@ -83,13 +83,14 @@ def sweep_time(th0, u, unit, guard: float = 0.05):
     return (start + unit * u) / (2 * np.pi) - 1.0
 
 
-def previous_inputs(path: str, d: dict) -> dict:
+def previous_inputs(path: str, d: dict, back: str = "sweep") -> dict:
     """HB-154 (2026-12-18): the previous LIDAR_TOP sweep (0.05 s earlier) for the temporal slots, in the form of
     pcc.lattice.data.LatticeFrames(temporal=True): its scene points mirrored as this scan ("pp", its own frame), the
     transform from its frame into this scan's ("T": ground-truth ego poses x the calibrated sensor, conjugated by the
     mirror y -> -y; the codec sends it as 6 float32), and this scan's motion, cones and laser start azimuths (to place
-    the previous points on this scan's lasers). A scene's first scan: no previous points (T = identity)."""
-    pf, T = nuscenes.prev_sweep(path)
+    the previous points on this scan's lasers). A scene's first scan: no previous points (T = identity). back: see
+    nuscenes.prev_sweep ("keyframe": the previous keyframe, the 2 Hz analysis)."""
+    pf, T = nuscenes.prev_sweep(path, back)
     if pf is None:
         pp, T = np.zeros((0, 3)), np.eye(4)
     else:
@@ -110,14 +111,14 @@ def previous_inputs(path: str, d: dict) -> dict:
                 cc=np.nan_to_num(np.asarray(c[:K], dtype=np.float64)), th0F=th0F)
 
 
-def previous_masks(path: str) -> dict | None:
+def previous_masks(path: str, back: str = "sweep") -> dict | None:
     """HB-208 (2026-12-21): the previous LIDAR_TOP sweep's return masks as its own LATN coder sends them (the decoder
     of a 20 Hz stream keeps them; codec.encode / decode prev_masks): dict(f0, u) - per laser the firings of its scene
     returns relative to its first (u), and f0 from its start azimuths (quantised as in the header) and its azimuth per
     firing (frame_inputs' procedure). Only keyframes have the cached sensor (motion, cones), so this keyframe's motion
     stands in for the previous sweep's (0.05 s earlier) in its start azimuths. None at a scene's first sweep."""
     from pcc.lattice import codec
-    pf, _ = nuscenes.prev_sweep(path)
+    pf, _ = nuscenes.prev_sweep(path, back)
     if pf is None:
         return None
     m = mirrored_sensor(path)[0]
@@ -151,9 +152,10 @@ def previous_masks(path: str) -> dict | None:
 class NuScenesLatticeFrames(torch.utils.data.Dataset):
     """As pcc.lattice.data.LatticeFrames for nuScenes keyframes; temporal (HB-154): with the previous sweep."""
 
-    def __init__(self, files: list[str], temporal: bool = False):
+    def __init__(self, files: list[str], temporal: bool = False, prev_back: str = "sweep"):
         self.files = [f for f in files if nuscenes.sensor_for(f) is not None]
         self.temporal = temporal
+        self.prev_back = prev_back                     # "keyframe": the previous keyframe (2 Hz analysis)
 
     def __len__(self):
         return len(self.files)
@@ -161,7 +163,7 @@ class NuScenesLatticeFrames(torch.utils.data.Dataset):
     def __getitem__(self, i):
         d = frame_inputs(self.files[i])
         if self.temporal:
-            d.update(previous_inputs(self.files[i], d))
+            d.update(previous_inputs(self.files[i], d, self.prev_back))
         return {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in d.items()}
 
 
