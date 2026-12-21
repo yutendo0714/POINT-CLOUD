@@ -332,6 +332,13 @@ def main():
         # test sequences) instead of the benchmark's ground truth, for training and evaluation (pcc.lattice.data.rel_pose
         # reads PCC_POSES; the data loader's workers inherit it). On 08 the ICP poses gave the larger inter gain.
         os.environ["PCC_POSES"] = "est"
+        if dcfg.get("dataset", "semantickitti") != "nuscenes" and not args.eval_only:
+            # every training sequence needs the ICP poses of every frame (estimate_relposes.py --stride 1), or its
+            # frames would silently train without a previous scan
+            for sq in SEQS[dcfg["train_seqs"]]:
+                fz = ROOT / "outputs" / "cache" / "est_relpose" / f"{sq}.npz"
+                nfr = len(list((ROOT / dcfg.get("root", "data/semantickitti") / "sequences" / sq / "velodyne").glob("*.bin")))
+                assert fz.exists() and len(np.load(fz)["idx"]) >= nfr - 1, f"data.poses est: ICP poses of {sq} incomplete"
     root = ROOT / dcfg.get("root", "data/semantickitti")
     if dcfg.get("dataset", "semantickitti") == "nuscenes":            # ADR-0016: keyframes of the official splits
         from pcc.data import nuscenes
