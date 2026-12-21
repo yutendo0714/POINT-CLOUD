@@ -42,6 +42,8 @@ def main():
     ap.add_argument("--max-prev-mm", type=float, default=4096.0)
     ap.add_argument("--posq", type=float, nargs="+", default=[32.0, 64.0])
     ap.add_argument("--every", type=int, default=4)
+    ap.add_argument("--offset", type=int, default=0, help="the frames [offset::every] of the hybrid's dev frames (0: the "
+                    "decision set; 1-3: disjoint sets for confirmations)")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--tag", default="")
     a = ap.parse_args()
@@ -63,7 +65,7 @@ def main():
         models[name] = (m.eval(), flags)
     ref = a.ref or next(iter(models))
     choice = json.loads(CHOICE.read_text())
-    files = [f for f in files_for(20, "dev") if f in choice][:: a.every]
+    files = [f for f in files_for(20, "dev") if f in choice][a.offset:: a.every]
     if a.limit:
         files = files[: a.limit]
     base1 = {}                                       # the fixed HYB1's lattice part (real bytes + container)
