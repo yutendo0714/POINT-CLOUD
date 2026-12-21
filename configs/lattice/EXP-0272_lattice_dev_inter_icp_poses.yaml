@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0265_lattice_dev_inter_msg_hoff.yaml
+exp_id: EXP-0272
+description: "HB-212 (2026-12-21): the inter lattice trained (and evaluated) with the encoder's ICP relative poses instead of the KITTI benchmark's ground-truth poses. On 08 (every 40th scan) the same model 0225 gains more with ICP poses than with the ground truth (-3.6 / -7.2% vs -3.1 / -6.4% at posQ 4 / 64 against 0213; lower on 70-80% of frames): the benchmark poses (SLAM, camera frame) are less consistent scan to scan than ICP of the scans themselves (ICP - GT: 2.1 cm / 0.05 deg median). Trained with the noisier poses, the model may have learned to under-trust the previous scan (ANA-0027, HB-210). The test sequences use ICP poses anyway. EXP-0265 with data.poses: est (ICP poses of every training frame, scripts/data/estimate_relposes.py --stride 1); same seed, data order and budget; pair 0265 evaluated with ICP poses (eval_est), evaluated on 08 every 10th scan."
+tags: [HB-212, HB-210, lattice, temporal, inter, poses, dev-protocol]
+data:
+  poses: est

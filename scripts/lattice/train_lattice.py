@@ -327,6 +327,11 @@ def main():
     np.random.seed(seed)
     device = args.device
     dcfg, tcfg = cfg["data"], cfg["train"]
+    if str(dcfg.get("poses", "gt")) == "est":
+        # HB-212 (2026-12-21): the KITTI relative poses from the encoder's ICP (outputs/cache/est_relpose, as on the
+        # test sequences) instead of the benchmark's ground truth, for training and evaluation (pcc.lattice.data.rel_pose
+        # reads PCC_POSES; the data loader's workers inherit it). On 08 the ICP poses gave the larger inter gain.
+        os.environ["PCC_POSES"] = "est"
     root = ROOT / dcfg.get("root", "data/semantickitti")
     if dcfg.get("dataset", "semantickitti") == "nuscenes":            # ADR-0016: keyframes of the official splits
         from pcc.data import nuscenes
