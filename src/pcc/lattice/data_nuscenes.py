@@ -110,6 +110,44 @@ def previous_inputs(path: str, d: dict) -> dict:
                 cc=np.nan_to_num(np.asarray(c[:K], dtype=np.float64)), th0F=th0F)
 
 
+def previous_masks(path: str) -> dict | None:
+    """HB-208 (2026-12-21): the previous LIDAR_TOP sweep's return masks as its own LATN coder sends them (the decoder
+    of a 20 Hz stream keeps them; codec.encode / decode prev_masks): dict(f0, u) - per laser the firings of its scene
+    returns relative to its first (u), and f0 from its start azimuths (quantised as in the header) and its azimuth per
+    firing (frame_inputs' procedure). Only keyframes have the cached sensor (motion, cones), so this keyframe's motion
+    stands in for the previous sweep's (0.05 s earlier) in its start azimuths. None at a scene's first sweep."""
+    from pcc.lattice import codec
+    pf, _ = nuscenes.prev_sweep(path)
+    if pf is None:
+        return None
+    m = mirrored_sensor(path)[0]
+    xyz, ring, firing = nuscenes.read_scan(pf)
+    nf = nuscenes.firings_per_ring(pf)
+    xyz = xyz.copy()
+    xyz[:, 1] = -xyz[:, 1]
+    laser = (N_RINGS - 1 - ring).astype(np.int64)
+    o = np.lexsort((firing, laser))
+    xyz, laser, firing = xyz[o], laser[o], firing[o]
+    q = undo_motion(m, xyz, firing / nf - 1.0)
+    th = np.mod(np.arctan2(q[:, 1], q[:, 0]), 2 * np.pi)
+    th0 = np.zeros(N_RINGS)
+    us, slopes = [], []
+    for k in range(N_RINGS):
+        ix = np.where(laser == k)[0]
+        if len(ix) == 0:
+            us.append(np.zeros(0, dtype=np.int64))
+            continue
+        u = (firing[ix] - firing[ix[0]]).astype(np.int64)
+        us.append(u)
+        th0[k] = th[ix[0]]
+        if len(ix) > 100:
+            slopes.append(np.polyfit(u, np.unwrap(th[ix]), 1)[0])
+    th0 = np.angle(np.exp(1j * th0))
+    unit = float(np.float32(np.median(slopes))) if slopes else 2 * np.pi / nf
+    th0q = codec.quant_side(th0, th0 * 0, th0 * 0)[0].astype(np.float64) * codec.Q_TH0
+    return dict(f0=codec.mask_offsets(th0q, unit), u=us)
+
+
 class NuScenesLatticeFrames(torch.utils.data.Dataset):
     """As pcc.lattice.data.LatticeFrames for nuScenes keyframes; temporal (HB-154): with the previous sweep."""
 

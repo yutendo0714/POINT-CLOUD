@@ -51,6 +51,8 @@ def main():
                          '\'{"head_offsets": 10}\' (HB-175)')
     ap.add_argument("--decode-first", type=int, default=None,
                     help="decode (and check losslessness) only the first N frames of each rate (encode-only after)")
+    ap.add_argument("--mask-prev", action="store_true",
+                    help="HB-208 (nuScenes): the previous sweep's return masks as the mask's context (LATM where cheaper)")
     args = ap.parse_args()
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{args.run}_*.yaml"))))
     model, kw = make_model(cfg["model"])
@@ -81,7 +83,7 @@ def main():
         for fi, f in enumerate(files):
             if f.endswith(".pcd.bin"):
                 from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
-                b = collate([NuScenesLatticeFrames([f])[0]])
+                b = collate([NuScenesLatticeFrames([f], temporal=bool(kw.get("temporal")))[0]])   # HB-154: inter
             else:
                 b = collate([LatticeFrames([f], temporal=bool(kw.get("temporal")), h_off=float(kw.get("h_off", 0.0)))[0]])
             with torch.no_grad():                                   # the model's estimate on the whole frame
@@ -91,12 +93,18 @@ def main():
                 from train_lattice import with_messages
                 est = model(with_messages(ctx_e, model)).double()          # HB-181 (a no-op for other models)
                 est_range, est_lat = (x.sum().item() for x in model.last_parts)
-            stream, se = codec.encode(model, kw, b, q, fb, free=args.free, lead=args.lead, device=args.device)
+            pmk = None
+            if args.mask_prev and f.endswith(".pcd.bin"):            # HB-208: the previous sweep's masks
+                from pcc.lattice.data_nuscenes import previous_masks
+                pmk = previous_masks(f)
+            stream, se = codec.encode(model, kw, b, q, fb, free=args.free, lead=args.lead, device=args.device,
+                                      prev_masks=pmk)
             if args.decode_first is None or fi < args.decode_first:
                 pv = None                              # inter: the previous scan as the decoder has it (same posQ)
                 if kw.get("temporal") and len(b["pp"]):
                     pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64)
-                vox, sd = codec.decode(model, kw, stream, fb, lead=args.lead, device=args.device, prev_vox=pv)
+                vox, sd = codec.decode(model, kw, stream, fb, lead=args.lead, device=args.device, prev_vox=pv,
+                                       prev_masks=pmk)
                 vin = np.unique(np.round((b["p"].numpy() * 1000.0 + OFF_MM) / q).astype(np.int64), axis=0)
                 vout = np.unique(vox, axis=0)
                 lossless = vin.shape == vout.shape and bool((vin == vout).all())
@@ -106,7 +114,7 @@ def main():
             r = dict(run=args.run, kw=args.kw, sectors=args.sectors, bands=args.bands, lead=args.lead, device=args.device, frame=Path(f).stem, seq=Path(f).parts[-3], posq=q, n=n,
                      lossless=lossless,
                      bpp=8.0 * se["bytes"] / n,
-                     lat3=se.get("lat3"), escapes=se.get("escapes", 0),
+                     lat3=se.get("lat3"), latm=se.get("latm"), escapes=se.get("escapes", 0),
                      header_bpp=8.0 * se["header_bytes"] / n,
                      steps_bpp=se["est_bits"].get("steps", 0.0) / n, range_bpp=se["est_bits"].get("range", 0.0) / n,
                      lateral_bpp=se["est_bits"].get("lateral", 0.0) / n,

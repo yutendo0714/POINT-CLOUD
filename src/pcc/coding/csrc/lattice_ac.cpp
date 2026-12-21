@@ -524,11 +524,28 @@ static std::vector<std::vector<int64_t>> steps_lat3(StepIO& io, const std::vecto
     return out;
 }
 
+// HB-208 (2026-12-21): the previous sweep's return masks (stream LATM, a 20 Hz nuScenes stream): per laser its f0 and
+// its bits, and the firing shift between the sweeps; aux of kind "maskt" = f0 (K) | shift | f0_prev (K) | len (K) | bits
+struct PrevMasks {
+    std::vector<int64_t> f0;
+    std::vector<int64_t> start;   // offset of each laser's bits in `bits`
+    std::vector<int64_t> len;
+    std::vector<int64_t> bits;
+    int64_t shift{0};
+    inline int at(size_t k, int64_t ix) const {
+        if (k >= len.size() || ix < 0 || ix >= len[k]) return 2;
+        return static_cast<int>(bits[start[k] + ix]);
+    }
+};
+
 // LATN (code_steps_mask): the return mask over each laser's firings; context (p1, p2, the laser above's bit at the
-// same firing and the next one - aligned by f0 - and the laser group)
+// same firing and the next one - aligned by f0 - and the laser group); LATM (prev != nullptr): and the previous
+// sweep's bits at the same firing and the next one (aligned by the two sweeps' f0 and the shift)
 static std::vector<std::vector<int64_t>> steps_mask(StepIO& io, const std::vector<std::vector<int64_t>>* u_list,
-                                                    const std::vector<int64_t>& counts, const std::vector<int64_t>& f0) {
-    std::vector<int64_t> cnt(2 * 2 * 3 * 3 * 4 * 16, 1);
+                                                    const std::vector<int64_t>& counts, const std::vector<int64_t>& f0,
+                                                    const PrevMasks* prev = nullptr) {
+    const int nt = prev ? 9 : 1;
+    std::vector<int64_t> cnt(2 * 2 * 3 * 3 * 4 * nt * 16, 1);
     for (size_t t = 0; t < cnt.size(); t += 16) cnt[t] = cnt[t + 1] = 32;
     std::vector<std::vector<int64_t>> out;
     std::vector<std::vector<int64_t>> masks;      // bits per laser (empty: none)
@@ -565,7 +582,12 @@ static std::vector<std::vector<int64_t>> steps_mask(StepIO& io, const std::vecto
                 uu = (0 <= idx && idx < L) ? static_cast<int>((*up)[idx]) : 2;
                 un = (0 <= idx + 1 && idx + 1 < L) ? static_cast<int>((*up)[idx + 1]) : 2;
             }
-            int64_t* c = &cnt[((((p1 * 2 + p2) * 3 + uu) * 3 + un) * 4 + grp) * 16];
+            int64_t ci = (((p1 * 2 + p2) * 3 + uu) * 3 + un) * 4 + grp;
+            if (prev) {
+                const int64_t ix = f0[k] + j - prev->shift - (k < prev->f0.size() ? prev->f0[k] : 0);
+                ci = ci * 9 + prev->at(k, ix) * 3 + prev->at(k, ix + 1);
+            }
+            int64_t* c = &cnt[ci * 16];
             const int sym_true = u_list ? static_cast<int>(bt[j]) : 0;
             const int sym = io.code_counts(c, sym_true);
             bits.push_back(sym);
@@ -580,6 +602,23 @@ static std::vector<std::vector<int64_t>> steps_mask(StepIO& io, const std::vecto
         has.push_back(true);
     }
     return out;
+}
+
+static PrevMasks unpack_prev(const std::vector<int64_t>& aux, size_t K, std::vector<int64_t>& f0) {
+    TORCH_CHECK(aux.size() >= 3 * K + 1, "maskt: aux = f0 (K) | shift | f0_prev (K) | len (K) | bits");
+    f0.assign(aux.begin(), aux.begin() + K);
+    PrevMasks pm;
+    pm.shift = aux[K];
+    pm.f0.assign(aux.begin() + K + 1, aux.begin() + 2 * K + 1);
+    pm.len.assign(aux.begin() + 2 * K + 1, aux.begin() + 3 * K + 1);
+    int64_t o = 0;
+    for (size_t k = 0; k < K; ++k) {
+        pm.start.push_back(o);
+        o += pm.len[k];
+    }
+    TORCH_CHECK(static_cast<int64_t>(aux.size()) == static_cast<int64_t>(3 * K + 1) + o, "maskt: bits length");
+    pm.bits.assign(aux.begin() + 3 * K + 1, aux.end());
+    return pm;
 }
 
 static std::vector<std::vector<int64_t>> as_lists(const std::vector<torch::Tensor>& u_list) {
@@ -611,6 +650,11 @@ static double encode_steps(ArithmeticEncoder16& enc, const std::string& kind, co
     if (kind == "lat2") steps_lat2(io, &u, counts);
     else if (kind == "lat3") steps_lat3(io, &u, counts, aux, R);
     else if (kind == "mask") steps_mask(io, &u, counts, aux);
+    else if (kind == "maskt") {
+        std::vector<int64_t> f0;
+        const PrevMasks pm = unpack_prev(aux, counts.size(), f0);
+        steps_mask(io, &u, counts, f0, &pm);
+    }
     else TORCH_CHECK(false, "unknown step coder ", kind);
     return io.bits;
 }
@@ -624,6 +668,11 @@ static std::vector<torch::Tensor> decode_steps(ArithmeticDecoder16& dec, const s
     if (kind == "lat2") u = steps_lat2(io, nullptr, counts);
     else if (kind == "lat3") u = steps_lat3(io, nullptr, counts, aux, R);
     else if (kind == "mask") u = steps_mask(io, nullptr, counts, aux);
+    else if (kind == "maskt") {
+        std::vector<int64_t> f0;
+        const PrevMasks pm = unpack_prev(aux, counts.size(), f0);
+        u = steps_mask(io, nullptr, counts, f0, &pm);
+    }
     else TORCH_CHECK(false, "unknown step coder ", kind);
     return as_tensors(u);
 }
@@ -645,8 +694,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
         .def("bytes_consumed", &ArithmeticDecoder16::bytes_consumed)
         .def("bytes_remaining", &ArithmeticDecoder16::bytes_remaining);
 
-    m.def("encode_steps", &encode_steps, "step classes (lat2 / lat3 / mask) into the encoder; returns estimated bits",
+    m.def("encode_steps", &encode_steps, "step classes (lat2 / lat3 / mask / maskt) into the encoder; returns estimated bits",
           py::arg("enc"), py::arg("kind"), py::arg("u_list"), py::arg("counts"), py::arg("aux"), py::arg("R") = 6);
-    m.def("decode_steps", &decode_steps, "step classes (lat2 / lat3 / mask) from the decoder; per-laser u arrays",
+    m.def("decode_steps", &decode_steps, "step classes (lat2 / lat3 / mask / maskt) from the decoder; per-laser u arrays",
           py::arg("dec"), py::arg("kind"), py::arg("counts"), py::arg("aux"), py::arg("R") = 6);
 }

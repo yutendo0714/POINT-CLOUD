@@ -207,11 +207,36 @@ def code_steps_xl(cd, u_list: list[np.ndarray] | None, counts: list[int], a0: li
     return code_steps_xl_py(cd, u_list, counts, a0, R)
 
 
-def code_steps_mask(cd, u_list: list[np.ndarray] | None, counts: list[int], f0: np.ndarray) -> list[np.ndarray]:
-    """LATN return masks (code_steps_mask_py in C++)."""
+def code_steps_mask(cd, u_list: list[np.ndarray] | None, counts: list[int], f0: np.ndarray,
+                    prev: dict | None = None) -> list[np.ndarray]:
+    """LATN return masks (code_steps_mask_py in C++); prev (HB-208, stream LATM): the previous sweep's masks."""
     if isinstance(cd, (Enc, Dec)):
-        return _steps_cpp(cd, "mask", u_list, counts, f0)
-    return code_steps_mask_py(cd, u_list, counts, f0)
+        if prev is None:
+            return _steps_cpp(cd, "mask", u_list, counts, f0)
+        return _steps_cpp(cd, "maskt", u_list, counts, pack_prev_masks(f0, prev, len(counts)))
+    return code_steps_mask_py(cd, u_list, counts, f0, prev)
+
+
+def prev_mask_bits(prev: dict, K: int) -> list[np.ndarray]:
+    """HB-208: the previous sweep's return masks per laser (bits from its first return to its last), from its decoded
+    u lists (prev["u"]); lasers beyond its K: empty."""
+    out = []
+    for k in range(K):
+        u = np.asarray(prev["u"][k], dtype=np.int64) if k < len(prev["u"]) else np.zeros(0, dtype=np.int64)
+        b_ = np.zeros(int(u[-1]) + 1 if len(u) else 0, dtype=np.int64)
+        b_[u] = 1
+        out.append(b_)
+    return out
+
+
+def pack_prev_masks(f0: np.ndarray, prev: dict, K: int) -> list[int]:
+    """The C++ coder's aux for kind "maskt": f0 (K) | shift | f0_prev (K) | len (K) | bits."""
+    bits = prev_mask_bits(prev, K)
+    f0p = [int(prev["f0"][k]) if k < len(prev["f0"]) else 0 for k in range(K)]
+    aux = [int(x) for x in f0[:K]] + [int(prev.get("shift", 0))] + f0p + [len(x) for x in bits]
+    for x in bits:
+        aux += [int(v) for v in x]
+    return aux
 
 
 def code_steps_py(cd, u_list: list[np.ndarray] | None, counts: list[int]) -> list[np.ndarray]:
@@ -257,12 +282,22 @@ def mask_offsets(th0: np.ndarray, unit: float, guard: float = 0.05) -> np.ndarra
     return np.round(st / unit).astype(np.int64)
 
 
-def code_steps_mask_py(cd, u_list: list[np.ndarray] | None, counts: list[int], f0: np.ndarray) -> list[np.ndarray]:
+def code_steps_mask_py(cd, u_list: list[np.ndarray] | None, counts: list[int], f0: np.ndarray,
+                       prev: dict | None = None) -> list[np.ndarray]:
     """nuScenes (LATN, HB-152, 2026-12-11): per laser the return mask over its firings from the first scene return
     until counts[k] returns; context = (the laser's two previous bits, the laser above's bit at the same firing and at
-    the next one - the acquisition graph's vertical edges, aligned by f0 - and the laser group). Adaptive counts."""
+    the next one - the acquisition graph's vertical edges, aligned by f0 - and the laser group). Adaptive counts.
+    prev (HB-208, 2026-12-21, stream LATM): dict(f0, u, shift) of the previous sweep (its decoded masks, a 20 Hz
+    stream) - the context adds its bits at the same firing and the next one (the temporal edges), aligned by the two
+    sweeps' f0 and the firing shift."""
     cnt: dict = {}
     out, masks = [], []
+    pb = None if prev is None else prev_mask_bits(prev, len(counts))
+    shift = 0 if prev is None else int(prev.get("shift", 0))
+
+    def pat(k, ix):
+        x = pb[k]
+        return int(x[ix]) if 0 <= ix < len(x) else 2
     for k, n_k in enumerate(counts):
         if n_k == 0:
             out.append(np.zeros(0, dtype=np.int64))
@@ -287,6 +322,9 @@ def code_steps_mask_py(cd, u_list: list[np.ndarray] | None, counts: list[int], f
                 uu = int(up[1][idx]) if 0 <= idx < len(up[1]) else 2
                 un = int(up[1][idx + 1]) if 0 <= idx + 1 < len(up[1]) else 2
             ctx = (p1, p2, uu, un, min(k // 8, 3))
+            if pb is not None:
+                ix = int(f0[k]) + j - shift - (int(prev["f0"][k]) if k < len(prev["f0"]) else 0)
+                ctx = ctx + (pat(k, ix), pat(k, ix + 1))
             c = cnt.get(ctx)
             if c is None:
                 c = np.ones(16, dtype=np.int64)
@@ -2153,7 +2191,8 @@ def header_bytes(st: FrameState, magic: bytes = MAGIC, table: int | None = None)
 
 def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, lead: int | None = None,
            device=None, tol: float | None = None, ray_tau: float | None = None,
-           ray_lat: float = 0.012, ray_lat_v: float | None = None, side_all: dict | None = None) -> tuple[bytes, dict]:
+           ray_lat: float = 0.012, ray_lat_v: float | None = None, side_all: dict | None = None,
+           prev_masks: dict | None = None) -> tuple[bytes, dict]:
     """b: one frame from LatticeFrames (p, laser, u, th0, m, a, c). Returns the bitstream and statistics. free: the
     encoder's choices (HB-144; same decoder). device: see code_geometry (decode with the same device type). tol (m,
     HB-122): the encoder may send any voxel within tol of each point (Spindle's condition; same decoder). ray_tau (m,
@@ -2161,8 +2200,13 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
     (width 2 sqrt(ray_tau^2 - 2 (ray_lat / 2)^2)) and lateral steps of ray_lat across it (decode returns positions).
     side_all (HB-199, the laser-split hybrid, 2026-12-19): dict(th0, a, c) of every laser of the scan (K = their length);
     b may hold only the top lasers' returns - the others are sent with no returns (n_k = 0), so one header carries every
-    laser's cones and the octree part of the hybrid reads them from it. None: the lasers of b (unchanged)."""
+    laser's cones and the octree part of the hybrid reads them from it. None: the lasers of b (unchanged).
+    prev_masks (HB-208, 2026-12-21; nuScenes only): dict(f0, u[, shift]) - the previous sweep's return masks as its
+    decoder returns them (decode's stats["masks"]); the return mask is then coded with them as context where that is
+    cheaper on the frame (stream LATM, decoded only with the same prev_masks; else LATN). None: LATN (unchanged)."""
     torch.set_num_threads(1)
+    if prev_masks is not None:
+        assert "unit" in b and ray_tau is None, "prev_masks (HB-208): the nuScenes voxel stream only"
     if kw.get("geo_surprise") and ray_tau is not None:
         raise NotImplementedError("geo_surprise with the ray mode: the decoded positions are not voxel centres")
     t0 = time.perf_counter()
@@ -2199,8 +2243,15 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
     a0 = start_units(st.codes[0])
     trial2, trial3 = Enc(), Enc()
     cd = Enc()
+    use_prev = False
     if unit is not None:                       # nuScenes: the return mask with the vertical edges (HB-152)
-        code_steps_mask(cd, u_list, counts, mask_offsets(st.th0, st.unit))
+        f0m = mask_offsets(st.th0, st.unit)
+        if prev_masks is not None:             # HB-208: + the temporal edges (LATM) where cheaper - the encoder's
+            tn, tm = Enc(), Enc()              # choice, as LAT2 / LAT3 (the magic tells; no extra bits)
+            code_steps_mask(tn, u_list, counts, f0m)
+            code_steps_mask(tm, u_list, counts, f0m, prev_masks)
+            use_prev = tm.bits["steps"] < tn.bits["steps"]
+        code_steps_mask(cd, u_list, counts, f0m, prev_masks if use_prev else None)
         lat3 = False
     else:
         code_steps(trial2, u_list, counts)
@@ -2236,8 +2287,8 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
     code_geometry(cd, model, kw, st, [p[ix] for ix in idx], stats, fb, free=free, device=device, tol=tol, ray=ray)
     payload = cd.finish()
     if ray is None:
-        head = header_bytes(st, b"LATN" if unit is not None else (b"LAT3" if lat3 else b"LAT2"),
-                            table=hdr_table_id(kw.get("hdr_table")))
+        head = header_bytes(st, (b"LATM" if use_prev else b"LATN") if unit is not None
+                            else (b"LAT3" if lat3 else b"LAT2"), table=hdr_table_id(kw.get("hdr_table")))
     else:                                      # LATR: flags (bit 0: nuScenes - unit and return masks; bit 1: LAT3;
         flags = (1 if unit is not None else 0) | (2 if lat3 else 0)       # bit 2 / 3: firing offsets, 4 / 8 bits)
         extra = b""
@@ -2257,19 +2308,24 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
         head = header_bytes(st, b"LATR" + struct.pack("<B", flags)) + struct.pack("<ffff", *ray) + extra
     head = head + pose_b                       # inter: 6 float32 after the header (the model says whether)
     stream = head + struct.pack("<I", len(payload)) + payload
-    stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=len(p), lat3=lat3,
+    if unit is not None:                       # HB-208: the next sweep's prev_masks (as its decoder returns them)
+        stats["masks"] = dict(f0=mask_offsets(st.th0, st.unit), u=u_list)
+    stats.update(bytes=len(stream), header_bytes=len(head) + 4, payload_bytes=len(payload), n=len(p), lat3=lat3, latm=use_prev,
                  steps_lat2_bits=trial2.bits.get("steps"), steps_lat3_bits=trial3.bits.get("steps"),
                  est_bits=dict(cd.bits), enc_s=time.perf_counter() - t0)
     return stream, stats
 
 
 def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, device=None,
-           prev_vox: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+           prev_vox: np.ndarray | None = None, prev_masks: dict | None = None) -> tuple[np.ndarray, dict]:
     """-> decoded voxels (N, 3) int64 in coding order (laser by laser), statistics; LATR (ray mode): the decoded
-    positions (N, 3) float64 in metres instead."""
+    positions (N, 3) float64 in metres instead. LATN / LATM: stats["masks"] = dict(f0, u), the next sweep's
+    prev_masks; LATM (HB-208) needs the previous sweep's (prev_masks, as the encoder had them)."""
     torch.set_num_threads(1)
     t0 = time.perf_counter()
-    assert stream[:4] in (b"LAT2", b"LAT3", b"LATN", b"LATR")
+    assert stream[:4] in (b"LAT2", b"LAT3", b"LATN", b"LATR", b"LATM")
+    latm = stream[:4] == b"LATM"
+    assert not latm or prev_masks is not None, "LATM (HB-208): the previous sweep's masks are needed"
     latr = stream[:4] == b"LATR"
     h0 = 4
     if latr:
@@ -2278,7 +2334,7 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
         lat3, latn = bool(flags & 2), bool(flags & 1)
     else:
         lat3 = stream[:4] == b"LAT3"
-        latn = stream[:4] == b"LATN"
+        latn = stream[:4] in (b"LATN", b"LATM")
     posq, K = struct.unpack_from("<HB", stream, h0)
     off = h0 + 3
     if K & 0x80:                               # HB-194: the compact header (table id, then the field bits)
@@ -2321,9 +2377,12 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
     (n_pay,) = struct.unpack_from("<I", stream, off)
     off += 4
     cd = Dec(stream[off:off + n_pay])
+    masks_out = None
     if latn:                                   # the return mask; th0 / unit as the encoder dequantised them
         th0d = np.asarray(arrs[0], dtype=np.int16).astype(np.float64) * Q_TH0
-        u_list = code_steps_mask(cd, None, counts, mask_offsets(th0d, float(np.float32(unit))))
+        f0m = mask_offsets(th0d, float(np.float32(unit)))
+        u_list = code_steps_mask(cd, None, counts, f0m, prev_masks if latm else None)
+        masks_out = dict(f0=f0m, u=u_list)
     else:
         u_list = code_steps_xl(cd, None, counts, start_units(arrs[0])) if lat3 else code_steps(cd, None, counts)
     st = FrameState(posq, counts, arrs[0], arrs[1], arrs[2], m, u_list, unit=unit, lead=lead, side_scale=(sc_ & 15, sc_ >> 4),
@@ -2335,6 +2394,8 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
     if Tq is not None:                         # the previous scan as the caller decoded it (None: the first scan)
         st.prev_pre = prev_scan_state(st, prev_vox, Tq, dedup=bool(kw.get("prev_dedup")))
     stats: dict = {"progress": "dec"}
+    if masks_out is not None:
+        stats["masks"] = masks_out
     code_geometry(cd, model, kw, st, None, stats, fb, device=device, ray=ray)
     if latr:
         vox = st.pf_flat.copy()                # laser by laser, as st.vt

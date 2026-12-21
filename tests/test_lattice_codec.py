@@ -720,3 +720,85 @@ def test_roundtrip_nuscenes_inter(posq):
     vox, _ = codec.decode(model, kw, stream, prev_vox=pv)
     vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
     assert vox.shape == vin.shape and (vox == vin).all()
+
+
+def test_steps_mask_prev_cpp_identical():
+    """HB-208 (2026-12-21): the return mask with the previous sweep's masks as context (kind "maskt", stream LATM) -
+    the C++ coder writes the same bytes as the Python reference and decodes them back, with and without a firing
+    shift; without prev the C++ coder writes the same bytes as before (kind "mask")."""
+    from pcc.data import nuscenes
+    from pcc.lattice import codec
+    from pcc.lattice.data_nuscenes import NuScenesLatticeFrames, previous_masks
+
+    files = nuscenes.split_files(ROOT / "data/nuscenes", "val", True, 500)
+    f = next((x for x in files if nuscenes.prev_sweep(x)[0] is not None), None)
+    if f is None or len(NuScenesLatticeFrames([f])) == 0:
+        pytest.skip("no nuScenes data / sensor cache")
+    d = {k: v.numpy() for k, v in NuScenesLatticeFrames([f])[0].items()}
+    laser = d["laser"]
+    K = int(laser.max()) + 1
+    idx = [np.where(laser == k)[0] for k in range(K)]
+    th0 = np.array([d["th0"][ix[0]] if len(ix) else 0.0 for ix in idx])
+    unit = float(np.float32(d["unit"][0]))
+    f0 = codec.mask_offsets(codec.quant_side(th0, th0 * 0, th0 * 0)[0].astype(np.float64) * codec.Q_TH0, unit)
+    ul = [d["u"][ix].astype(np.int64) for ix in idx]
+    ul = [u[u < 400] for u in ul]                               # the Python coder is slow: a crop of the scan
+    cn = [len(u) for u in ul]
+    pm = previous_masks(f)
+    assert pm is not None and len(pm["u"]) == 32
+    for prev in (pm, dict(pm, shift=1), dict(pm, shift=-2)):
+        ep, ec = codec.Enc(), codec.Enc()
+        codec.code_steps_mask_py(ep, ul, cn, f0, prev)
+        codec.code_steps_mask(ec, ul, cn, f0, prev)
+        bp, bc = ep.finish(), ec.finish()
+        assert bp == bc
+        assert abs(ep.bits["steps"] - ec.bits["steps"]) < 1e-6 * ep.bits["steps"]
+        back = codec.code_steps_mask(codec.Dec(bp), None, cn, f0, prev)
+        assert all(np.array_equal(x, y) for x, y in zip(ul, back))
+    e0, e1 = codec.Enc(), codec.Enc()
+    codec.code_steps_mask_py(e0, ul, cn, f0)
+    codec.code_steps_mask(e1, ul, cn, f0)
+    b0, b1 = e0.finish(), e1.finish()
+    assert b0 == b1
+    e2 = codec.Enc()
+    codec.code_steps_mask(e2, ul, cn, f0, pm)
+    assert e2.bits["steps"] < e1.bits["steps"]              # the previous sweep predicts the mask (this crop)
+
+
+@pytest.mark.parametrize("posq", [16.0])
+def test_roundtrip_nuscenes_inter_prev_masks(posq):
+    """HB-208 (2026-12-21): the nuScenes inter stream with the previous sweep's masks (LATM) decodes every return to its
+    voxel given the previous sweep's voxels and masks; decode returns this sweep's masks as encode does."""
+    from pcc.data import nuscenes
+    from pcc.lattice import codec
+    from pcc.lattice.data import collate
+    from pcc.lattice.data_nuscenes import NuScenesLatticeFrames, previous_masks
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob("EXP-0205_*.yaml"))))
+    cfg["model"].update(temporal=4, temporal_rows=[-1, 0, 1], prev_dedup=True, fb_base="geo")
+    torch.manual_seed(0)
+    model, kw = make_model(cfg["model"])
+    model.eval()
+    f = nuscenes.split_files(ROOT / "data/nuscenes", "val", True, 500)[3]     # a crop where LATM is cheaper
+    ds = NuScenesLatticeFrames([f], temporal=True)
+    if len(ds) == 0:
+        pytest.skip("no nuScenes sensor cache")
+    b = collate([ds[0]])
+    pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    pm = previous_masks(f)
+    keep = (b["laser"] >= 20) & (b["laser"] < 26) & (b["u"] < 160)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    b["laser"] = b["laser"] - 20
+    pm = dict(f0=pm["f0"][20:26], u=pm["u"][20:26])          # the same lasers of the previous sweep
+    s0, _ = codec.encode(model, kw, b, posq)
+    stream, st = codec.encode(model, kw, b, posq, prev_masks=pm)
+    assert stream[:4] == b"LATM" and s0[:4] == b"LATN" and st["latm"]       # the encoder's choice (HB-208)
+    vox, sd = codec.decode(model, kw, stream, prev_vox=pv, prev_masks=pm)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
+    assert all(np.array_equal(x, y) for x, y in zip(sd["masks"]["u"], st["masks"]["u"]))
+    assert np.array_equal(sd["masks"]["f0"], st["masks"]["f0"])
+    with pytest.raises(AssertionError):
+        codec.decode(model, kw, stream, prev_vox=pv)
