@@ -55,3 +55,31 @@ def test_identity_at_init_and_features():
     assert np.allclose(g[:, 2].numpy(), np.log(1e-3) / 4.0, atol=1e-5)
     # with the true motion the parallax varies with the predicted range
     assert float(c1["f_glob"][:, -N_MOTION].std()) > 0.05
+
+
+def test_codec_roundtrip_with_motion():
+    """The codec path (HB-210): the decoded pose's translation (FrameState.tq) feeds the motion features; with the new
+    weights perturbed (so the features matter) a crop of an inter frame decodes every return to its voxel, and the
+    stream differs from the one without the motion features."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import N_MOTION, frames_for
+
+    m0, kw0, m1, kw1 = _models()
+    with torch.no_grad():
+        lin = m1.mlp[0]
+        pos = lin.in_features - m1.emb.embedding_dim - N_MOTION
+        g = torch.Generator().manual_seed(1)
+        lin.weight[:, pos:pos + N_MOTION] = torch.randn(lin.out_features, N_MOTION, generator=g) * 0.5
+    b = collate([frames_for([F], kw1)[0]])
+    posq = 16.0
+    pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    keep = (b["laser"] < 5) & (b["u"] < 250)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    s1, _ = codec.encode(m1, kw1, b, posq)
+    vox, _ = codec.decode(m1, kw1, s1, prev_vox=pv)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
+    s0, _ = codec.encode(m0, kw0, b, posq)
+    assert s0 != s1

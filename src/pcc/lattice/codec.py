@@ -959,6 +959,7 @@ class FrameState:
         self.stagger = 0.0                                             # brick-laid tiles (HB-179)
         self.cov_flat = None
         self.prev_pre = None                                           # the placed previous scan (inter, HB-119)
+        self.tq = None                                                 # HB-210: the decoded pose's translation
         self.row_key = "nominal"                                       # where the rows-above windows sit (HB-170)
         self.dsorted: dict = {}                                        # (row, chain) -> [buffer, n]: sorted decoded azimuths
         self.head_off_flat = np.full(N, np.nan)                        # HB-175: the chain heads' sent azimuth offsets
@@ -1310,6 +1311,8 @@ def local_batch(st: FrameState, targets: list[tuple[int, int]], rows: list[int],
         b["h"] = torch.from_numpy(st.h_flat[g])
     if st.prev_pre is not None:                              # inter: the previous scan, placed once per frame
         b["prev_pre"] = st.prev_pre
+    if st.tq is not None:                                    # HB-210: read only by temporal_motion models
+        b["tq"] = torch.from_numpy(st.tq)
     if st.unit is not None:                                  # nuScenes: firing units and side-information times
         b["unit"] = torch.full((M,), st.unit, dtype=torch.float64)
         b["tt"] = torch.from_numpy(st.tt_flat[g])
@@ -2277,6 +2280,7 @@ def encode(model, kw: dict, b: dict, posq: float, fb=None, free: bool = False, l
         pp = b["pp"].numpy()
         pv = np.round((pp * 1000.0 + OFF_MM) / posq).astype(np.int64) if len(pp) else np.zeros((0, 3), dtype=np.int64)
         st.prev_pre = prev_scan_state(st, pv, Tq, dedup=bool(kw.get("prev_dedup")))
+        st.tq = np.asarray(Tq, dtype=np.float64)[:3, 3].copy()      # HB-210: the relative motion (temporal_motion)
     if kw.get("head_offsets"):                 # HB-175: the chain heads' azimuth offsets, after the steps
         heads = head_index(st, int(kw.get("sectors", 0) or 0))
         Dh = head_steps(st, heads, float(kw["head_offsets"]), bool(kw.get("head_ground")))
@@ -2393,6 +2397,7 @@ def decode(model, kw: dict, stream: bytes, fb=None, lead: int | None = None, dev
                          head_steps(st, heads, float(kw["head_offsets"]), bool(kw.get("head_ground"))))
     if Tq is not None:                         # the previous scan as the caller decoded it (None: the first scan)
         st.prev_pre = prev_scan_state(st, prev_vox, Tq, dedup=bool(kw.get("prev_dedup")))
+        st.tq = np.asarray(Tq, dtype=np.float64)[:3, 3].copy()      # HB-210: the relative motion (temporal_motion)
     stats: dict = {"progress": "dec"}
     if masks_out is not None:
         stats["masks"] = masks_out

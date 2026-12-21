@@ -853,8 +853,11 @@ def build_context(b: dict, posq: float, prev: int = 4,
         # predicted point: the previous sensor origin in this frame (T's translation; side information) split along and
         # across the predicted ray, over the predicted range (the motion parallax), and the displacement itself. A
         # scan without a previous one: T = identity, all zero. Training / estimate path (b["T"] per frame).
-        assert "T" in b and "prev_pre" not in b, "temporal_motion: the batch's relative poses (not the codec yet)"
-        tv = b["T"][fid_t][:, :3, 3].to(d.dtype)
+        if "tq" in b:                         # the codec: one frame, the decoded pose's translation (FrameState.tq)
+            tv = b["tq"].to(device=d.device, dtype=d.dtype)[None].expand(d.shape[0], 3)
+        else:
+            assert "T" in b and "prev_pre" not in b, "temporal_motion: the batch's relative poses (or the codec's tq)"
+            tv = b["T"][fid_t][:, :3, 3].to(d.dtype)
         along = (tv * d).sum(1)
         across = (tv - along[:, None] * d).norm(dim=1)
         gl.append(torch.log((across / shat).clamp_min(1e-4)) / 4.0)

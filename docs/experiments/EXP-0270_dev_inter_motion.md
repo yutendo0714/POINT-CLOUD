@@ -22,7 +22,7 @@ KITTI のフレーム間の格子は、前のスキャンが当たる所でも�
 ## 設定
 - `configs/lattice/EXP-0270_lattice_dev_inter_motion.yaml`: 0265 ＋ `model.temporal_motion: true`。
 - 実装: `pcc.lattice.context.build_context(temporal_motion=True)`、`train_lattice.make_model` の `N_MOTION = 3`。
-  - 学習と見積もりの道だけ（復号器は採ったら足す）。既定は変わらない。
+  - 学習と見積もりの道に加えて、復号器の道も用意した（2026-12-21 20 時半、`FrameState.tq` = 流れの姿勢の並進。往復の試験済み）。既定は変わらない。
   - 試験: `tests/test_temporal_motion.py`（初期値で 0265 と同じ出力、特徴は有限、動きがないとき下限）。
 - CPU の 3 歩の確かめ: 通った（3 歩と評価、2026-12-21 16 時）。
 
