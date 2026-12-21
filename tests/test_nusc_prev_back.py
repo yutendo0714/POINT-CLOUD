@@ -44,3 +44,25 @@ def test_prev_back_keyframe():
     pb, _, _ = nuscenes.read_scan(pk)
     assert a["pp"].shape[0] == len(pa) and b["pp"].shape[0] == len(pb)
     assert np.allclose(b["T"].numpy()[:3, 3], np.diag([1.0, -1.0, 1.0]) @ Tk[:3, 3])     # mirrored (y -> -y)
+
+
+def test_prev_pose_icp():
+    """2026-12-21: prev_pose="icp" - the encoder's ICP pose of the previous sweep onto this scan agrees with the ego
+    poses to a few cm and a fraction of a degree, and the lattice frames take it (mirrored as the ego pose)."""
+    from pcc.data import nuscenes
+    from pcc.lattice.data_nuscenes import NuScenesLatticeFrames, icp_pose
+
+    if not (ROOT / "data/nuscenes").exists():
+        pytest.skip("no nuScenes data")
+    files = nuscenes.split_files(ROOT / "data/nuscenes", "val", True, 500)
+    f = next(x for x in files if nuscenes.prev_sweep(x)[0] is not None)
+    pf, T = nuscenes.prev_sweep(f)
+    Ti = icp_pose(pf, f)
+    assert np.linalg.norm(Ti[:3, 3] - T[:3, 3]) < 0.1
+    ang = np.degrees(np.arccos(np.clip((np.trace(Ti[:3, :3].T @ T[:3, :3]) - 1) / 2, -1, 1)))
+    assert ang < 0.5
+    ds = NuScenesLatticeFrames([f], temporal=True, prev_pose="icp")
+    if len(ds) == 0:
+        pytest.skip("no nuScenes sensor cache")
+    M = np.diag([1.0, -1.0, 1.0, 1.0])
+    assert np.allclose(ds[0]["T"].numpy(), M @ Ti @ M)
