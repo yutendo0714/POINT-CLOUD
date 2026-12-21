@@ -259,7 +259,7 @@ BD-rate はマイナスほど良い。
 | 手法 | 内容 |
 |---|---|
 | HINT（arXiv 2509.14859） | 系列の符号化。前のフレームの「親のレベルの存在マップ」と「子のレベルの近傍の参照」を、空間の特徴に足す。G-PCC 比で最大 −43.6%、符号化 105 ms / 復号 140 ms、RENO を上回る |
-| Inter-LPCM（arXiv 2605.18006） | 球面座標の予測符号化。距離を、今のフレームと位置合わせした前のフレームの近傍から予測する。G-PCC の予測木の学習版 |
+| Inter-LPCM（arXiv 2605.18006） | 球面座標の予測符号化。距離を、今のフレームと位置合わせした前のフレームの近傍から予測する。G-PCC の予測木の学習版。2026-12-21 の検索の要約（本文は未読）: SemanticKITTI で、G-PCC の可逆の八分木比 D1-PSNR の BD-rate −26.1%、フレーム間の基準比 −8.3%（非可逆の R-D の指標。私たちのボクセルで可逆の bpp とは直接比べられない）。nuScenes の値はない |
 | Low-Latency Neural LiDAR Compression with 2D Context Models（ICLR 2026） | レンジ画像と、オプティカルフローによる時間方向の文脈 |
 | RIDDLE（Waymo, arXiv 2206.01738）、Range-image INR（arXiv 2504.17229）、LiZIP（arXiv 2603.23162）、Proteus（arXiv 2608.00687） | レンジ画像の系統。Proteus はビット平面に分けて、途中で切っても壊れない |
 | FLaTEC（arXiv 2511.20065） | 非可逆。ボクセルの潜在表現を 3 平面（triplane）に写して疎さを減らし、低周波と高周波に分けて符号化する。標準の符号化器比で KITTI −78%、Ford −94%（非可逆の BD-rate） |
