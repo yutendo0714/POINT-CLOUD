@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "lattice"))
 from pcc.data import lidar  # noqa: E402
 from pcc.lattice.context import UNIT, build_context  # noqa: E402
 from pcc.lattice.data import collate  # noqa: E402
-from train_lattice import frames_for, load_config, load_fb_base, make_model, with_feedback  # noqa: E402
+from train_lattice import frames_for, load_config, load_fb_base, make_model, with_feedback, with_messages  # noqa: E402
 
 RUNS = {"intra": "EXP-0213", "intra_tiles": "EXP-0217", "inter": "EXP-0220", "inter_tiles": "EXP-0222"}
 HEADS = [8, 16, 24, 32, 40, 48, 56]
@@ -46,8 +46,11 @@ def main():
     ap.add_argument("--n", type=int, default=21)
     ap.add_argument("--posq", type=float, nargs="+", default=[4.0, 16.0, 64.0])
     ap.add_argument("--out", default="outputs/runs/ANA-0024/tile_temporal_dd.json")
+    ap.add_argument("--runs", default=None, help="2026-12-21 (ANA-0026): role=run,... e.g. intra=EXP-0254,"
+                    "intra_tiles=EXP-0255,inter=EXP-0265,inter_tiles=EXP-0256 (the final configurations' dev models)")
     a = ap.parse_args()
-    models = {k: load(r) for k, r in RUNS.items()}
+    runs = dict(RUNS, **dict(x.split("=") for x in a.runs.split(","))) if a.runs else RUNS
+    models = {k: load(r) for k, r in runs.items()}
     files = [str(f) for f in lidar.semantickitti_files(ROOT / "data/semantickitti", ["08"], 200)][: a.n]
     acc = {f"{q:g}": {r: {"n": 0, "d_intra": 0.0, "d_inter": 0.0, "base": 0.0} for r in REGIONS} for q in a.posq}
     with torch.no_grad():
@@ -57,7 +60,10 @@ def main():
             for q in a.posq:
                 for k, (model, kw, fb) in models.items():
                     b = collate([frames_for([f], kw)[0]])
-                    bits[(k, q)] = model(with_feedback(build_context(b, q, **kw), fb, b, q, kw)).double().numpy()
+                    ctx = with_feedback(build_context(b, q, **kw), fb, b, q, kw)
+                    if getattr(model, "messages", False):          # HB-181's models (the round-1220 dev models)
+                        ctx = with_messages(ctx, model)
+                    bits[(k, q)] = model(ctx).double().numpy()
                     if region is None:
                         laser = b["laser"].numpy()
                         nom = (b["th0"] + UNIT * b["u"]).numpy()
