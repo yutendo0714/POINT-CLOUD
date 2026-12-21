@@ -20,6 +20,12 @@ EXP-0178's cue) or "render" (cut by this scan's cones). Training is at posQ 4 on
 scan is decoded coarsely: each step draws the previous decode's posQ from --prev-q (the features are used on nodes of at
 least twice that voxel, as at that rate). The draws come after the other random lists (same frames / rotations / crops
 as the runs without the prior).
+
+HB-207 (2026-12-21, ANA-0025 8): --hybrid-part trains on the hybrid's octree part only - per step 16 azimuth sectors
+(the file-azimuth sectors of HB-200) get a split L_s drawn like HB-200's choices at the step's posQ (--posq-list), and
+the returns of lasers >= L_s are the coded part; --cond-lattice gives the lattice part (lasers < L_s, decoded losslessly
+before the octree part) to the prior's "raw" cue with the identity pose at the step's posQ (needs --prev raw). The two
+runs with and without --cond-lattice see the same frames, rotations and splits (all drawn after the lists above).
 """
 from __future__ import annotations
 
@@ -82,6 +88,35 @@ def rotate(xyz: np.ndarray, rot: float) -> np.ndarray:
     return xyz @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]).T
 
 
+# HB-207: per-sector splits like HB-200's choices on dev (08, lambda 45: posQ 32 mostly 40 / 48 / 36 with ~2.4 changes per
+# frame; posQ 64 mostly 0 / 28 / 32 / 20 / 24 with ~4.5 changes) - a few runs of sectors, each run's L from these weights
+SPLIT_W = {32.0: {0: .05, 28: .05, 32: .10, 36: .15, 40: .40, 48: .25},
+           64.0: {0: .35, 16: .05, 20: .12, 24: .12, 28: .22, 32: .12, 40: .02}}
+RUNS_W = {32.0: ([1, 2, 3, 4, 5, 6], [.10, .20, .25, .20, .15, .10]),        # runs of sectors (mean 3.4 / 5.5:
+          64.0: ([2, 3, 4, 5, 6, 7, 8, 9], [.05, .10, .15, .20, .20, .15, .10, .05])}   # ~2.5 / ~4.3 changes)
+N_SEC = 16
+
+
+def draw_split(rng: random.Random, q: float) -> list[int]:
+    """16 sector splits: circular runs, each run's L drawn from SPLIT_W[q] (an L = 0 run is octree only)."""
+    w = SPLIT_W[q]
+    n = rng.choices(RUNS_W[q][0], weights=RUNS_W[q][1])[0]
+    cuts = sorted(rng.sample(range(N_SEC), n))
+    Ls = [0] * N_SEC
+    for j, c in enumerate(cuts):
+        L = rng.choices(list(w), weights=list(w.values()))[0]
+        end = cuts[(j + 1) % n] if n > 1 else c + N_SEC
+        for s in range(c, end if end > c else end + N_SEC):
+            Ls[s % N_SEC] = L
+    return Ls
+
+
+def hybrid_split(xyz: np.ndarray, laser: np.ndarray, Ls: list[int]) -> np.ndarray:
+    """The lattice part's mask: returns of lasers < L_s of their file-azimuth sector (HB-200's file bins)."""
+    bins = np.clip(((np.arctan2(xyz[:, 1], xyz[:, 0]) + math.pi) / (2 * math.pi) * N_SEC).astype(np.int64), 0, N_SEC - 1)
+    return laser < np.asarray(Ls)[bins]
+
+
 def est_bits(model: UCMCone, path: str, posq: float, rot: float = 0.0) -> tuple[float, int]:
     xyz = lidar.read_points(path).astype(np.float64)
     if rot:
@@ -125,28 +160,43 @@ def main():
     ap.add_argument("--child-split", choices=["z", "sensor"], default="z", help="HB-142: the 4-child stages near / far")
     ap.add_argument("--dataset", choices=["kitti", "nuscenes"], default="kitti",
                     help="nuscenes (ADR-0016): train split keyframes, scene points, nuScenes side information")
+    ap.add_argument("--seqs", default="train", help="KITTI training sequences (alias): train = 00-10 (the test "
+                    "protocol), dev_train = 00-07, 09, 10 (the dev protocol, ADR-0018)")
+    ap.add_argument("--posq-list", default=None, help="HB-207: the training posQ drawn per step from this list (e.g. "
+                    "32,64) instead of --posq")
+    ap.add_argument("--hybrid-part", action="store_true", help="HB-207: train on the hybrid's octree part (see above)")
+    ap.add_argument("--cond-lattice", action="store_true", help="HB-207: the lattice part as the prior's reference")
+    ap.add_argument("--max-prev-mm", type=float, default=512.0, help="largest node (mm) that gets the prior's features")
     args = ap.parse_args()
+    assert not args.cond_lattice or (args.hybrid_part and args.prev == "raw"), "--cond-lattice: --hybrid-part --prev raw"
     out = ROOT / "outputs/runs" / args.exp_id
     out.mkdir(parents=True, exist_ok=True)
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
 
-    model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev,
-                    max_node_mm=args.cone_max_mm, split=args.child_split).load_upstream(str(CKPT))
+    model = UCMCone(64, 5, device="cuda", cone=args.cone, prev=args.prev, max_node_mm=args.cone_max_mm,
+                    max_prev_mm=args.max_prev_mm, split=args.child_split).load_upstream(str(CKPT))
     model.eval()
     model.cone, model.prev, model.split = False, None, "z"     # the check runs the upstream path (no sensor)
     check_port(model)
     model.cone, model.prev, model.split = args.cone, args.prev, args.child_split
     if args.check_only:
         return
-    files = dataset_files(args.dataset, "train", 1)
+    files = dataset_files(args.dataset, "train" if args.dataset != "kitti" else args.seqs, 1)
     rng = random.Random(args.seed)
     order = [rng.randrange(len(files)) for _ in range(args.steps)]
     rots = [rng.random() * 2 * math.pi for _ in range(args.steps)]
     crops = [rng.random() * 2 * math.pi for _ in range(args.steps)]
     pq = [float(v) for v in args.prev_q.split(",")]
     prev_qs = [pq[rng.randrange(len(pq))] for _ in range(args.steps)]      # drawn last: the lists above are unchanged
+    qs = [args.posq] * args.steps
+    splits = [None] * args.steps
+    if args.posq_list:                                                    # HB-207 (drawn after all the lists above)
+        ql = [float(v) for v in args.posq_list.split(",")]
+        qs = [ql[rng.randrange(len(ql))] for _ in range(args.steps)]
+    if args.hybrid_part:
+        splits = [draw_split(rng, q) for q in qs]
     is_new = lambda n: n.startswith(("cone_mlp.", "prev_mlp.", "split_emb."))  # noqa: E731
     new = [p for n, p in model.named_parameters() if is_new(n)]
     old = [p for n, p in model.named_parameters() if not is_new(n)]
@@ -163,19 +213,33 @@ def main():
         f = files[order[step]]
         for g, b in zip(opt.param_groups, base_lrs):
             g["lr"] = b * 0.5 * (1 + math.cos(math.pi * step / args.steps))
-        xyz0 = lidar.read_points(f).astype(np.float64)
+        q = qs[step]
+        ref = None
+        if args.hybrid_part:                      # HB-207: the octree part of a drawn split (the lattice part: ref)
+            from pcc.lattice.sensor import read_lattice
+            xyz0, laser = read_lattice(f)
+            keep = hybrid_split(xyz0, laser, splits[step])
+            if (~keep).sum() < 100:               # (lasers < 64 found: no octree part) the whole scan, no reference
+                keep[:] = False
+            ref, xyz0 = xyz0[keep], xyz0[~keep]
+        else:
+            xyz0 = lidar.read_points(f).astype(np.float64)
         n_in = len(xyz0)
         if args.crop < 1.0:                       # a random azimuth sector (absolute coordinates kept: cone features valid)
             az = np.mod(np.arctan2(xyz0[:, 1], xyz0[:, 0]) - crops[step], 2 * math.pi)
             xyz0 = xyz0[az < args.crop * 2 * math.pi]
         xyz = rotate(xyz0, rots[step])
-        C = voxels(xyz, args.posq)
+        C = voxels(xyz, q)
         x = SparseTensor(coords=C.cuda(), feats=torch.ones(len(C), 1, device="cuda"))
-        sensor = sensor_any(f, rots[step], with_prev=bool(args.prev)) if (args.cone or args.prev) else None
-        if args.prev and sensor is not None:
+        with_prev = bool(args.prev) and not args.cond_lattice
+        sensor = sensor_any(f, rots[step], with_prev=with_prev) if (args.cone or args.prev) else None
+        if args.prev and sensor is not None and not args.cond_lattice:
             sensor["prev_q"] = prev_qs[step]
+        if args.cond_lattice:                     # the lattice part, decoded at the step's posQ, identity pose
+            sensor = dict(sensor) if sensor is not None else dict(valid=False, rot=float(rots[step]))
+            sensor.update(prev=ref if ref is not None and len(ref) else None, T=np.eye(4), prev_q=q)
         with torch.autocast("cuda", dtype=torch.float16, enabled=args.amp):
-            bits = model(x, sensor=sensor, posq=args.posq, return_bits=True)
+            bits = model(x, sensor=sensor, posq=q, return_bits=True)
         loss = bits.float() / max(len(xyz), 1)    # bits per input point of the trained part (as the evaluation)
         opt.zero_grad(set_to_none=True)
         scaler.scale(loss).backward()
