@@ -207,6 +207,11 @@ def prev_sweep(path: str, back: str = "sweep") -> tuple[str | None, np.ndarray |
             j = int(P["prev"][j])
         if j < 0:
             return None, None
+    elif back.startswith("sweep") and back[5:].isdigit():      # "sweepN": N sweeps back (0.05 N s; the gap analysis)
+        for _ in range(int(back[5:]) - 1):
+            j = int(P["prev"][j])
+            if j < 0:
+                return None, None
     else:
         assert back == "sweep", back
     T = np.linalg.inv(P["G"][i]) @ P["G"][j]

@@ -32,6 +32,9 @@ def test_prev_back_keyframe():
     assert Tk.shape == (4, 4) and not np.allclose(Tk, Ts)
     with pytest.raises(AssertionError):
         nuscenes.prev_sweep(f, "two")
+    p1, _ = nuscenes.prev_sweep(f, "sweep1")
+    p2, _ = nuscenes.prev_sweep(f, "sweep2")
+    assert p1 == ps and (p2 is None or 0.08 < (_ts(f) - _ts(p2)) / 1e6 < 0.16)
     ds_s = NuScenesLatticeFrames([f], temporal=True)
     ds_k = NuScenesLatticeFrames([f], temporal=True, prev_back="keyframe")
     if len(ds_s) == 0:
