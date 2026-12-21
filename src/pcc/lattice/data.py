@@ -132,9 +132,10 @@ class LatticeFrames(torch.utils.data.Dataset):
         self.scans = int(scans)          # HB-168 (2026-12-17): 2 = also the scan before the previous one (pp2, T2)
         # HB-163 (2026-12-19): a sparser sensor from the same scans - only every laser_keep-th laser (by the cone
         # assignment, lasers sorted by elevation), renumbered 0, 1, ...; each kept laser's returns, units and side
-        # information are unchanged (intra only)
+        # information are unchanged. Inter (HB-209, 2026-12-21): the previous scan keeps the same lasers, and the
+        # placement's cones are the kept lasers' (renumbered; the spare rows can never be chosen)
         self.laser_keep = int(laser_keep)
-        assert self.laser_keep == 1 or not temporal, "laser_keep: intra only"
+        assert self.laser_keep == 1 or self.scans == 1, "laser_keep: one previous scan"
         # HB-189 (2026-12-19): decode the lasers bottom-first - renumber laser -> (L - 1) - laser (L lasers in the
         # frame's table, after laser_keep) and reorder the points by the new number, each laser's firing order kept.
         # The raster order then starts at the lowest laser and the "rows above" are the lasers physically below.
@@ -173,23 +174,35 @@ class LatticeFrames(torch.utils.data.Dataset):
             T = rel_pose(f)
             prev = Path(f).with_name(f"{int(Path(f).stem) - 1:06d}.bin")
             if T is not None and prev.exists():
-                d["pp"] = read_lattice(str(prev))[0]
+                pxyz, plz = read_lattice(str(prev))
+                d["pp"] = pxyz if self.laser_keep == 1 else pxyz[plz % self.laser_keep == 0]   # HB-209
             else:
                 d["pp"], T = np.zeros((0, 3)), np.eye(4)
             K = 64
+            if self.laser_keep > 1:                  # HB-209: the kept lasers' cones, renumbered; the rest far away
+                kk = self.laser_keep
+                a = np.r_[np.asarray(a, dtype=np.float64)[0:K:kk], np.full(K - len(range(0, K, kk)), np.nan)]
+                c = np.r_[np.asarray(c, dtype=np.float64)[0:K:kk], np.full(K - len(range(0, K, kk)), np.nan)]
             th0F = np.zeros(K)
             lz = d["laser"]
             for k in range(K):
                 sel = np.where(lz == k)[0]
                 if len(sel):
                     th0F[k] = d["th0"][sel[0]]
+            cc_ = np.asarray(c[:K], dtype=np.float64)
+            if self.laser_keep > 1:                  # a spare row (NaN) must never be the nearest cone
+                cc_ = np.where(np.isnan(cc_), 1e6, cc_)
             d.update(T=T, mF=np.asarray(m, dtype=np.float64), ca=np.nan_to_num(np.asarray(a[:K], dtype=np.float64)),
-                     cc=np.nan_to_num(np.asarray(c[:K], dtype=np.float64)), th0F=th0F)
+                     cc=np.nan_to_num(cc_), th0F=th0F)
             # the previous scan's own side information (sent with it): motion and cones, for the rendered temporal slots
             # (HB-143, build_context(temporal_render=True)); NaN cones = unusable (the slots fall back to the raw points)
             j = int(Path(f).stem) - 1
             if len(d["pp"]) and j >= 0:
                 pm, pa, pc = self.sensor(str(prev))
+                if self.laser_keep > 1:              # HB-209: the previous scan's kept lasers, renumbered
+                    nk = len(range(0, K, self.laser_keep))
+                    pa = np.r_[np.asarray(pa, dtype=np.float64)[0:K:self.laser_keep], np.full(K - nk, np.nan)]
+                    pc = np.r_[np.asarray(pc, dtype=np.float64)[0:K:self.laser_keep], np.full(K - nk, np.nan)]
                 pa = np.asarray(pa[:K], dtype=np.float64)
                 pc = np.asarray(pc[:K], dtype=np.float64)
             else:

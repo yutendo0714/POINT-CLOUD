@@ -29,6 +29,31 @@ def test_laser_keep_subset(k):
     assert np.array_equal(sub["p"].numpy(), xyz[laser % k == 0])
 
 
-def test_laser_keep_intra_only():
+def test_laser_keep_one_previous_scan():
     with pytest.raises(AssertionError):
-        LatticeFrames([FRAME], temporal=True, laser_keep=2)
+        LatticeFrames([FRAME], temporal=True, scans=2, laser_keep=2)
+
+
+def test_laser_keep_temporal():
+    """HB-209 (2026-12-21): with a previous scan, the previous scan keeps the same lasers, the placement's cones are the
+    kept lasers' (renumbered) and every placed point lands on a kept laser; laser_keep=1 is unchanged."""
+    import torch
+    from pcc.lattice.context import prev_placement
+    from pcc.lattice.data import collate
+
+    f = str(ROOT / "data/semantickitti/sequences/08/velodyne/000400.bin")
+    prev = str(ROOT / "data/semantickitti/sequences/08/velodyne/000399.bin")
+    full = LatticeFrames([f], temporal=True)[0]
+    sub = LatticeFrames([f], temporal=True, laser_keep=2)[0]
+    pxyz, plz = read_lattice(prev)
+    assert np.array_equal(full["pp"].numpy(), pxyz)
+    assert np.array_equal(sub["pp"].numpy(), pxyz[plz % 2 == 0])
+    assert np.array_equal(sub["ca"].numpy()[:32], full["ca"].numpy()[0:64:2])
+    assert np.array_equal(sub["cc"].numpy()[:32], full["cc"].numpy()[0:64:2])
+    assert (sub["cc"].numpy()[32:] >= 1e5).all()
+    with torch.no_grad():
+        _, _, lpp, _, _, _ = prev_placement(collate([sub]), 16.0, dedup=True)
+        _, _, lpf, _, _, _ = prev_placement(collate([full]), 16.0, dedup=True)
+    assert int(lpp.max()) < 32 and int(lpf.max()) >= 32
+    # the kept previous points mostly land on the kept laser they came from (renumbered)
+    assert np.mean(np.bincount(lpp.numpy(), minlength=64)[32:]) == 0

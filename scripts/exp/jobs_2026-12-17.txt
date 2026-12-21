@@ -95,6 +95,9 @@ EXP-0244 lattice configs/lattice/EXP-0244_lattice_dev_fast_inter_both.yaml
 # 2026-12-19 9:30: HB-163, the sparsity question of the 2026-12-14 review (2.3): 0238 on every 2nd / 4th laser of the
 # same scans (32 / 16 lasers), against G-PCC on the same points (CPU) - analysis for the paper, not a selection
 EXP-0250 lattice configs/lattice/EXP-0250_lattice_dev_32lasers.yaml
+# 2026-12-21 HB-209: is the previous scan worth more to a sparser sensor (nuScenes' inter gain is 3x KITTI's)? 0250 +
+# the previous scan's same lasers (12 temporal slots, prev_dedup), pair 0250 - analysis, not a selection
+EXP-0269 lattice configs/lattice/EXP-0269_lattice_dev_32lasers_inter.yaml
 EXP-0251 lattice configs/lattice/EXP-0251_lattice_dev_16lasers.yaml
 # 2026-12-19 12:05: HB-189 (bottom-first laser order, 0238 + laser_flip). The first pass calibrated by 0238's bits
 # gives -0.26 / -0.41% (q16 / q64), and that mapping overstates measured row effects ~3x (band loss, chain-only
