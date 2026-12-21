@@ -207,7 +207,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   ray_tol: float | None = None, bands: tuple | None = None, row_reach: int | None = None,
                   geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1,
                   prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal", temporal_both: int = 0,
-                  az_feat: str = "decoded", grid_src: str = "decoded", head_offsets: float = 0.0,
+                  az_feat: str = "decoded", grid_src: str = "decoded", grid_prev: str = "grid", head_offsets: float = 0.0,
                   head_ground: bool = False, lat_edge: bool = False, units: dict | None = None,
                   stagger: float = 0.0, laser_keep: int = 1, laser_flip: bool = False, h_off: float = 0.0,
                   hdr_table: str | None = None) -> dict:
@@ -576,7 +576,10 @@ def build_context(b: dict, posq: float, prev: int = 4,
             j_ = torch.searchsorted(gk, key_).clamp(max=len(gk) - 1)
             hit = (gk[j_] == key_) & (lz >= 0)
             return torch.where(hit, gi[j_], torch.zeros_like(j_)), hit
-    if prev and grid:
+    assert grid_prev in ("grid", "graph"), grid_prev
+    if prev and grid and grid_prev == "grid":
+        # grid_prev "graph" (2026-12-21, the review of 12-21 section 3.2, ANA-0026): only the rows above come from the
+        # pixels, the laser's own history from the graph (its previous returns) - separates the two parts of 0246's loss
         Jp, hit = pix(laser_t[:, None].expand(-1, prev), col_t[:, None] - torch.arange(1, prev + 1, device=dev)[None, :])
         idx += list(Jp.unbind(1))
         val += list((hit & before2(Jp)).unbind(1))

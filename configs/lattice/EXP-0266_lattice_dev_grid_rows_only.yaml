@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0246_lattice_dev_grid_smoothed.yaml
+exp_id: EXP-0266
+description: "The review of 2026-12-21 (section 3.2, ANA-0026 4.1): the strong fixed-grid control 0246 with the laser's own history (the 8 'previous' slots) taken from the graph - its previous returns - and only the 24 rows-above slots from the range-image pixels (grid_prev: graph). 0246 loses +1.6-2.6% to the graph 0238; the CPU breakdown put ~40% of it on the points whose own history has missed firings (empty pixels to the left). 0266 against 0246 is the own history's part, 0238 against 0266 the rows-above correspondence's part (pixels vs the returns ranked by decoded azimuth). Same seed, data order and budget; pairs 0246 / 0238, evaluated on 08 every 10th scan."
+tags: [ANA-0026, HB-166, lattice, graph-free-control, range-image, dev-protocol]
+model:
+  grid_prev: graph
