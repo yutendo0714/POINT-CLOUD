@@ -9,6 +9,8 @@ cd /workspace/POINT-CLOUD
 source env/activate.sh
 export OMP_NUM_THREADS=3
 COMMON="--cone --cone-max-mm 512 --crop 1.0 --seqs dev_train --posq-list 32,64 --hybrid-part --steps 10000 --seed 0 --prev both"
+# the lattice pathway on the GPU first (TorchSparse needs CUDA): an identity at its zero init, live when perturbed
+python -m pytest -q -p no:warnings tests/test_hb207_lat.py
 python scripts/anypcc/finetune.py --exp-id EXP-0268 $COMMON --lat-cue
 python scripts/anypcc/finetune.py --exp-id EXP-0267 $COMMON
 python scripts/analysis/hb207_eval.py --model ctl_i=outputs/runs/EXP-0267/model_final.pt:inter \
