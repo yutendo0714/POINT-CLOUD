@@ -50,6 +50,9 @@ def main():
     ap.add_argument("--stride", type=int, default=20)
     ap.add_argument("--lattice", default=None, help="lattice run (outputs/runs/<run>/eval_<tag>.json)")
     ap.add_argument("--lattice-tag", default="final")
+    ap.add_argument("--side-tag", default="",
+                    help="2026-12-21: the side-bits file steps_<split>301<tag>.json (e.g. _inter: LATN / LATM choice + "
+                         "compact header + pose; _intra: LATN + compact header; mask_prev_real.py --side-out)")
     ap.add_argument("--octree", default=None, help="per-frame json of AnyPcc + cone")
     ap.add_argument("--octree-is-real", action="store_true", help="real bitstreams with side info (no side added)")
     ap.add_argument("--octree-side-bpp", type=float, default=None,
@@ -67,7 +70,7 @@ def main():
     if args.lattice:
         ev = json.loads((ROOT / "outputs/runs" / args.lattice / f"eval_{args.lattice_tag}.json").read_text())["val"]
         side = {key(r["file"]): (r["steps"], r["header_bpp"])
-                for r in json.loads((ROOT / f"outputs/runs/ANA-nusc/steps_{args.split}301.json").read_text())}
+                for r in json.loads((ROOT / f"outputs/runs/ANA-nusc/steps_{args.split}301{args.side_tag}.json").read_text())}
         lat = {}
         for q in RATES:
             pf = ev[f"{q:g}"]["per_frame"]

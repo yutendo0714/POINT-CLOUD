@@ -16,6 +16,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts" / "analysis"))
 from pcc.data import nuscenes  # noqa: E402
 from pcc.lattice import codec  # noqa: E402
 from pcc.lattice.data_nuscenes import NuScenesLatticeFrames, previous_masks  # noqa: E402
@@ -27,6 +28,11 @@ def main():
     ap.add_argument("--stride", type=int, default=20)
     ap.add_argument("--back", default="sweep", help="sweep: the previous sweep (0.05 s); keyframe: the previous keyframe (2 Hz)")
     ap.add_argument("--out", default="outputs/runs/ANA-HB208/mask_prev_real_val.json")
+    ap.add_argument("--side-out", default=None,
+                    help="also write the inter lattice's per-frame side bits in the format of outputs/runs/ANA-nusc/"
+                         "steps_<split>301.json for rate_switch_nusc.py: steps = the encoder's choice of LATN / LATM "
+                         "(estimated bits, as the real records), header = the compact header (nusc_hdl32) + the pose "
+                         "(24 B) + the payload length (4 B)")
     a = ap.parse_args()
     root = ROOT / ("data/nuscenes_test" if a.split == "test" else "data/nuscenes")
     files = nuscenes.split_files(root, a.split, True, a.stride)
@@ -44,17 +50,19 @@ def main():
         n = len(laser)
         e0 = codec.Enc()
         codec.code_steps_mask(e0, ul, cn, f0)
+        est0 = e0.bits["steps"]
         b0 = e0.finish()
         pm = previous_masks(f, a.back)
-        r = dict(frame=Path(f).name, n=n, first=pm is None, latn_bpp=8.0 * len(b0) / n)
+        r = dict(file=f, frame=Path(f).name, n=n, first=pm is None, latn_bpp=8.0 * len(b0) / n, latn_est=est0 / n)
         if pm is not None:
             e1 = codec.Enc()
             codec.code_steps_mask(e1, ul, cn, f0, pm)
+            r["latm_est"] = e1.bits["steps"] / n
             b1 = e1.finish()
             back = codec.code_steps_mask(codec.Dec(b1), None, cn, f0, pm)
             r.update(latm_bpp=8.0 * len(b1) / n, decoded=all(np.array_equal(x, y) for x, y in zip(ul, back)))
         else:
-            r.update(latm_bpp=r["latn_bpp"], decoded=None)       # a scene's first sweep: LATN
+            r.update(latm_bpp=r["latn_bpp"], latm_est=r["latn_est"], decoded=None)   # a scene's first sweep: LATN
         rows.append(r)
         if fi % 25 == 0:
             m0 = np.mean([x["latn_bpp"] for x in rows])
@@ -72,6 +80,20 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(dict(split=a.split, stride=a.stride, back=a.back, latn_bpp=t0, latm_bpp=t1, rows=rows),
                               indent=1))
+    if a.side_out:                            # the inter lattice's side bits per frame (rate_switch_nusc.py)
+        from header_compact_dev import header_sizes
+        from pcc.lattice.data import collate
+        side = []
+        for r in rows:
+            _, cmp_, n_, _, _ = header_sizes(collate([NuScenesLatticeFrames([r["file"]])[0]]), "nusc_hdl32")
+            assert n_ == r["n"]
+            side.append(dict(file=r["file"], n=r["n"], latn=r["latn_est"], latm=r["latm_est"],
+                             steps=min(r["latn_est"], r["latm_est"]), header_bpp=8.0 * (cmp_ + 24 + 4) / r["n"]))
+        (ROOT / a.side_out).write_text(json.dumps(side, indent=1))
+        intra = [dict(x, steps=x["latn"], header_bpp=x["header_bpp"] - 8.0 * 24 / x["n"]) for x in side]
+        (ROOT / a.side_out.replace("_inter", "_intra")).write_text(json.dumps(intra, indent=1))   # LATN, no pose
+        print(f"side bits -> {a.side_out}: steps {np.mean([x['steps'] for x in side]):.4f}, header "
+              f"{np.mean([x['header_bpp'] for x in side]):.4f} bpp (frame means)")
 
 
 if __name__ == "__main__":
