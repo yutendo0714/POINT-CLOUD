@@ -210,7 +210,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   az_feat: str = "decoded", grid_src: str = "decoded", grid_prev: str = "grid", head_offsets: float = 0.0,
                   head_ground: bool = False, lat_edge: bool = False, units: dict | None = None,
                   stagger: float = 0.0, laser_keep: int = 1, laser_flip: bool = False, h_off: float = 0.0,
-                  hdr_table: str | None = None, temporal_motion: bool = False) -> dict:
+                  hdr_table: str | None = None, temporal_motion: bool = False,
+                  temporal_consistency: bool = False) -> dict:
     """b: p (N,3) float64 file-frame points in native order; laser, fid (N,) int64; u (N,) float64 unit counts;
     th0 (N,) start azimuth of the point's laser; m (N,6), a (N,), c (N,) sensor parameters of the point's frame/laser.
 
@@ -863,6 +864,41 @@ def build_context(b: dict, posq: float, prev: int = 4,
         gl.append(torch.log((across / shat).clamp_min(1e-4)) / 4.0)
         gl.append((along / shat).clamp(-0.5, 0.5) * 4.0)
         gl.append(torch.log(tv.norm(dim=1).clamp_min(1e-3)) / 4.0)
+    if temporal and temporal_consistency:
+        # HB-211 (2026-12-21): how well the previous scan explains the decoded neighbourhood - for the target's L1 (its
+        # laser's previous return) and U (the row above's return of the base prediction), the relative range residual
+        # of the nearest placed previous point on that return's laser (by azimuth): log10 of it (scaled) and a valid
+        # flag each. Decodable: L1 and U are decoded before the target, the placed previous scan is known. The fit is
+        # spatially coherent (KITTI dev: P(target's residual < 0.3%) 0.235 overall, 0.59 when L1's is, 0.70 when both)
+        zt = torch.zeros(nq, dtype=lshat.dtype, device=dev)
+        jl = nb.gather(1, Lcol[:, None])[:, 0]
+        pairs = [(jl, L_ok)]
+        if len(row1):
+            pairs.append((nb[:, row1].gather(1, iU)[:, 0], U_ok))
+        else:
+            pairs.append((jl, torch.zeros_like(L_ok)))
+        for j_, okj in pairs:
+            val_ = torch.zeros_like(okj)
+            r_ = zt
+            if Np:
+                jc = j_.clamp(0, N - 1)
+                azj = (thd_obs if thd_obs is not None else thd)[jc]
+                lj = laser[jc]
+                key = fid_l.double() * 1000.0 + lj.double() * 10.0 + azj
+                j0 = torch.searchsorted(ks, key).clamp(1, Np - 1)
+                c0, c1 = srt[j0 - 1], srt[j0]
+                m0 = (fpp[c0] == fid_l) & (lpp[c0] == lj)
+                m1 = (fpp[c1] == fid_l) & (lpp[c1] == lj)
+                d0 = torch.where(m0, (azpp[c0] - azj).abs(), torch.full_like(azj, 1e9))
+                d1 = torch.where(m1, (azpp[c1] - azj).abs(), torch.full_like(azj, 1e9))
+                cj = torch.where(d1 < d0, c1, c0)
+                near = torch.minimum(d0, d1) < 4 * unit_t           # within the temporal slots' window
+                rj = torch.hypot(qd[jc, 0], qd[jc, 1]).clamp_min(0.5)
+                rp = torch.hypot(qpp[cj, 0], qpp[cj, 1])
+                r_ = ((rj - rp).abs() / rj).to(lshat.dtype)
+                val_ = okj & (j_ < N) & near
+            gl.append(torch.where(val_, torch.log10(r_.clamp(1e-4, 1.0)) / 2.0 + 2.0, zt))
+            gl.append(val_.to(lshat.dtype))
     f_glob = torch.stack(gl, 1)
     if target == "bins":                     # uniform bins of width dr (training loss of EXP-0138 - 0149)
         lo = torch.log(((e - 0.5) * dr).clamp_min(1e-4))

@@ -52,6 +52,7 @@ def load_config(path: str) -> dict:
 
 
 N_MOTION = 3          # HB-210: log parallax across the ray, the motion along it, log displacement
+N_TC = 4              # HB-211: the previous scan's fit at L1 and U (log residual, valid flag each)
 
 
 def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
@@ -95,20 +96,22 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
                 new.weight[:, s_ * (F0 + n_msg):s_ * (F0 + n_msg) + F0] = lin.weight[:, s_ * F0:(s_ + 1) * F0]
             new.weight[:, n_slots * (F0 + n_msg):] = lin.weight[:, n_slots * F0:]
         model.mlp[0] = new
-    if temporal and mcfg.get("temporal_motion", False):
-        # HB-210: N_MOTION global features (the scans' relative motion seen from the target) inserted after the other
-        # global features with zero weights in the first layer - the model starts exactly as the same configuration
-        # without them (same seed: the same initial values; the RNG state is kept)
+    n_extra = (N_MOTION if temporal and mcfg.get("temporal_motion", False) else 0) \
+        + (N_TC if temporal and mcfg.get("temporal_consistency", False) else 0)
+    if n_extra:
+        # HB-210 / HB-211: extra global features (the scans' relative motion; the previous scan's fit at the decoded
+        # neighbours) inserted after the other global features with zero weights in the first layer - the model starts
+        # exactly as the same configuration without them (same seed: the same initial values; the RNG state is kept)
         lin = model.mlp[0]
         pos = lin.in_features - model.emb.embedding_dim            # the laser embedding's columns come last
         st_ = torch.get_rng_state()
-        new = torch.nn.Linear(lin.in_features + N_MOTION, lin.out_features)
+        new = torch.nn.Linear(lin.in_features + n_extra, lin.out_features)
         torch.set_rng_state(st_)
         with torch.no_grad():
             new.weight.zero_()
             new.bias.copy_(lin.bias)
             new.weight[:, :pos] = lin.weight[:, :pos]
-            new.weight[:, pos + N_MOTION:] = lin.weight[:, pos:]
+            new.weight[:, pos + n_extra:] = lin.weight[:, pos:]
         model.mlp[0] = new
     ctx_kw = dict(prev=prev, rows_above=rows, M=int(mcfg.get("M", 8)), order=order, planes=planes, nxt=nxt)
     if selfsim:
@@ -127,6 +130,8 @@ def make_model(mcfg: dict) -> tuple[LatticeRangeModel, dict]:
             ctx_kw["temporal_both"] = tboth
         if mcfg.get("temporal_motion", False):           # HB-210: the scans' relative motion as global features
             ctx_kw["temporal_motion"] = True
+        if mcfg.get("temporal_consistency", False):      # HB-211: the previous scan's fit at L1 and U
+            ctx_kw["temporal_consistency"] = True
     if mcfg.get("lateral", False):
         ctx_kw["lateral"] = True
     if mcfg.get("azpred", "median") != "median":
