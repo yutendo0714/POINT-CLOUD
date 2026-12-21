@@ -116,9 +116,10 @@ def parse_turn(data: bytes, off: int = 0) -> tuple[list[int], int]:
     return list(data[off + 1:off + 1 + n]), off + 1 + n
 
 
-def octree_coder(weights: str, cone_max_mm: float, prev: str | None = None):
+def octree_coder(weights: str, cone_max_mm: float, prev: str | None = None, max_prev_mm: float = 512.0):
     """The reference coder with the cone prior (real_cone.py's ConeTarget; with prev, the previous-scan prior of the
-    inter octree 0203) and the estimate model (UCMCone)."""
+    inter octree 0203) and the estimate model (UCMCone). max_prev_mm: the largest node with the prior's features (HB-207's
+    lattice-conditioned octree, EXP-0262: 4096)."""
     from coder.coder_intra import AnyPcc_CoderIntra
     from real_cone import CKPT, ConeTarget
     from pcc.anypcc.model import UCMCone
@@ -138,11 +139,11 @@ def octree_coder(weights: str, cone_max_mm: float, prev: str | None = None):
         prev_mlp.load_state_dict({k[len("prev_mlp."):]: v for k, v in sd.items() if k.startswith("prev_mlp.")})
         prev_mlp = prev_mlp.cuda().eval()
     wrap = ConeTarget(coder.model.target_resnet, cone_mlp.cuda().eval(), max_node_mm=cone_max_mm, prev_mlp=prev_mlp,
-                      prev=prev).cuda()
+                      prev=prev, max_prev_mm=max_prev_mm).cuda()
     coder.model.target_resnet = wrap
     coder.model.eval()
     coder._model_path = None
-    est = UCMCone(64, 5, device="cuda", cone=True, max_node_mm=cone_max_mm, prev=prev)
+    est = UCMCone(64, 5, device="cuda", cone=True, max_node_mm=cone_max_mm, prev=prev, max_prev_mm=max_prev_mm)
     est.load_state_dict(sd)
     est.eval()
     return coder, wrap, est
