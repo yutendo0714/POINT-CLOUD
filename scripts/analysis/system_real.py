@@ -52,6 +52,14 @@ def main():
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--pairs", default=None, help="JSON file of [frame index, posQ] pairs: only these, all decoded (2026-12-22, the extra decodes of ANA-0029 section 1: the odd shard, octree-only, laser-count and wrap cases)")
+    ap.add_argument("--hyb2", action="store_true",
+                    help="2026-12-22 (ANA-0029, the next round): the 16-sector hybrid rows as HYB2 (pcc.lattice.hybrid2: "
+                         "nominal-azimuth sectors, skipped steps, the restarts' phase anchors; adopted on dev, ANA-0025 "
+                         "7.4) instead of HYB1, with the same splits")
+    ap.add_argument("--dev-choice", default=None,
+                    help="2026-12-22: a check on dev frames instead of the test table: laser_split_sectors' choice file "
+                         "({file: {'<posq>_16': {'Ls': [...]}}}); every listed (frame, rate) as a 16-sector hybrid, all decoded")
+    ap.add_argument("--dev-limit", type=int, default=0, help="with --dev-choice: the first N frames")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     from final_tables import key
@@ -69,10 +77,18 @@ def main():
     model.eval()
     fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
     coder, wrap, _ = octree_coder(a.octree, 512.0, None)
-    choice = json.loads((ROOT / a.choice).read_text())[a.run][a.dataset]
-    files = [str(f) for f in lidar.semantickitti_files(ROOT / "data/semantickitti", lidar.KITTI_TEST, 10)
-             if int(Path(f).stem) % 50 == 0]
-    assert len(files) == 413, len(files)
+    if a.dev_choice:                                     # a dev check: the listed frames' hybrid rows only
+        dc = json.loads((ROOT / a.dev_choice).read_text())
+        files = sorted(dc)[: a.dev_limit or None]
+        choice = {f"{q:g}": {key(f): (dict(kind="hyb16", Ls=dc[f][f"{q:g}_16"]["Ls"], est_bpp=None)
+                                       if f"{q:g}_16" in dc[f] else dict(kind="skip", est_bpp=None)) for f in files}
+                  for q in a.posq}
+        a.decode_every = 1
+    else:
+        choice = json.loads((ROOT / a.choice).read_text())[a.run][a.dataset]
+        files = [str(f) for f in lidar.semantickitti_files(ROOT / "data/semantickitti", lidar.KITTI_TEST, 10)
+                 if int(Path(f).stem) % 50 == 0]
+        assert len(files) == 413, len(files)
     todo = [(i, f) for i, f in enumerate(files)][a.shard:: a.shards]
     only = None
     if a.pairs:
@@ -92,6 +108,8 @@ def main():
                 continue
             c = choice[f"{q:g}"][k]
             kind = c["kind"]
+            if kind == "skip":
+                continue
             dec = i % a.decode_every == 0 or only is not None
             if b is None:
                 b = collate([LatticeFrames([f], h_off=float(kw.get("h_off", 0.0)))[0]])
@@ -121,6 +139,31 @@ def main():
                     wrap.sensor = model_sensor(side, Tq, None, None, q)
                     xo, _ = coder.decompress(body[hl:])
                     rec = np.unique(np.round(np.asarray(xo, dtype=np.float64)).astype(np.int64), axis=0)
+                    r["dec_s"] = time.time() - t1
+            elif kind == "hyb16" and a.hyb2:              # HYB2 (ANA-0025 7.4, the adopted hb205_206 form)
+                from pcc.lattice import hybrid2
+                Ls = list(c["Ls"])
+                idx = [np.where(laser == kk)[0] for kk in range(K)]
+                side_all = {k_: np.array([b[k_].numpy()[ix[0]] for ix in idx]) for k_ in ("th0", "a", "c")}
+                s_lat, keep, se = hybrid2.encode_part(model, kw, b, q, side_all, N_SEC, Ls, fb, device=a.device,
+                                                      D=1e-3, skip=True, lead=a.lead, free=True)
+                from seq_switch_test2 import header_side
+                side_h, _ = header_side(s_lat, kw)
+                wrap.posq, wrap.sensor = q, side_sensor(side_h, None)
+                v_o = voxset(xyz[~keep], q)
+                s_oct, _ = coder.compress(v_o.astype(np.float32), return_metadata=True)
+                body = hybrid2.pack(N_SEC, Ls, 1, s_lat, s_oct)
+                r.update(enc_s=time.time() - t0, lat_bytes=len(s_lat), oct_bytes=len(s_oct), hyb2=True,
+                         container_bytes=len(body) - len(s_lat) - len(s_oct), restarts=se.get("restarts", 0))
+                if dec:
+                    t1 = time.time()
+                    n_sec, Ls_d, flags, s_lat_d, s_oct_d = hybrid2.unpack(body)
+                    vox_l, sd = hybrid2.decode_part(model, kw, s_lat_d, n_sec, Ls_d, fb, device=a.device,
+                                                    D=1e-3 if flags & 1 else None, skip=not (flags & 2), lead=a.lead)
+                    wrap.sensor = side_sensor(sd["side"], None)
+                    xo, _ = coder.decompress(s_oct_d)
+                    v_od = np.unique(np.round(np.asarray(xo, dtype=np.float64)).astype(np.int64), axis=0)
+                    rec = np.unique(np.concatenate([np.asarray(vox_l, dtype=np.int64), v_od]), axis=0)
                     r["dec_s"] = time.time() - t1
             else:                                         # hyb1 / hyb16: HYB1 as hybrid_codec.py
                 Ls = list(c["Ls"])

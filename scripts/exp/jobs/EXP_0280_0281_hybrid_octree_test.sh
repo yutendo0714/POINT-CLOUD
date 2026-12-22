@@ -13,6 +13,15 @@ while tmux has-session -t '=pcc-ana-f4dev' 2>/dev/null || [ ! -f outputs/runs/AN
   sleep 120
 done
 date
+# (2026-12-22 19h) first a short functional check of the HYB2 container in system_real.py on dev frames (ANA-0029): 2
+# frames of the dev split file x posQ 32 / 64, HYB1 and HYB2, all decoded (F2's dev model 0255, the dev octree 0261)
+for h in "" "--hyb2"; do
+  python scripts/analysis/system_real.py --run EXP-0255 --octree outputs/runs/EXP-0261/model_final.pt --posq 32 64 \
+    --dev-choice outputs/runs/ANA-HB199/sec_choice_EXP-0254_s20_lam45_fr300.json --dev-limit 2 $h \
+    --out outputs/runs/ANA-0029/hyb2check${h:+_hyb2}.json > outputs/runs/ANA-0029/hyb2check${h:+_hyb2}.log 2>&1 \
+    || echo "hyb2 check ${h}: error"
+done
+date
 COMMON="--cone --cone-max-mm 512 --crop 1.0 --seqs train --posq-list 32,64 --hybrid-part --steps 10000 --seed 0"
 python scripts/anypcc/finetune.py --exp-id EXP-0280 $COMMON
 date
