@@ -5,15 +5,13 @@
 # with its immediate previous scan as the reference (the decoder is assumed to hold it; ground-truth poses as the dev
 # evaluation), the first 5 frames of every rate decoded and compared. Gives F4's real / estimate on dev, the decodes and
 # the times; the same run for a candidate (e.g. 0273) compares real bytes on the same frames. The hybrid and the mode
-# choice come with the full dev pipeline later. My GPU slot after pcc-ana-verify1222 and after ANA-DECPROF3 (its last
-# output) so that the GPU-alone timing is not shared.
+# choice come with the full dev pipeline later. My GPU slot right after pcc-ana-verify1222 (2026-12-22 18:30: ANA-DECPROF3
+# waits for this job instead, so that the slot is not idle until the queue reaches it).
 set -e
 cd /workspace/POINT-CLOUD
 source env/activate.sh
 export OMP_NUM_THREADS=2
-while tmux has-session -t '=pcc-ana-verify1222' 2>/dev/null || [ ! -f outputs/runs/ANA-0024/prof3_decode_EXP-0260_21.json ]; do
-  sleep 120
-done
+while tmux has-session -t '=pcc-ana-verify1222' 2>/dev/null; do sleep 120; done
 date
 RUN=${1:-EXP-0256}
 python scripts/lattice/real_codec.py --run $RUN --seqs 08 --stride 100 --frames 41 --posq 4 8 16 32 64 --free --lead 6 \
