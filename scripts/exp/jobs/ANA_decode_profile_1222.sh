@@ -29,3 +29,21 @@ for r in EXP-0258 EXP-0260; do
   done
 done
 date
+
+# (2026-12-22 23:55) throughput: P decoding processes at once on the GPU alone (one frame each, OMP 1 each; a step's time
+# is mostly Python on the CPU, 8 cores), F2's 0258 at posQ 16 on 08 every 500th frame - each process's decode times under
+# contention give the throughput (sum of 1 / median); the latency is the single-process time above. Times only, no
+# selection.
+mkdir -p outputs/runs/ANA-0024/prof3_par
+for P in 2 4 8; do
+  pids=()
+  for i in $(seq 1 $P); do
+    fr=$(printf "%06d" $((i * 500)))
+    PCC_VEC_WINDOWS=1 python scripts/analysis/profile_decode.py --run EXP-0258 --frame 08/$fr --posq 16 --kw "$KW" --free \
+      --warmup 1 --repeat 3 --profile 0 --out outputs/runs/ANA-0024/prof3_par/P${P}_08_${fr}.json \
+      > outputs/runs/ANA-0024/prof3_par/P${P}_08_${fr}.log 2>&1 &
+    pids+=($!)
+  done
+  for p_ in "${pids[@]}"; do wait $p_ || true; done
+  date
+done
