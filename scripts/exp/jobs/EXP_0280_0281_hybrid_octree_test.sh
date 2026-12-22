@@ -31,6 +31,20 @@ python scripts/analysis/system_real.py --run EXP-0260 --octree outputs/runs/EXP-
   --pairs outputs/runs/ANA-0029/f4_smoke_pairs.json --out outputs/runs/ANA-0029/f4_smoke.json \
   > outputs/runs/ANA-0029/f4_smoke.log 2>&1 || echo "f4 smoke: error"
 date
+# (2026-12-22 20:30) does a lattice stream decode on the other device? (cross_device_check.py; on the CPU the AVX2 and the
+# non-AVX kernels already gave the same bytes and a lossless cross decode) 0258, 08 / 002000, the top 16 lasers, posQ 16
+# and 4: encode on the GPU and decode on the CPU, encode on the CPU and decode on the GPU, compare the two streams
+XD=outputs/runs/ANA-0029/xdev
+mkdir -p $XD
+for q in 16 4; do
+  python scripts/analysis/cross_device_check.py enc --device cuda --posq $q --stream $XD/gpu_q$q.bin >> $XD/xdev.log 2>&1 || true
+  CUDA_VISIBLE_DEVICES= python scripts/analysis/cross_device_check.py dec --device cpu --posq $q --stream $XD/gpu_q$q.bin >> $XD/xdev.log 2>&1 || true
+  CUDA_VISIBLE_DEVICES= python scripts/analysis/cross_device_check.py enc --device cpu --posq $q --stream $XD/cpu_q$q.bin >> $XD/xdev.log 2>&1 || true
+  python scripts/analysis/cross_device_check.py dec --device cuda --posq $q --stream $XD/cpu_q$q.bin >> $XD/xdev.log 2>&1 || true
+  cmp -s $XD/gpu_q$q.bin $XD/cpu_q$q.bin && echo "posQ $q: GPU and CPU streams identical" >> $XD/xdev.log \
+    || echo "posQ $q: GPU and CPU streams differ" >> $XD/xdev.log
+done
+date
 COMMON="--cone --cone-max-mm 512 --crop 1.0 --seqs train --posq-list 32,64 --hybrid-part --steps 10000 --seed 0"
 python scripts/anypcc/finetune.py --exp-id EXP-0280 $COMMON
 date
