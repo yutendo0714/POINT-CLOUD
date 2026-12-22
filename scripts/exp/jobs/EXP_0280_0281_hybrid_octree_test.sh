@@ -22,6 +22,15 @@ for h in "" "--hyb2"; do
     || echo "hyb2 check ${h}: error"
 done
 date
+# (2026-12-22 20h) a smoke test of system_real.py's inter path (F4 = 0260 + the octree 0203 with --prev both; ANA-0029:
+# F4 on real bytes like F2) on 6 rows of the round-2 test table, with the table's own choices (no new selection):
+# lattice (a scan without a previous one, and 11/000500), hyb16, hyb1, the one octree-only row; all decoded. The lattice
+# rows' bytes are compared with EXP-0260/real_final_s*.json and the 16-sector row of 11/000500 with
+# ANA-HB199/real_hybrid_final_EXP-0260.json (the same encoder and choices)
+python scripts/analysis/system_real.py --run EXP-0260 --octree outputs/runs/EXP-0203/model_final.pt --prev both \
+  --pairs outputs/runs/ANA-0029/f4_smoke_pairs.json --out outputs/runs/ANA-0029/f4_smoke.json \
+  > outputs/runs/ANA-0029/f4_smoke.log 2>&1 || echo "f4 smoke: error"
+date
 COMMON="--cone --cone-max-mm 512 --crop 1.0 --seqs train --posq-list 32,64 --hybrid-part --steps 10000 --seed 0"
 python scripts/anypcc/finetune.py --exp-id EXP-0280 $COMMON
 date

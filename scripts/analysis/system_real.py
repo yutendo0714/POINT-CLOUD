@@ -12,6 +12,16 @@ edge escape, the compact header; tiles: lead 6), the octree 0202 with its side i
 information from the lattice part's header).
 
   python scripts/analysis/system_real.py --run EXP-0258 --shard 0 --shards 2 --out outputs/runs/ANA-0026/sysreal_EXP-0258_s0of2.json
+
+Inter configurations (2026-12-22, F3 0259 / F4 0260; ANA-0029: F4 on real bytes like F2): each frame references its
+immediate previous scan as the decoder holds it (the voxel set at the same posQ) with the relative pose of the test
+protocol (ICP on 11-21, as the round's tables). The lattice streams carry the pose (24 bytes); the octree (0203,
+--prev both) gets the previous scan's cues from the reference voxels, the pose and the previous frame's side state (as
+hybrid_codec.py: the side state an octree frame would carry); an octree-only frame writes the pose in its side
+information. Without a previous scan (a sequence's first scan) the frame is coded without a reference, as the tables.
+
+  python scripts/analysis/system_real.py --run EXP-0260 --octree outputs/runs/EXP-0203/model_final.pt --prev both \
+      --shard 0 --shards 2 --out outputs/runs/ANA-0029/sysreal_EXP-0260_s0of2.json
 """
 from __future__ import annotations
 
@@ -45,6 +55,8 @@ def main():
     ap.add_argument("--posq", type=float, nargs="+", default=[4.0, 8.0, 16.0, 32.0, 64.0])
     ap.add_argument("--kw", default='{"lat_edge":true,"hdr_table":"kitti_hdl64_h026"}')
     ap.add_argument("--octree", default="outputs/runs/EXP-0202/model_final.pt")
+    ap.add_argument("--prev", default=None, choices=["raw", "render", "both"],
+                    help="inter configurations: the octree's previous-scan cues (0203: both)")
     ap.add_argument("--lead", type=int, default=6)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--decode-every", type=int, default=10)
@@ -64,19 +76,21 @@ def main():
     a = ap.parse_args()
     from final_tables import key
     from hybrid_codec import MAGIC, octree_coder, parse_turn, rebase_rows, side_sensor, subset, turn_bytes, turned
-    from pcc.anypcc.side import model_sensor, side_decode, side_encode
+    from pcc.anypcc.side import model_sensor, side_decode, side_encode, side_state
     from pcc.data import lidar
     from pcc.lattice import codec
     from pcc.lattice.data import LatticeFrames, collate, sensor_for
     from train_lattice import load_config, load_fb_base, make_model
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{a.run}_*.yaml"))))
     model, kw = make_model(cfg["model"])
-    assert not kw.get("temporal"), "intra configurations only (the inter reference is the next step)"
+    inter_cfg = bool(kw.get("temporal"))
+    assert inter_cfg == (a.prev is not None), "inter configurations need the octree's --prev (and intra ones none)"
+    assert not (inter_cfg and a.hyb2), "HYB2 is intra only for now"
     kw = dict(kw, **json.loads(a.kw))
     model.load_state_dict(torch.load(ROOT / "outputs/runs" / a.run / "ckpt_final.pt", map_location="cpu")["model"])
     model.eval()
     fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
-    coder, wrap, _ = octree_coder(a.octree, 512.0, None)
+    coder, wrap, _ = octree_coder(a.octree, 512.0, a.prev)
     if a.dev_choice:                                     # a dev check: the listed frames' hybrid rows only
         dc = json.loads((ROOT / a.dev_choice).read_text())
         files = sorted(dc)[: a.dev_limit or None]
@@ -112,31 +126,40 @@ def main():
                 continue
             dec = i % a.decode_every == 0 or only is not None
             if b is None:
-                b = collate([LatticeFrames([f], h_off=float(kw.get("h_off", 0.0)))[0]])
+                b = collate([LatticeFrames([f], temporal=inter_cfg, h_off=float(kw.get("h_off", 0.0)))[0]])
                 xyz, laser = b["p"].numpy(), b["laser"].numpy()
                 K = int(laser.max()) + 1
                 vin = {}
+                has_prev = inter_cfg and len(b["pp"]) > 0
+                prev_side = (side_state(sensor_for(str(Path(f).with_name(f"{int(Path(f).stem) - 1:06d}.bin")), 0.0))
+                             if has_prev else None)       # the previous frame's side state, as its own frame carries it
             vin.setdefault(q, voxset(xyz, q))
+            pv = ref = None
+            if has_prev:                                  # the previous scan as the decoder holds it (same posQ)
+                pv = np.round((b["pp"].numpy() * 1000.0 + OFF) / q).astype(np.int64)
+                ref = np.unique(pv, axis=0)
+            inter_of = (lambda T: None if T is None else dict(T=T, ref=ref, prev_side=prev_side, posq=float(q)))  # noqa: E731
             r = dict(key=k, idx=i, posq=q, kind=kind, n=int(len(xyz)), est_bpp=c["est_bpp"], decoded=dec)
             t0 = time.time()
             if kind == "lattice":
                 body, se = codec.encode(model, kw, b, q, fb, free=True, lead=a.lead, device=a.device)
                 r["enc_s"] = time.time() - t0
                 if dec:
-                    vox, sd = codec.decode(model, kw, body, fb, lead=a.lead, device=a.device)
+                    vox, sd = codec.decode(model, kw, body, fb, lead=a.lead, device=a.device, prev_vox=pv)
                     rec = np.unique(np.asarray(vox, dtype=np.int64), axis=0)
                     r["dec_s"] = sd["dec_s"]
             elif kind == "octree":
-                h = side_encode(sensor_for(f, 0.0), None)
+                h = side_encode(sensor_for(f, 0.0), b["T"].numpy()[0] if has_prev else None)
                 side, Tq, hl = side_decode(h)
-                wrap.posq, wrap.sensor = q, model_sensor(side, Tq, None, None, q)
+                wrap.posq = q
+                wrap.sensor = model_sensor(side, Tq, *((ref, prev_side) if Tq is not None else (None, None)), q)
                 bs, _ = coder.compress(vin[q].astype(np.float32), return_metadata=True)
                 body = h + bs
                 r["enc_s"] = time.time() - t0
                 if dec:
                     t1 = time.time()
                     side, Tq, hl = side_decode(body)
-                    wrap.sensor = model_sensor(side, Tq, None, None, q)
+                    wrap.sensor = model_sensor(side, Tq, *((ref, prev_side) if Tq is not None else (None, None)), q)
                     xo, _ = coder.decompress(body[hl:])
                     rec = np.unique(np.round(np.asarray(xo, dtype=np.float64)).astype(np.int64), axis=0)
                     r["dec_s"] = time.time() - t1
@@ -183,8 +206,8 @@ def main():
                     s_lat, se = codec.encode(model, kw, bt, q, fb, free=True, lead=a.lead, device=a.device,
                                              side_all=side_l)
                 from seq_switch_test2 import header_side
-                side_h, _ = header_side(s_lat, kw)
-                wrap.posq, wrap.sensor = q, side_sensor(side_h, None)
+                side_h, T_h = header_side(s_lat, kw)
+                wrap.posq, wrap.sensor = q, side_sensor(side_h, inter_of(T_h if has_prev else None))
                 v_o = voxset(xyz[~keep.numpy()], q)
                 s_oct, _ = coder.compress(v_o.astype(np.float32), return_metadata=True)
                 body = MAGIC + struct.pack("<BI", L_byte, len(s_lat)) + tb + s_lat + s_oct
@@ -197,8 +220,9 @@ def main():
                     if Lb == 255:
                         tl, off = parse_turn(body, off)
                     with turned(tl):
-                        vox_l, sd = codec.decode(model, kw, body[off:off + n_lat], fb, lead=a.lead, device=a.device)
-                    wrap.sensor = side_sensor(sd["side"], None)
+                        vox_l, sd = codec.decode(model, kw, body[off:off + n_lat], fb, lead=a.lead, device=a.device,
+                                                 prev_vox=pv)
+                    wrap.sensor = side_sensor(sd["side"], inter_of(sd.get("T") if has_prev else None))
                     xo, _ = coder.decompress(body[off + n_lat:])
                     v_od = np.unique(np.round(np.asarray(xo, dtype=np.float64)).astype(np.int64), axis=0)
                     rec = np.unique(np.concatenate([np.asarray(vox_l, dtype=np.int64), v_od]), axis=0)
