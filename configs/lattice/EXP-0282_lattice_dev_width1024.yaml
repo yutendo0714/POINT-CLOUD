@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0254_lattice_dev_messages_h_off.yaml
+exp_id: EXP-0282
+description: "HB-214, the lattice model's capacity measured once (approved by the user on 2026-12-23; ADR-0012 counts it as base tuning, so it runs only on the user's instruction). EXP-0254 (trunk MLP 512 x 4, 1.16M params; the 512 x 4 trunk is inherited from EXP-0142) with only the trunk's width doubled to 1024 (depth 4 kept; ~3.9M params). The hypothesis bank's '0254 (256 x 3)' was wrong, so the registered 'width only, first' form is 512 -> 1024. Same graph elements (windows, messages, emitter offsets), loss, data, data order, seed and 40,000 updates; pair 0254, evaluated on 08 every 10th scan (EXP-0282 doc: the readings were fixed before the run). Training time, GPU memory and decode time are recorded too."
+tags: [HB-214, lattice, capacity, base-tuning-approved, dev-protocol]
+model:
+  width: 1024

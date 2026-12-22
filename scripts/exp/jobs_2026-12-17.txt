@@ -96,6 +96,12 @@ ANA-DECPROF3-lat cmd scripts/exp/jobs/ANA_decode_profile_1222.sh
 # 2026-12-21 (ANA-0026 4.1): the grid control with the graph's own history - splits 0246's loss into the own
 # history (missed firings) and the rows-above correspondence (pixels vs decoded-azimuth ranks)
 EXP-0266 lattice configs/lattice/EXP-0266_lattice_dev_grid_rows_only.yaml
+# 2026-12-23 01:50 HB-214 (approved by the user on 2026-12-23; base tuning under ADR-0012, so only on the user's
+# instruction): the lattice model's capacity once - 0254 with the trunk's width 1024 instead of 512 (depth 4 kept), pair
+# 0254 (EXP-0282 doc, readings fixed before the run). Expected ~14-15 GB alone, so it runs first while my chain's
+# fine-tunings wait for free GPU memory; then its decode time against 0254, alone on the GPU.
+EXP-0282 lattice configs/lattice/EXP-0282_lattice_dev_width1024.yaml
+ANA-HB214DEC-lat cmd scripts/exp/jobs/ANA_hb214_decode.sh
 # 2026-12-22 14:40 reorder: after the paper controls, HB-209's pair first (0250 -> 0269: three dev inter ideas on the
 # KITTI previous scan gave ~ -0.2% each, so the sparsity question is the open one), then the round-3 candidates
 # (0273, 0247), then the nuScenes speed configuration (0245)

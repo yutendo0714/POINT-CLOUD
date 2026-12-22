@@ -10,12 +10,17 @@
 # deadlock. Now the short checks run right after pcc-ana-f4dev, then a flag file lets ANA-DECPROF3 start (it waits for
 # the flag while this session runs), and the two fine-tunings wait for ANA-DECPROF3 to end (the GPU-alone timing) and
 # for the queue's next lattice run to start first (up to 15 min; 0271 + 0267 together peaked at 12.3 GB on 12-22).
+# (2026-12-23 01:50) relaunched after the short checks (their flag file exists, so they are skipped): the queue's
+# EXP-0282 (HB-214, the 1024-wide lattice model, ~14-15 GB alone by estimate) runs first after ANA-DECPROF3, so each
+# fine-tuning now waits for GPU memory (gpu_wait): no GPU-alone timing job (pcc-exp-ana-*-lat) runs, the queue's lattice
+# run has run 10 min (its memory allocated; after one ends, up to 15 min for the next to start), and >= 6500 MB are
+# free (0267 took ~4.9 GB next to 0244 on 12-22, 15.4 GB in all).
 set -e
 cd /workspace/POINT-CLOUD
 source env/activate.sh
 export OMP_NUM_THREADS=3
 FLAG=outputs/runs/ANA-0029/chain0280_short_done.flag
-rm -f $FLAG
+if [ ! -f $FLAG ]; then
 while tmux has-session -t '=pcc-ana-f4dev' 2>/dev/null; do sleep 120; done
 date
 # (2026-12-22 19h) first a short functional check of the HYB2 container in system_real.py on dev frames (ANA-0029): 2
@@ -51,17 +56,32 @@ for q in 16 4; do
 done
 date
 touch $FLAG
+fi
 # the GPU-alone ANA-DECPROF3 first (its last output and its session gone), then let the queue's next lattice run allocate
 while [ ! -f outputs/runs/ANA-0024/prof3_decode_EXP-0260_21.json ] || tmux has-session -t '=pcc-exp-ana-decprof3-lat' 2>/dev/null; do
   sleep 120
 done
-for i in $(seq 15); do
-  tmux ls 2>/dev/null | grep -v '^pcc-exp-ana-' | grep -q '^pcc-exp-[a-z0-9-]*-lat:' && break
-  sleep 60
-done
-date
+gpu_wait() {   # $1: MB of free GPU memory needed
+  local idle=0 s age free
+  while true; do
+    if tmux ls 2>/dev/null | grep -q '^pcc-exp-ana-[a-z0-9-]*-lat:'; then sleep 120; continue; fi
+    s=$(tmux ls -F '#{session_name} #{session_created}' 2>/dev/null | grep -v '^pcc-exp-ana-' | grep -E '^pcc-exp-[a-z0-9-]*-lat ' | head -1)
+    if [ -n "$s" ]; then
+      idle=0
+      age=$(( $(date +%s) - ${s##* } ))
+      if [ "$age" -lt 600 ]; then sleep 60; continue; fi
+    elif [ "$idle" -lt 15 ]; then
+      idle=$((idle + 1)); sleep 60; continue
+    fi
+    free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -d ' ')
+    if [ "${free:-0}" -ge "$1" ]; then echo "$(date) GPU free $free MB (${s:-no queue lattice run}) - start"; return 0; fi
+    sleep 120
+  done
+}
 COMMON="--cone --cone-max-mm 512 --crop 1.0 --seqs train --posq-list 32,64 --hybrid-part --steps 10000 --seed 0"
+gpu_wait 6500
 python scripts/anypcc/finetune.py --exp-id EXP-0280 $COMMON
 date
+gpu_wait 6500
 python scripts/anypcc/finetune.py --exp-id EXP-0281 $COMMON --prev both
 date
