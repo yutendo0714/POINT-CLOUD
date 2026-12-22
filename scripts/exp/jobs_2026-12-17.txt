@@ -96,22 +96,25 @@ ANA-DECPROF3-lat cmd scripts/exp/jobs/ANA_decode_profile_1222.sh
 # 2026-12-21 (ANA-0026 4.1): the grid control with the graph's own history - splits 0246's loss into the own
 # history (missed firings) and the rows-above correspondence (pixels vs decoded-azimuth ranks)
 EXP-0266 lattice configs/lattice/EXP-0266_lattice_dev_grid_rows_only.yaml
-# HB-154: the fast inter lattice on nuScenes (val), pair 0230
-EXP-0245 lattice configs/lattice/EXP-0245_lattice_nusc_fast_inter.yaml
-# 2026-12-22 HB-213: chain starts (no own-laser history) predicted from the previous scan in the tiled inter model, pair 0256
-EXP-0273 lattice configs/lattice/EXP-0273_lattice_dev_fast_inter_fallback.yaml
-# 2026-12-19 1:30: HB-175 after the finals - on top of the adopted HB-176 edge mode the untrained offsets lose
-# (+0.08 / +0.24 / +0.30%), so the finals do not wait for it; the retrained test still runs
-EXP-0247 lattice configs/lattice/EXP-0247_lattice_dev_fast_intra_heads.yaml
-# the real-byte tables of the four finals with the encoder's choices (waits for the checkpoints)
-# 2026-12-18 22h: ANA-REAL1219 runs outside the queue (session pcc-ana-real1219; the 8 GB rule would hold it until the trainings end)
-# ANA-REAL1219 cmd scripts/exp/jobs/ANA_real_tables_1219.sh
+# 2026-12-22 14:40 reorder: after the paper controls, HB-209's pair first (0250 -> 0269: three dev inter ideas on the
+# KITTI previous scan gave ~ -0.2% each, so the sparsity question is the open one), then the round-3 candidates
+# (0273, 0247), then the nuScenes speed configuration (0245)
 # 2026-12-19 9:30: HB-163, the sparsity question of the 2026-12-14 review (2.3): 0238 on every 2nd / 4th laser of the
 # same scans (32 / 16 lasers), against G-PCC on the same points (CPU) - analysis for the paper, not a selection
 EXP-0250 lattice configs/lattice/EXP-0250_lattice_dev_32lasers.yaml
 # 2026-12-21 HB-209: is the previous scan worth more to a sparser sensor (nuScenes' inter gain is 3x KITTI's)? 0250 +
 # the previous scan's same lasers (12 temporal slots, prev_dedup), pair 0250 - analysis, not a selection
 EXP-0269 lattice configs/lattice/EXP-0269_lattice_dev_32lasers_inter.yaml
+# 2026-12-22 HB-213: chain starts (no own-laser history) predicted from the previous scan in the tiled inter model, pair 0256
+EXP-0273 lattice configs/lattice/EXP-0273_lattice_dev_fast_inter_fallback.yaml
+# 2026-12-19 1:30: HB-175 after the finals - on top of the adopted HB-176 edge mode the untrained offsets lose
+# (+0.08 / +0.24 / +0.30%), so the finals do not wait for it; the retrained test still runs
+EXP-0247 lattice configs/lattice/EXP-0247_lattice_dev_fast_intra_heads.yaml
+# HB-154: the fast inter lattice on nuScenes (val), pair 0230
+EXP-0245 lattice configs/lattice/EXP-0245_lattice_nusc_fast_inter.yaml
+# the real-byte tables of the four finals with the encoder's choices (waits for the checkpoints)
+# 2026-12-18 22h: ANA-REAL1219 runs outside the queue (session pcc-ana-real1219; the 8 GB rule would hold it until the trainings end)
+# ANA-REAL1219 cmd scripts/exp/jobs/ANA_real_tables_1219.sh
 EXP-0251 lattice configs/lattice/EXP-0251_lattice_dev_16lasers.yaml
 # 2026-12-19 12:05: HB-189 (bottom-first laser order, 0238 + laser_flip). The first pass calibrated by 0238's bits
 # gives -0.26 / -0.41% (q16 / q64), and that mapping overstates measured row effects ~3x (band loss, chain-only
