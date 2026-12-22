@@ -35,3 +35,12 @@ for spec in "s8_g8 8 $b8" "s32_g16 32 $b16" "s64_g16 64 $b16" "s64_g32 64 $b32";
     --warmup 1 --repeat 2 --profile 0 --out $OUT2/dec_0255_$1.json || echo "tile timing $1: error"
   date
 done
+# (2026-12-23 03:40) the CPU-only codec (F2's 0258, 08 / 002000, posQ 16): on 2 threads next to a training it decoded in
+# 25.0 s (GPU alone 17.2 s), lossless, the same number of bytes as the GPU stream - here with the CPU quiet (this job
+# holds the GPU alone, no training's data loaders) on 1 / 4 / 8 threads; a CPU stream decodes on CPUs only
+for th in 1 4 8; do
+  CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=$th MKL_NUM_THREADS=$th PCC_VEC_WINDOWS=1 python scripts/analysis/profile_decode.py \
+    --run EXP-0258 --frame 08/002000 --posq 16 --kw "$KW" --free --warmup 0 --repeat 2 --profile 0 --device cpu \
+    --out $OUT2/dec_0258_cpu_t$th.json || echo "cpu timing $th: error"
+  date
+done
