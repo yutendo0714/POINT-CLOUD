@@ -3,7 +3,7 @@
 # ANA-0029: "F4 の確かめ"): the round-2 table's own per-frame choices (choice_1220_v2.json, no new selection; the
 # decided configuration, ADR-0018), each frame referencing its immediate previous scan as the decoder holds it (ICP
 # poses on 11-21, as the tables), every 10th frame (in the test file order) decoded and compared. My GPU slot, after
-# the chain in pcc-exp-0280 (HYB2 check, the F4 smoke, the cross-device check, EXP-0280 / 0281). Starts only if the
+# the chain in pcc-ana-chain0280 (HYB2 check, the F4 smoke, the cross-device check, EXP-0280 / 0281). Starts only if the
 # smoke's 6 rows are all lossless and its lattice rows' bytes equal the round-2 real bytes of the same frames
 # (EXP-0260/real_final_s*.json) - otherwise it stops and the difference is looked at first. One process (the queue's
 # training holds the other GPU slot); resumable (system_real.py skips the rows already in its output).
@@ -11,7 +11,7 @@ set -e
 cd /workspace/POINT-CLOUD
 source env/activate.sh
 export OMP_NUM_THREADS=2
-while tmux has-session -t '=pcc-exp-0280' 2>/dev/null; do sleep 120; done
+while tmux has-session -t '=pcc-ana-chain0280' 2>/dev/null; do sleep 120; done
 date
 python - <<'PY'
 import json, sys

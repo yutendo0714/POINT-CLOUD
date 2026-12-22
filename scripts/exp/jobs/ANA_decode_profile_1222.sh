@@ -9,8 +9,11 @@ set -e
 cd /workspace/POINT-CLOUD
 source env/activate.sh
 export OMP_NUM_THREADS=1
+# (22:40) and for the short GPU checks of my chain pcc-ana-chain0280 (its flag file; its fine-tunings wait for this job)
 while tmux has-session -t '=pcc-exp-0267' 2>/dev/null || tmux has-session -t '=pcc-ana-verify1222' 2>/dev/null \
-  || tmux has-session -t '=pcc-ana-f4dev' 2>/dev/null; do sleep 60; done
+  || tmux has-session -t '=pcc-ana-f4dev' 2>/dev/null \
+  || { tmux has-session -t '=pcc-ana-chain0280' 2>/dev/null && [ ! -f outputs/runs/ANA-0029/chain0280_short_done.flag ]; }; do
+  sleep 60; done
 date
 KW='{"lat_edge":true,"hdr_table":"kitti_hdl64_h026"}'
 for r in EXP-0258 EXP-0260; do

@@ -5,13 +5,18 @@
 #   EXP-0281 = 0267's recipe (+ the previous scan with both cues) -> F3 / F4.
 # Not evaluated on test here (the round's tables use them once). My GPU slot, after pcc-ana-f4dev and after the GPU-alone
 # ANA-DECPROF3 (its last output), ~4 h each.
+# (2026-12-22 22:40) runs as session pcc-ana-chain0280, outside the queue's pcc-exp-* count: as pcc-exp-0280 it blocked
+# the queue's "-lat" job ANA-DECPROF3 (which starts only when no pcc-exp-* session runs) while waiting for its output - a
+# deadlock. Now the short checks run right after pcc-ana-f4dev, then a flag file lets ANA-DECPROF3 start (it waits for
+# the flag while this session runs), and the two fine-tunings wait for ANA-DECPROF3 to end (the GPU-alone timing) and
+# for the queue's next lattice run to start first (up to 15 min; 0271 + 0267 together peaked at 12.3 GB on 12-22).
 set -e
 cd /workspace/POINT-CLOUD
 source env/activate.sh
 export OMP_NUM_THREADS=3
-while tmux has-session -t '=pcc-ana-f4dev' 2>/dev/null || [ ! -f outputs/runs/ANA-0024/prof3_decode_EXP-0260_21.json ]; do
-  sleep 120
-done
+FLAG=outputs/runs/ANA-0029/chain0280_short_done.flag
+rm -f $FLAG
+while tmux has-session -t '=pcc-ana-f4dev' 2>/dev/null; do sleep 120; done
 date
 # (2026-12-22 19h) first a short functional check of the HYB2 container in system_real.py on dev frames (ANA-0029): 2
 # frames of the dev split file x posQ 32 / 64, HYB1 and HYB2, all decoded (F2's dev model 0255, the dev octree 0261)
@@ -43,6 +48,16 @@ for q in 16 4; do
   python scripts/analysis/cross_device_check.py dec --device cuda --posq $q --stream $XD/cpu_q$q.bin >> $XD/xdev.log 2>&1 || true
   cmp -s $XD/gpu_q$q.bin $XD/cpu_q$q.bin && echo "posQ $q: GPU and CPU streams identical" >> $XD/xdev.log \
     || echo "posQ $q: GPU and CPU streams differ" >> $XD/xdev.log
+done
+date
+touch $FLAG
+# the GPU-alone ANA-DECPROF3 first (its last output and its session gone), then let the queue's next lattice run allocate
+while [ ! -f outputs/runs/ANA-0024/prof3_decode_EXP-0260_21.json ] || tmux has-session -t '=pcc-exp-ana-decprof3-lat' 2>/dev/null; do
+  sleep 120
+done
+for i in $(seq 15); do
+  tmux ls 2>/dev/null | grep -v '^pcc-exp-ana-' | grep -q '^pcc-exp-[a-z0-9-]*-lat:' && break
+  sleep 60
 done
 date
 COMMON="--cone --cone-max-mm 512 --crop 1.0 --seqs train --posq-list 32,64 --hybrid-part --steps 10000 --seed 0"
