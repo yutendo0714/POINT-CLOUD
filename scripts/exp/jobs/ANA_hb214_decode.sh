@@ -20,3 +20,18 @@ for r in EXP-0254 EXP-0282 EXP-0282 EXP-0254; do
     --warmup 1 --repeat 2 --profile 0 --out $OUT/dec_${i}_${r}.json
   date
 done
+# (2026-12-23 02:45, HB-218 / ANA-0029 10: the speed side of finer tiles) the decode time of F2's dev model 0255
+# (trained at 8 sectors x 8 bands) with finer tiles on the same frame - the rate with these untrained tiles is not used
+# (the rate side is the untrained estimate and the trained runs); the time per step does not depend on the training
+OUT2=outputs/runs/ANA-0029/tile_time
+mkdir -p $OUT2
+b8="[8,16,24,32,40,48,56]"
+b16="[4,8,12,16,20,24,28,32,36,40,44,48,52,56,60]"
+b32="[2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48,50,52,54,56,58,60,62]"
+for spec in "s8_g8 8 $b8" "s32_g16 32 $b16" "s64_g16 64 $b16" "s64_g32 64 $b32"; do
+  set -- $spec
+  KWT="{\"lat_edge\":true,\"hdr_table\":\"kitti_hdl64_h026\",\"sectors\":$2,\"bands\":$3}"
+  PCC_VEC_WINDOWS=1 python scripts/analysis/profile_decode.py --run EXP-0255 --frame 08/002000 --posq 16 --kw "$KWT" --free \
+    --warmup 1 --repeat 2 --profile 0 --out $OUT2/dec_0255_$1.json || echo "tile timing $1: error"
+  date
+done
