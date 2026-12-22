@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0269_lattice_dev_32lasers_inter.yaml
+exp_id: EXP-0274
+description: "HB-209's matched 64-laser inter control (2026-12-22, the review of 2026-12-22 section 3, ANA-0029): EXP-0269 with laser_keep back to 1 - i.e. EXP-0238 (untiled intra dev, decoded-azimuth windows) + 4 previous-scan slots on the target's laser and the cones above and below (12) + prev_dedup, all 64 lasers. With 0238 (64, intra), 0250 (32, intra) and 0269 (32, inter) it completes a 2 x 2 in one line (same training sequences 00-07, 09, 10, order, seed and budget; 08 held out; the same poses), so the inter gain G = 100 x {1 - geomean(inter / intra bpp)} compares between 64 and 32 lasers without the messages and emitter offsets of 0254 / 0265. No existing run matches (nearest: 0237 tiled, 0225 older base, 0242 test protocol)."
+tags: [HB-209, HB-163, lattice, sparsity, temporal, inter, dev-protocol, control]
+model:
+  laser_keep: 1

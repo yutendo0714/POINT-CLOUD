@@ -3,13 +3,13 @@
 # byte-identical streams; the window placement was ~45% of the decode in ANA-DECPROF2), alone on the GPU (queue "-lat"
 # job): the same frames and options as ANA-DECPROF2 (08 / 002000 and one non-first scan of each of six test sequences,
 # posQ 16, the final real bytes' kw and the encoder's choices), so the two runs compare directly. 08 / 002000 also with
-# the loop (VEC_WINDOWS=0) in this run, for the speed-up on the same GPU state. Waits for my GPU job pcc-exp-0267 so
-# that the GPU is not shared.
+# the loop (VEC_WINDOWS=0) in this run, for the speed-up on the same GPU state. Waits for my GPU jobs pcc-exp-0267 and
+# pcc-ana-verify1222 (added 2026-12-22 15:30, ANA-0029) so that the GPU is not shared.
 set -e
 cd /workspace/POINT-CLOUD
 source env/activate.sh
 export OMP_NUM_THREADS=1
-while tmux has-session -t '=pcc-exp-0267' 2>/dev/null; do sleep 60; done
+while tmux has-session -t '=pcc-exp-0267' 2>/dev/null || tmux has-session -t '=pcc-ana-verify1222' 2>/dev/null; do sleep 60; done
 date
 KW='{"lat_edge":true,"hdr_table":"kitti_hdl64_h026"}'
 for r in EXP-0258 EXP-0260; do

@@ -105,6 +105,9 @@ EXP-0250 lattice configs/lattice/EXP-0250_lattice_dev_32lasers.yaml
 # 2026-12-21 HB-209: is the previous scan worth more to a sparser sensor (nuScenes' inter gain is 3x KITTI's)? 0250 +
 # the previous scan's same lasers (12 temporal slots, prev_dedup), pair 0250 - analysis, not a selection
 EXP-0269 lattice configs/lattice/EXP-0269_lattice_dev_32lasers_inter.yaml
+# 2026-12-22 15:30 (the review of 2026-12-22 section 3, ANA-0029): HB-209's matched 64-laser inter control - 0269 with
+# laser_keep 1 (0238 + 12 temporal slots + prev_dedup); with 0238 / 0250 / 0269 a 2 x 2 in one line (EXP-0269-0274 doc)
+EXP-0274 lattice configs/lattice/EXP-0274_lattice_dev_64lasers_inter.yaml
 # 2026-12-22 HB-213: chain starts (no own-laser history) predicted from the previous scan in the tiled inter model, pair 0256
 EXP-0273 lattice configs/lattice/EXP-0273_lattice_dev_fast_inter_fallback.yaml
 # 2026-12-19 1:30: HB-175 after the finals - on top of the adopted HB-176 edge mode the untrained offsets lose

@@ -51,6 +51,7 @@ def main():
     ap.add_argument("--shard", type=int, default=0)
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--pairs", default=None, help="JSON file of [frame index, posQ] pairs: only these, all decoded (2026-12-22, the extra decodes of ANA-0029 section 1: the odd shard, octree-only, laser-count and wrap cases)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     from final_tables import key
@@ -73,6 +74,10 @@ def main():
              if int(Path(f).stem) % 50 == 0]
     assert len(files) == 413, len(files)
     todo = [(i, f) for i, f in enumerate(files)][a.shard:: a.shards]
+    only = None
+    if a.pairs:
+        only = {(int(i), float(q)) for i, q in json.loads((ROOT / a.pairs).read_text())}
+        todo = [(i, f) for i, f in enumerate(files) if any(i == j for j, _ in only)]
     if a.limit:
         todo = todo[: a.limit]
     out = ROOT / a.out
@@ -83,11 +88,11 @@ def main():
         k = key(f)
         b = None
         for q in a.posq:
-            if (k, q) in done:
+            if (k, q) in done or (only is not None and (i, float(q)) not in only):
                 continue
             c = choice[f"{q:g}"][k]
             kind = c["kind"]
-            dec = i % a.decode_every == 0
+            dec = i % a.decode_every == 0 or only is not None
             if b is None:
                 b = collate([LatticeFrames([f], h_off=float(kw.get("h_off", 0.0)))[0]])
                 xyz, laser = b["p"].numpy(), b["laser"].numpy()
