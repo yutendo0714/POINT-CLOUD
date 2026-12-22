@@ -119,9 +119,12 @@ ESC_CDF = cdf_from_counts(np.array([10 ** 9] + [1] * 15, dtype=np.int64))   # sy
 
 
 # 2026-12-22 (decode speed): the rows-above window placement in one vectorised search per call instead of a loop over
-# rows and sector chains (dec_c0 was ~45% of a tiled decode: 106k calls). "0" (default): the loop; "1": vectorised;
-# "check": both, asserting the same indices. The same comparisons, so the streams are unchanged.
-VEC_WINDOWS = os.environ.get("PCC_VEC_WINDOWS", "0")
+# rows and sector chains (dec_c0 was ~45% of a tiled decode: 106k calls). "1" (default since 2026-12-22 14h, after the
+# checks below): vectorised; "0": the loop; "check": both, asserting the same indices. The same comparisons, so the
+# streams are unchanged: byte-identical in tests/test_vec_windows.py (tiled / untiled decoded-azimuth windows, nominal
+# windows) and with "check" on full frames (KITTI 08 / 002000 with F2's 0258, nuScenes val with 0243 and LATM).
+# CPU decode of 08 / 002000 (0258, posQ 16): 37.2 -> 25.7 s.
+VEC_WINDOWS = os.environ.get("PCC_VEC_WINDOWS", "1")
 
 
 def bsearch_rows(A: np.ndarray, rows: np.ndarray, x: np.ndarray, nvalid: np.ndarray) -> np.ndarray:
