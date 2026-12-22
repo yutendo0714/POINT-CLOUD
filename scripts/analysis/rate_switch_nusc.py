@@ -65,6 +65,12 @@ def main():
                     help="2026-12-19 (ANA-0024 4.13): real-bytes rows of the lattice run (real_codec.py --dataset nuscenes, "
                          "e.g. outputs/runs/EXP-0205/real_test31_free_cpu.json): the lattice column is scaled per rate "
                          "by their real / estimate ratio (ratio of the means, a subset of the keyframes)")
+    ap.add_argument("--legacy", action="store_true",
+                    help="the tables of 2026-12-19..21 as made: the real / estimate ratio of the totals (range + lateral + "
+                         "steps + header) applied to every frame's total, and a fixed choice cost of 1 or 2 bits per "
+                         "25,000 points. Default since 2026-12-22 (ANA-0029 section 4.1): the ratio of the estimated part "
+                         "only (real - steps - header over range + lateral) scales the estimate, the exact steps and "
+                         "header are added unscaled, and the per-frame choice costs one byte over the frame's own points")
     args = ap.parse_args()
     root = ROOT / ("data/nuscenes_test" if args.split == "test" else "data/nuscenes")
     files = nuscenes.split_files(root, args.split, True, args.stride)
@@ -80,23 +86,31 @@ def main():
         ev = json.loads((ROOT / "outputs/runs" / run / f"eval_{tag}.json").read_text())["val"]
         side = {key(r["file"]): (r["steps"], r["header_bpp"])
                 for r in json.loads((ROOT / f"outputs/runs/ANA-nusc/steps_{args.split}301{stag}.json").read_text())}
-        lat = {}
+        lat, est = {}, {}
         for q in RATES:
             pf = ev[f"{q:g}"]["per_frame"]
             assert len(pf) == len(keys), (len(pf), len(keys))
             for k, v in zip(keys, pf):
+                est[(k, q)] = v
                 lat[(k, q)] = v + side[k][0] + side[k][1]
         if real:                              # measured real / estimate per rate (the encoder's choices, edge escape)
             rr = json.loads((ROOT / real).read_text())
             for q in RATES:
                 rq = [r for r in rr if int(r["posq"]) == q]
                 assert rq and all(r["lossless"] in (True, None) for r in rq), q
-                ratio = float(np.mean([r["bpp"] for r in rq])
-                              / np.mean([r["est_range_bpp"] + r["est_lateral_bpp"] + r["steps_bpp"] + r["header_bpp"]
-                                         for r in rq]))
-                print(f"{col} ({run}) real / estimate at posQ {q}: {100 * (ratio - 1):+.2f}% ({len(rq)} keyframes)")
-                for k in keys:
-                    lat[(k, q)] *= ratio
+                if args.legacy:
+                    ratio = float(np.mean([r["bpp"] for r in rq])
+                                  / np.mean([r["est_range_bpp"] + r["est_lateral_bpp"] + r["steps_bpp"] + r["header_bpp"]
+                                             for r in rq]))
+                    for k in keys:
+                        lat[(k, q)] *= ratio
+                else:                         # the estimated part only; steps and header are exact (ANA-0029 4.1)
+                    ratio = float(np.mean([r["bpp"] - r["steps_bpp"] - r["header_bpp"] for r in rq])
+                                  / np.mean([r["est_range_bpp"] + r["est_lateral_bpp"] for r in rq]))
+                    for k in keys:
+                        lat[(k, q)] = est[(k, q)] * ratio + side[k][0] + side[k][1]
+                print(f"{col} ({run}) real / estimate at posQ {q}: {100 * (ratio - 1):+.2f}% ({len(rq)} keyframes"
+                      f"{', totals' if args.legacy else ', range + lateral'})")
         cols[col] = lat
     if args.octree:
         o = load_table(args.octree)
@@ -107,6 +121,9 @@ def main():
     for spec in args.base:
         name, path = spec.split("=", 1)
         cols[name] = load_table(path)
+    npts_all = None
+    if not args.legacy and "lattice" in cols and "octree" in cols:
+        npts_all = np.array([len(nuscenes.read_scan(f)[0]) for f in files], dtype=np.float64)
     rows = []
     for q in RATES:
         r = dict(posq=q)
@@ -116,12 +133,16 @@ def main():
         if "lattice" in cols and "octree" in cols:
             L = np.array([cols["lattice"][(k, q)] for k in keys])
             O = np.array([cols["octree"][(k, q)] for k in keys])
-            if "lattice_alt" in cols:                 # three choices per frame: 2 bits
+            if args.legacy:
+                choice = np.full(len(keys), (2.0 if "lattice_alt" in cols else 1.0) / 25000)
+            else:                                     # one byte per frame over its own points (as KITTI's system)
+                choice = 8.0 / npts_all
+            if "lattice_alt" in cols:                 # three choices per frame
                 A = np.array([cols["lattice_alt"][(k, q)] for k in keys])
-                r["per_frame"] = float(np.minimum(np.minimum(L, A), O).mean() + 2.0 / 25000)
+                r["per_frame"] = float((np.minimum(np.minimum(L, A), O) + choice).mean())
                 r["alt_share"] = float(((A < L) & (A < O)).mean())
             else:
-                r["per_frame"] = float(np.minimum(L, O).mean() + 1.0 / 25000)
+                r["per_frame"] = float((np.minimum(L, O) + choice).mean())
             r["lattice_share"] = float((L < O).mean())
         rows.append(r)
     df = pd.DataFrame(rows)
