@@ -37,7 +37,22 @@ def mirrored_sensor(path: str):
     return m, a, c
 
 
-def frame_inputs(path: str) -> dict:
+def fit_mirrored_sensor(path: str):
+    """2026-12-22 (the continuous stream, ANA-0029 4.1): the encoder's own fit of a sweep (keyframe or not; only
+    keyframes are cached) - scripts/data/build_nuscenes_sensor.py's fit_sensor_times on the scene points with the
+    firing times, mirrored as mirrored_sensor. On a keyframe it equals the cache (checked 2026-12-22: difference 0)."""
+    from pcc.lattice.sensor import fit_sensor_times
+    xyz, ring, firing = nuscenes.read_scan(path)
+    nf = nuscenes.firings_per_ring(path)
+    m, a, c = fit_sensor_times(xyz, ring, firing / nf - 1.0, N_RINGS)
+    m = np.asarray(m, dtype=np.float64).copy()
+    m[1], m[3], m[5] = -m[1], -m[3], -m[5]
+    return m, np.asarray(a, dtype=np.float64)[::-1].copy(), np.asarray(c, dtype=np.float64)[::-1].copy()
+
+
+def frame_inputs(path: str, sensor: tuple | None = None) -> dict:
+    """sensor (2026-12-22): the mirrored (m, a, c) to use (fit_mirrored_sensor, e.g. a non-keyframe sweep); None: the
+    cached keyframe fit (unchanged)."""
     xyz, ring, firing = nuscenes.read_scan(path)
     nf = nuscenes.firings_per_ring(path)
     xyz = xyz.copy()
@@ -45,7 +60,7 @@ def frame_inputs(path: str) -> dict:
     laser = (N_RINGS - 1 - ring).astype(np.int64)
     o = np.lexsort((firing, laser))
     xyz, laser, firing = xyz[o], laser[o], firing[o]
-    m, a, c = mirrored_sensor(path)
+    m, a, c = mirrored_sensor(path) if sensor is None else sensor
     q = undo_motion(m, xyz, firing / nf - 1.0)                       # the exact firing times (encoder side)
     th = np.mod(np.arctan2(q[:, 1], q[:, 0]), 2 * np.pi)
     # u: the firing index relative to the laser's first scene return - the unit is one firing (360 deg / nf): the steps
