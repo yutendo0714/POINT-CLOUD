@@ -118,6 +118,35 @@ UNIFORM16 = cdf_from_counts(np.ones(16, dtype=np.int64))
 ESC_CDF = cdf_from_counts(np.array([10 ** 9] + [1] * 15, dtype=np.int64))   # symbol 1 = escape (16 bits), 0: 3.5e-4 bit
 
 
+# 2026-12-22 (decode speed): the rows-above window placement in one vectorised search per call instead of a loop over
+# rows and sector chains (dec_c0 was ~45% of a tiled decode: 106k calls). "0" (default): the loop; "1": vectorised;
+# "check": both, asserting the same indices. The same comparisons, so the streams are unchanged.
+VEC_WINDOWS = os.environ.get("PCC_VEC_WINDOWS", "0")
+
+
+def bsearch_rows(A: np.ndarray, rows: np.ndarray, x: np.ndarray, nvalid: np.ndarray) -> np.ndarray:
+    """np.searchsorted(A[rows[i], :nvalid[rows[i]]], x[i]) (side left) for every i at once: A's rows sorted ascending
+    over their first nvalid entries and padded with +inf. The same comparisons as numpy; a NaN key counts the whole
+    valid prefix, as numpy's searchsorted does."""
+    n = len(x)
+    W = A.shape[1]
+    lo = np.zeros(n, dtype=np.int64)
+    hi = np.full(n, W, dtype=np.int64)
+    while True:
+        act = lo < hi
+        if not act.any():
+            break
+        mid = (lo + hi) >> 1
+        go = act & (A[rows, np.minimum(mid, W - 1)] < x)
+        lo = np.where(go, mid + 1, lo)
+        hi = np.where(act & ~go, mid, hi)
+    lo = np.minimum(lo, nvalid[rows])
+    nan = np.isnan(x)
+    if nan.any():
+        lo[nan] = nvalid[rows[nan]]
+    return lo
+
+
 # --------------------------------------------------------------------------------------------- coder wrappers
 _LAT_AC = None
 
@@ -962,6 +991,7 @@ class FrameState:
         self.tq = None                                                 # HB-210: the decoded pose's translation
         self.row_key = "nominal"                                       # where the rows-above windows sit (HB-170)
         self.dsorted: dict = {}                                        # (row, chain) -> [buffer, n]: sorted decoded azimuths
+        self._vw = None                                                # VEC_WINDOWS: padded per-chain arrays (_vw_ready)
         self.head_off_flat = np.full(N, np.nan)                        # HB-175: the chain heads' sent azimuth offsets
         self.msg_flat = np.zeros((N, MSG_G))                           # HB-181: the decoded returns' messages
         # HB-192 (2026-12-19): the lasers' horizontal emitter offsets (a sensor constant of the model, kw h_off; no side
@@ -998,6 +1028,7 @@ class FrameState:
         else:
             self.sec = [np.clip(np.floor(S * rel[k] / (2 * np.pi)).astype(np.int64), 0, S - 1) for k in range(self.K)]
         self.S = int(S)
+        self._vw = None
         self.chains = [[np.where(self.sec[k] == s_)[0] for s_ in range(S)] for k in range(self.K)]
         self.ptr = np.zeros((self.K, S), dtype=np.int64)
         self.sec_flat = np.concatenate(self.sec) if self.sec else np.zeros(0, dtype=np.int64)
@@ -1095,12 +1126,16 @@ class FrameState:
             return
         lz = np.searchsorted(self.off, g, side="right") - 1                        # the laser of each flat index
         sz = self.sec_flat[g] if self.sec is not None else np.zeros(len(g), dtype=np.int64)
+        vw = self._vw_ready() if VEC_WINDOWS != "0" else None
         for gi, r, s_ in zip(g.tolist(), lz.tolist(), sz.tolist()):
             key = (r, s_)
             buf = self.dsorted.get(key)
             if buf is None:
                 cap = len(self.chains[r][s_]) if self.sec is not None else int(self.n[r])
-                buf = self.dsorted[key] = [np.empty(cap), 0]
+                if vw is not None:                                 # a view of the padded row (+inf beyond n)
+                    buf = self.dsorted[key] = [vw["D"][r * vw["S"] + s_, :cap], 0]
+                else:
+                    buf = self.dsorted[key] = [np.empty(cap), 0]
             a, n_ = buf
             v = self.thd_obs_flat[gi]
             if n_ == 0 or v >= a[n_ - 1]:
@@ -1110,10 +1145,81 @@ class FrameState:
                 a[pos + 1:n_ + 1] = a[pos:n_].copy()
                 a[pos] = v
             buf[1] = n_ + 1
+            if vw is not None:
+                vw["nd"][r * vw["S"] + s_] = n_ + 1
 
     def _dsorted(self, key) -> np.ndarray | None:
         buf = self.dsorted.get(key)
         return None if buf is None else buf[0][:buf[1]]
+
+    def _vw_ready(self) -> dict:
+        """VEC_WINDOWS (2026-12-22): per (laser, sector chain) - one chain per laser without sectors - the chain's
+        nominal azimuths and its sorted decoded azimuths in padded rows (+inf beyond the valid entries); the dsorted
+        buffers become views of the decoded rows (ones made before are copied in). The whole rows' nominal azimuths for
+        row_key "nominal". ok: every chain's and row's nominal azimuths are sorted (else the loop is used, as its
+        searchsorted on an unsorted array is not reproduced)."""
+        if self._vw is not None:
+            return self._vw
+        S = self.S if self.sec is not None else 1
+        chs = [[self.chains[k][s_] for s_ in range(S)] if self.sec is not None else [np.arange(int(self.n[k]))]
+               for k in range(self.K)]
+        L = max([len(c) for ch in chs for c in ch] + [1])
+        C = self.K * S
+        nom = np.full((C, L), np.inf)
+        ln = np.zeros(C, dtype=np.int64)
+        ok = True
+        for k in range(self.K):
+            for s_ in range(S):
+                c = chs[k][s_]
+                j = k * S + s_
+                ln[j] = len(c)
+                if len(c):
+                    v = self.nom[k][c]
+                    nom[j, :len(c)] = v
+                    ok = ok and bool(np.all(v[1:] >= v[:-1]))
+        nmax = max(int(self.n.max()) if self.K else 1, 1)
+        rown = np.full((self.K, nmax), np.inf)
+        for k in range(self.K):
+            v = self.nom[k]
+            rown[k, :len(v)] = v
+            ok = ok and bool(np.all(v[1:] >= v[:-1]))
+        D = np.full((C, L), np.inf)
+        nd = np.zeros(C, dtype=np.int64)
+        for (r, s_), buf in self.dsorted.items():
+            j = r * S + s_
+            a_, n_ = buf
+            D[j, :n_] = a_[:n_]
+            nd[j] = n_
+            buf[0] = D[j, :len(a_)]
+        self._vw = dict(S=S, nom=nom, len=ln, rownom=rown, rowlen=self.n.astype(np.int64), D=D, nd=nd, ok=ok)
+        return self._vw
+
+    def dec_c0_vec(self, rr: np.ndarray, ev: np.ndarray, tsec: np.ndarray | None) -> np.ndarray:
+        """dec_c0 for targets in many rows at once (rr per target): the same counts by bsearch_rows on the padded
+        arrays - the decoded azimuths below ev, and the undecoded suffix's nominal azimuths below ev - corr (a sorted
+        chain's suffix count is max(0, count in the chain - decoded))."""
+        vw = self._vw_ready()
+        S = vw["S"]
+        if self.sec is None:
+            j = rr
+            p = self.dec[rr]
+            last = p - 1
+        else:
+            j = rr * S + tsec
+            p = self.ptr[rr, tsec]
+            last = self.ch_pad[rr, tsec, np.maximum(p - 1, 0)]
+        g = self.off[rr] + np.maximum(last, 0)
+        corr = np.where(p > 0, self.thd_obs_flat[g] - self.nom_flat[g], 0.0)
+        nd = bsearch_rows(vw["D"], j, ev, vw["nd"])
+        ns = bsearch_rows(vw["nom"], j, ev - corr, vw["len"])
+        rank = nd + np.maximum(ns - p, 0)
+        if self.sec is None:
+            return rank
+        Lc = vw["len"][j]
+        top = np.maximum(Lc - 1, 0)
+        out = np.where(rank < Lc, self.ch_pad[rr, tsec, np.minimum(rank, top)], self.ch_pad[rr, tsec, top] + 1)
+        out[Lc == 0] = 0
+        return out
 
     def dec_c0(self, rr: int, ev: np.ndarray, tsec: np.ndarray | None) -> np.ndarray:
         """HB-170: the window's index in row rr for targets at estimated azimuths ev - the number of the row's returns
@@ -1168,12 +1274,23 @@ class FrameState:
         if self.row_key == "decoded" and self.sec is not None:
             assert ti is not None, "windows: row_key decoded with sectors needs the targets' indices"
             tsec = self.sec_flat[self.off[tk[valid]] + ti[valid]]
-        for rr in np.unique(rv):
-            sel = rv == rr
+        vec = VEC_WINDOWS != "0" and self._vw_ready()["ok"]
+        if vec:
+            vw = self._vw
             if self.row_key == "decoded":
-                c0[sel] = self.dec_c0(int(rr), ev[sel], None if tsec is None else tsec[sel])
+                c0 = self.dec_c0_vec(rv, ev, tsec)
             else:
-                c0[sel] = np.searchsorted(self.nom[rr], ev[sel])
+                c0 = bsearch_rows(vw["rownom"], rv, ev, vw["rowlen"])
+        if not vec or VEC_WINDOWS == "check":
+            c0v, c0 = c0, np.zeros(len(rv), dtype=np.int64)
+            for rr in np.unique(rv):
+                sel = rv == rr
+                if self.row_key == "decoded":
+                    c0[sel] = self.dec_c0(int(rr), ev[sel], None if tsec is None else tsec[sel])
+                else:
+                    c0[sel] = np.searchsorted(self.nom[rr], ev[sel])
+            if vec:
+                assert np.array_equal(c0v, c0), "VEC_WINDOWS check: the vectorised window index differs"
         lo[valid] = np.maximum(0, c0 - WIN)
         hi[valid] = np.minimum(self.n[rv], c0 + self.lead)
         return valid, np.where(valid, r, 0), lo, hi
