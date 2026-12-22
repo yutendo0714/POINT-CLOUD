@@ -38,25 +38,28 @@ def test_bsearch_rows_is_searchsorted():
 
 
 def _model(run):
-    from train_lattice import load_config, make_model
+    from train_lattice import load_config, load_fb_base, make_model
     cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
     model, kw = make_model(cfg["model"])
     ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
     if not ck.exists():
         pytest.skip(f"{run} checkpoint missing")
     model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
-    return model.eval(), kw
+    fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    return model.eval(), kw, fb
 
 
-@pytest.mark.parametrize("run,posq", [("EXP-0258", 16.0), ("EXP-0260", 64.0)])
+# the three placements: decoded azimuths with sector chains (0258 / 0260, tiled), decoded azimuths without sectors
+# (0257 / 0259, untiled), nominal azimuths (0206)
+@pytest.mark.parametrize("run,posq", [("EXP-0258", 16.0), ("EXP-0260", 64.0), ("EXP-0257", 4.0), ("EXP-0259", 32.0),
+                                      ("EXP-0206", 8.0)])
 def test_streams_identical(run, posq):
     from pcc.lattice import codec
     from pcc.lattice.data import collate
     from pcc.lattice.model import OFF_MM
     from train_lattice import frames_for
 
-    model, kw = _model(run)
-    assert kw.get("row_key") == "decoded" and kw.get("sectors")
+    model, kw, fb = _model(run)
     b = collate([frames_for([F], kw)[0]])
     pv = None
     if kw.get("temporal"):
@@ -66,12 +69,12 @@ def test_streams_identical(run, posq):
     old = codec.VEC_WINDOWS
     try:
         codec.VEC_WINDOWS = "0"
-        s0, _ = codec.encode(model, kw, b, posq, lead=6)
+        s0, _ = codec.encode(model, kw, b, posq, fb, lead=6)
         codec.VEC_WINDOWS = "check"                                # asserts the same index on every call
-        s1, _ = codec.encode(model, kw, b, posq, lead=6)
-        vox, _ = codec.decode(model, kw, s1, prev_vox=pv, lead=6)
+        s1, _ = codec.encode(model, kw, b, posq, fb, lead=6)
+        vox, _ = codec.decode(model, kw, s1, fb, prev_vox=pv, lead=6)
         codec.VEC_WINDOWS = "1"
-        s2, _ = codec.encode(model, kw, b, posq, lead=6)
+        s2, _ = codec.encode(model, kw, b, posq, fb, lead=6)
     finally:
         codec.VEC_WINDOWS = old
     assert s0 == s1 == s2
