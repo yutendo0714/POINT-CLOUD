@@ -72,6 +72,10 @@ def main():
                     help="2026-12-22: a check on dev frames instead of the test table: laser_split_sectors' choice file "
                          "({file: {'<posq>_16': {'Ls': [...]}}}); every listed (frame, rate) as a 16-sector hybrid, all decoded")
     ap.add_argument("--dev-limit", type=int, default=0, help="with --dev-choice: the first N frames")
+    ap.add_argument("--dev-stride", type=int, default=1,
+                    help="2026-12-23: with --dev-choice, every k-th listed frame (sorted), before --dev-limit")
+    ap.add_argument("--dev-decode", type=int, default=1,
+                    help="2026-12-23: with --dev-choice, decode every k-th of those frames (1: all, 0: none - bytes only)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     from final_tables import key
@@ -93,11 +97,11 @@ def main():
     coder, wrap, _ = octree_coder(a.octree, 512.0, a.prev)
     if a.dev_choice:                                     # a dev check: the listed frames' hybrid rows only
         dc = json.loads((ROOT / a.dev_choice).read_text())
-        files = sorted(dc)[: a.dev_limit or None]
+        files = sorted(dc)[:: a.dev_stride][: a.dev_limit or None]
         choice = {f"{q:g}": {key(f): (dict(kind="hyb16", Ls=dc[f][f"{q:g}_16"]["Ls"], est_bpp=None)
                                        if f"{q:g}_16" in dc[f] else dict(kind="skip", est_bpp=None)) for f in files}
                   for q in a.posq}
-        a.decode_every = 1
+        a.decode_every = a.dev_decode
     else:
         choice = json.loads((ROOT / a.choice).read_text())[a.run][a.dataset]
         files = [str(f) for f in lidar.semantickitti_files(ROOT / "data/semantickitti", lidar.KITTI_TEST, 10)
@@ -124,7 +128,7 @@ def main():
             kind = c["kind"]
             if kind == "skip":
                 continue
-            dec = i % a.decode_every == 0 or only is not None
+            dec = (a.decode_every > 0 and i % a.decode_every == 0) or only is not None
             if b is None:
                 b = collate([LatticeFrames([f], temporal=inter_cfg, h_off=float(kw.get("h_off", 0.0)))[0]])
                 xyz, laser = b["p"].numpy(), b["laser"].numpy()

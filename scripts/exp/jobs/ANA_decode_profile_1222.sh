@@ -10,9 +10,11 @@ cd /workspace/POINT-CLOUD
 source env/activate.sh
 export OMP_NUM_THREADS=1
 # (22:40) and for the short GPU checks of my chain pcc-ana-chain0280 (its flag file; its fine-tunings wait for this job)
+# (12-23 0:30) and for my pcc-ana-hyb2dev, which stops by itself when the queue's EXP-0266 ends
 while tmux has-session -t '=pcc-exp-0267' 2>/dev/null || tmux has-session -t '=pcc-ana-verify1222' 2>/dev/null \
   || tmux has-session -t '=pcc-ana-f4dev' 2>/dev/null \
-  || { tmux has-session -t '=pcc-ana-chain0280' 2>/dev/null && [ ! -f outputs/runs/ANA-0029/chain0280_short_done.flag ]; }; do
+  || { tmux has-session -t '=pcc-ana-chain0280' 2>/dev/null && [ ! -f outputs/runs/ANA-0029/chain0280_short_done.flag ]; } \
+  || tmux has-session -t '=pcc-ana-hyb2dev' 2>/dev/null; do
   sleep 60; done
 date
 KW='{"lat_edge":true,"hdr_table":"kitti_hdl64_h026"}'
