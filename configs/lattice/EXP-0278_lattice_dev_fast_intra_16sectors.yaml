@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0255_lattice_dev_fast_intra_msg_hoff.yaml
+exp_id: EXP-0278
+description: "HB-217 (2026-12-22): EXP-0255 with 16 azimuth sectors (16 sectors x 8 bands) - twice the chain cuts (sector heads), all else as 0255 (same seed, data order, budget). With 0276-0279 it tests by intervention that the previous scan makes up for cut vertical edges but hardly for cut chains (ANA-0026 4.3)."
+tags: [HB-217, lattice, tiles, intra, dev-protocol]
+model:
+  sectors: 16

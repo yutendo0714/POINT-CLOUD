@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0256_lattice_dev_fast_inter_msg_hoff.yaml
+exp_id: EXP-0277
+description: "HB-217 (2026-12-22): EXP-0256 with 16 laser bands of 4 (8 sectors x 16 bands) - twice the vertical cuts (band heads), all else as 0256 (same seed, data order, budget). With 0276-0279 it tests by intervention that the previous scan makes up for cut vertical edges but hardly for cut chains (ANA-0026 4.3: ~70% of the recovered tile loss at band heads, sector heads ~4%)."
+tags: [HB-217, lattice, tiles, inter, dev-protocol]
+model:
+  bands: [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60]
