@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0256_lattice_dev_fast_inter_msg_hoff.yaml
+exp_id: EXP-0288
+description: "HB-221 (2026-12-23): EXP-0256 (F4's tiled inter dev form: 8 sectors x 8 bands + the previous scan, messages, emitter offsets) trained with split: ray - the same names as the real codec's lat_canon 2 (a voxel the predicted ray crosses is carried by its own segment with lateral 0, the others by the centre's projection). The inter counterpart of EXP-0287; runs only if EXP-0287 is adopted (its doc). Same seed, data order and budget as 0256; compared on dev real bytes with lat_canon 2 (0256 vs 0288)."
+tags: [HB-221, HB-145, lattice, split, canonical-code, dev-protocol, tiles, inter]
+model:
+  split: ray
