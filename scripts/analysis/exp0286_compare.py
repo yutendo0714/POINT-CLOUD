@@ -32,6 +32,7 @@ def main():
     ap.add_argument("--variant", default="B", help="B (lat_canon 1) or C (lat_canon 2, added 2026-12-23 19:45); "
                                                    "IC with --ref IA: the inter form 0256")
     ap.add_argument("--ref", default="A")
+    ap.add_argument("--frames", type=int, default=6, help="frames per rate of a complete comparison (nuScenes: 8)")
     ap.add_argument("--ref-dir", default=None, help="the reference rows' directory (default --dir), e.g. EXP-0287 "
                                                     "against EXP-0286's form C")
     a = ap.parse_args()
@@ -65,7 +66,7 @@ def main():
     dec = [B[k].get("lossless") for k in keys if B[k].get("lossless") is not None]
     print(f"geometric mean over {len(rates)} rates: {gm:+.3f}%; B lower on {lower} / {n} frame-rate pairs; "
           f"decoded B streams lossless: {sum(bool(x) for x in dec)} / {len(dec)}")
-    full = len(rates) == 5 and n == 30
+    full = len(rates) == 5 and n == 5 * a.frames
     if not full:
         verdict = "partial (not read)"
     elif gm <= -0.3 and lower >= 0.8 * n and dec and all(dec):
