@@ -14,7 +14,15 @@ analysis fixed in docs/experiments/EXP-0269-0274_temporal_sparsity.md before the
 The reading (also fixed before): support = Delta >= +1.0 point, Delta > 0 in at least 6 of the 8 blocks and the same
 direction on the same points; negative = Delta <= +0.3; in between otherwise (or opposite directions).
 
+(2026-12-23, after the 2 x 2's result "in between") the 16-laser point, EXP-0285 (0251 + 0269's time edges): the same
+tool with --keep 4 and the sparse pair in --intra32 / --inter32 (the "32" keys then mean the sparse side, 64 / keep
+lasers; "keep" is written to the output); the 64-laser side restricted to laser % 4 == 0. Its reading, fixed before its
+result in the EXP-0269-0274 doc: support = Delta >= +2.0 (the 32-laser +0.66 scaled with the spacing to 1.42 deg),
+>= 6 of 8 blocks and the same direction on the same points; negative = Delta <= +1.0 (--support 2.0 --negative 1.0).
+
   python scripts/analysis/temporal_sparsity_2x2.py
+  python scripts/analysis/temporal_sparsity_2x2.py --keep 4 --intra32 EXP-0251 --inter32 EXP-0285 --support 2.0 \
+      --negative 1.0 --same --device cuda --out outputs/runs/ANA-HB209/sparsity_k4.json
   nice -n 19 env OMP_NUM_THREADS=4 python scripts/analysis/temporal_sparsity_2x2.py --same --stride 4 --device cuda \
       --out outputs/runs/ANA-HB209/sparsity_2x2.json
 """
@@ -64,24 +72,24 @@ def speed_of(path: str) -> float:
 
 
 def same_points(a, files: list[str]) -> dict:
-    """Per-point bits of the four runs on the kept lasers' points (64-laser runs restricted to laser % 2 == 0)."""
+    """Per-point bits of the four runs on the kept lasers' points (64-laser runs restricted to laser % keep == 0)."""
     from inter_gain_by_kind import load_run, point_bits
     from pcc.lattice.data import collate
     from train_lattice import frames_for
     runs = {n: load_run(r, a.device) for n, r in
             (("intra64", a.intra64), ("inter64", a.inter64), ("intra32", a.intra32), ("inter32", a.inter32))}
     if a.smoke_keep:                         # smoke tests only: 64-laser stand-ins run on every 2nd laser
-        runs = {n: (v[0], dict(v[1], laser_keep=2), v[2]) if n.endswith("32") else v for n, v in runs.items()}
+        runs = {n: (v[0], dict(v[1], laser_keep=a.keep), v[2]) if n.endswith("32") else v for n, v in runs.items()}
     ds = {n: frames_for(files, v[1]) for n, v in runs.items()}
     keep = {n: int(v[1].get("laser_keep", 1)) for n, v in runs.items()}
     assert keep["intra64"] == keep["inter64"] == 1, keep
-    assert keep["intra32"] == keep["inter32"] == 2, keep
+    assert keep["intra32"] == keep["inter32"] == a.keep, keep
     acc = {f"{q:g}": {n: [] for n in runs} for q in a.posq}
     kinds, speeds = [], []
     with torch.no_grad():
         for i, f in enumerate(files):
             b = {n: collate([ds[n][i]]) for n in runs}
-            sel = (b["intra64"]["laser"].numpy() % 2 == 0) if keep["intra64"] == 1 else np.ones(len(b["intra64"]["p"]), bool)
+            sel = (b["intra64"]["laser"].numpy() % a.keep == 0) if keep["intra64"] == 1 else np.ones(len(b["intra64"]["p"]), bool)
             p32 = b["intra32"]["p"].numpy()
             # the same points in the same order: the 64-laser frame's kept lasers = the 32-laser frame
             assert np.array_equal(b["intra64"]["p"].numpy()[sel], p32), f"{f}: the kept points differ"
@@ -128,6 +136,9 @@ def main():
     ap.add_argument("--inter64", default="EXP-0274")
     ap.add_argument("--intra32", default="EXP-0250")
     ap.add_argument("--inter32", default="EXP-0269")
+    ap.add_argument("--keep", type=int, default=2, help="the sparse pair's laser_keep (2: 32 lasers, 4: 16)")
+    ap.add_argument("--support", type=float, default=1.0, help="the reading's support threshold on Delta (points)")
+    ap.add_argument("--negative", type=float, default=0.3, help="the reading's negative threshold on Delta (points)")
     ap.add_argument("--blocks", type=int, default=8)
     ap.add_argument("--same", action="store_true", help="step 2 (and 4): per-point bits on the kept lasers' points")
     ap.add_argument("--stride", type=int, default=1, help="--same: every n-th of the 408 dev frames")
@@ -138,7 +149,10 @@ def main():
                     help="smoke tests before the 32-laser runs exist: the 32-laser stand-ins read every 2nd laser")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
-    out = dict(runs=dict(intra64=a.intra64, inter64=a.inter64, intra32=a.intra32, inter32=a.inter32))
+    out = dict(runs=dict(intra64=a.intra64, inter64=a.inter64, intra32=a.intra32, inter32=a.inter32), keep=a.keep,
+               thresholds=dict(support=a.support, negative=a.negative))
+    if a.keep != 2:
+        print(f"(the \"32\" labels below are the sparse pair: {64 // a.keep} lasers, laser_keep {a.keep})")
     try:
         pf = {n: per_frame(r) for n, r in out["runs"].items()}
     except FileNotFoundError as e:
@@ -184,9 +198,9 @@ def main():
     if pf is not None:
         d = out["delta"]
         same_ok = None if "same" not in out else (np.sign(out["same"]["delta_same"]) == np.sign(d))
-        if d >= 1.0 and out["blocks_positive"] >= 6 and same_ok is not False:
+        if d >= a.support and out["blocks_positive"] >= 6 and same_ok is not False:
             verdict = "support" + ("" if same_ok else " (pending the same-point check)")
-        elif d <= 0.3:
+        elif d <= a.negative:
             verdict = "negative"
         else:
             verdict = "in between"

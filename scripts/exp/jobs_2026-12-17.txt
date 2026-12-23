@@ -138,6 +138,10 @@ EXP-0279 lattice configs/lattice/EXP-0279_lattice_dev_fast_inter_16sectors.yaml
 # 2026-12-18 22h: ANA-REAL1219 runs outside the queue (session pcc-ana-real1219; the 8 GB rule would hold it until the trainings end)
 # ANA-REAL1219 cmd scripts/exp/jobs/ANA_real_tables_1219.sh
 EXP-0251 lattice configs/lattice/EXP-0251_lattice_dev_16lasers.yaml
+# 2026-12-23 17h: HB-209 third point (the 2 x 2 read "in between": Delta +0.66): the 16-laser inter run, 0251 + the
+# same time edges as 0269 / 0274; its reading is fixed before its result in docs/experiments/EXP-0269-0274 (CPU 3 steps ok)
+EXP-0285 lattice configs/lattice/EXP-0285_lattice_dev_16lasers_inter.yaml
+ANA-HB209-k4-lat cmd scripts/exp/jobs/ANA_hb209_k4.sh
 # 2026-12-19 12:05: HB-189 (bottom-first laser order, 0238 + laser_flip). The first pass calibrated by 0238's bits
 # gives -0.26 / -0.41% (q16 / q64), and that mapping overstates measured row effects ~3x (band loss, chain-only
 # control 0218): about -0.1% expected, so it runs after the finals and the controls, not before 0239 / 0240

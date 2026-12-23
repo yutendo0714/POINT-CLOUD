@@ -1,0 +1,8 @@
+base: configs/lattice/EXP-0251_lattice_dev_16lasers.yaml
+exp_id: EXP-0285
+description: "HB-209's third point (2026-12-23, after the 2 x 2's result 'in between': Delta = G32 - G64 = +0.66 points, +0.49 on the same points, 8 of 8 blocks > 0; docs/experiments/EXP-0269-0274_temporal_sparsity.md): EXP-0251 (0238 on every fourth laser: 16 of 64, 1.42 deg spacing, near the 1.33 deg of nuScenes's HDL-32E) with the same time edges as EXP-0269 / 0274 - the previous scan's same (kept) lasers as 12 temporal slots (4 on the target's laser and on the cones above / below) and the previous scan as its occupied-voxel set (prev_dedup); ground-truth poses on dev. Same seed, data order and budget as 0251 / 0238; with 0238 / 0274 (64) and 0250 / 0269 (32) it makes the inter gain G a curve over 64 / 32 / 16 lasers. Analysis (not a selection); its reading is fixed before its result in the EXP-0269-0274 doc."
+tags: [HB-209, HB-163, lattice, sparsity, temporal, inter, dev-protocol]
+model:
+  temporal: 4
+  temporal_rows: [-1, 0, 1]
+  prev_dedup: true

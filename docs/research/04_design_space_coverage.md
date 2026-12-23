@@ -151,7 +151,7 @@ ELiC だけを土台にすると、階層的な占有の予測という枠に縛
 | 項目 | 現状 |
 |---|---|
 | データセット | SemanticKITTI のみ。Ford は MPEG 経由で未入手、nuScenes は要登録 |
-| センサの疎さ | リングの間引き（KITTI-32 / 16）の準備済み（`src/pcc/data/rings.py`）、未実行 |
+| センサの疎さ | KITTI の 1 本おき（32 本）で、フレーム内（0250、G-PCC 比 −40.1%、64 本は −38.0%）とフレーム間（0269、時間の辺の得 4.59%、64 本は 3.93%）を測った（2026-12-23、[EXP-0269-0274](../experiments/EXP-0269-0274_temporal_sparsity.md)）。16 本（0251 / 0285）はキュー |
 | 比較対象 | ELiC（再学習と公式重み）、SparsePCGC（公式重み）、G-PCC（v23 の 2 つの設定、v14。論文の v30 との差は [ANA-0004](../analysis/ANA-0004_gpcc_anchor.md)）。論文の図から、RENO / TopNet / Unicorn / ELiC-Large の bpp |
 | 実符号化・復号可能性 | 確認済み（EXP-0011） |
 
