@@ -41,11 +41,16 @@
 - 同じ A と C を 0256（タイルのフレーム間、前のスキャンは GT の姿勢）で、同じ 6 フレーム × 5 率。C は各率の最初のフレームを復号。往復のテスト（`test_roundtrip_inter_canon`、選び直しなし・あり）は通った。
 - 基準はフレーム内の C と同じ（幾何平均 −0.3% 以下・30 組の 8 割・可逆で採る、−0.1% より大きければ採らない）。フレーム内と別に判定し、フレーム間の構成（F3 / F4）に入れるかはこちらで決める。
 
+## 追加: nuScenes（2026-12-23 20 時、結果の前に決めた）
+- 最後の nuScenes の構成（0243、フレーム間、`lat_edge`・`nusc_hdl32`・前の走査の返りのマスク）で、A と C を val の 8 キーフレーム（200 おき）× 5 率。val は nuScenes の dev（ADR-0016）。C は各率の最初のフレームを復号。
+- 基準は KITTI の C と同じ（幾何平均 −0.3% 以下・組の 8 割・可逆で採る、−0.1% より大きければ採らない）。nuScenes の表に入れるかはこちらで決める。
+
 ## 実行コマンド
 ```bash
 bash scripts/exp/jobs/EXP_0286_canon_real.sh      # A と B: 3 つのセッション pcc-ana-canonreal{1,2,3}
 bash scripts/exp/jobs/EXP_0286_canonC_real.sh     # C: pcc-ana-canonC{1,2,3}
 bash scripts/exp/jobs/EXP_0286_inter_real.sh      # フレーム間の A と C（0256）: pcc-ana-canonI{1,2,3}
+bash scripts/exp/jobs/EXP_0286_nusc_real.sh       # nuScenes の A と C（0243、val）: pcc-ana-canonN{1,2}
 python scripts/analysis/exp0286_compare.py --variant B      # / --variant C
 ```
 
