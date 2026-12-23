@@ -762,6 +762,47 @@ def test_roundtrip_free_final_features(posq):
 
 
 @pytest.mark.skipif(not NUSC.exists(), reason="nuScenes not available")
+@pytest.mark.parametrize("free", [False, True])
+def test_roundtrip_nuscenes_canon(free, run="EXP-0243", posq=16.0):
+    """HB-221 (2026-12-23): mode 2 (ray first) on the nuScenes stream (LATN, mirrored scan, the previous sweep) with
+    the final nuScenes model: every return to its voxel in order (plain), the same voxel set (with moves)."""
+    from pcc.data import nuscenes
+    from pcc.lattice import codec
+    from pcc.lattice.data import collate
+    from pcc.lattice.data_nuscenes import NuScenesLatticeFrames
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, load_fb_base, make_model
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    kw = dict(kw, lat_edge=True, lat_canon=2)
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
+    f = nuscenes.split_files(ROOT / "data/nuscenes", "val", True, 500)[1]
+    ds = NuScenesLatticeFrames([f], temporal=True)
+    if len(ds) == 0:
+        pytest.skip("no nuScenes sensor cache")
+    b = collate([ds[0]])
+    pv = np.round((b["pp"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    keep = (b["laser"] >= 20) & (b["laser"] < 26) & (b["u"] < 160)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    b["laser"] = b["laser"] - 20
+    stream, st = codec.encode(model, kw, b, posq, fb, free=free)
+    assert stream[:4] == b"LATN" and st.get("canon_miss", -1) == 0
+    vox, _ = codec.decode(model, kw, stream, fb, prev_vox=pv)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    if free:
+        vu, vo = np.unique(vin, axis=0), np.unique(vox, axis=0)
+        assert vo.shape == vu.shape and (vo == vu).all()
+    else:
+        assert vox.shape == vin.shape and (vox == vin).all()
+
+
+@pytest.mark.skipif(not NUSC.exists(), reason="nuScenes not available")
 @pytest.mark.parametrize("posq", [64.0, 8.0])
 def test_roundtrip_nuscenes_inter(posq):
     """HB-154 (2026-12-18): the nuScenes stream (LATN) with the previous sweep - its points mirrored, the ego-pose
