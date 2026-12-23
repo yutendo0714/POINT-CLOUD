@@ -39,7 +39,7 @@ ORIG = codec.choose_symbols
 ACC: dict[str, dict[str, list]] = {}
 
 
-def canon_mass(model, mix, z, o_f, d_f, lat_base, s_f, ne, posq, win: float = 8.0, K: int = 2):
+def canon_mass(model, mix, z, o_f, d_f, lat_base, s_f, ne, posq, win: float = 8.0, K: int = 2, vt_ray=None):
     of, df = o_f[ne], d_f[ne]
     w = win * posq / 1000.0
     lo = (s_f[ne] - w).clamp(min=S0)
@@ -83,18 +83,39 @@ def canon_mass(model, mix, z, o_f, d_f, lat_base, s_f, ne, posq, win: float = 8.
     inner = (dv.abs().max(1).values <= 1)
     non1 = (pjf * ((~canon) & inner[None]).double()).sum(1).reshape(B, C)
     W1 = (ps * non1).sum(1)
-    return W.numpy(), W1.numpy(), ps.sum(1).numpy(), float(canon[:, (dv == 0).all(1)].float().mean())
+    # v2 (2026-12-23 18h): the true segment (the candidate whose ray voxel is the sent one) - stage 2 alone saves
+    # -log2 Z(s*) with Z(s) = 1 - non(s); stage 1 on the top-M segments by mass only: -log2(1 - W_M), plus -log2 Z(s*)
+    # when s* is outside them
+    is_t = (r == vt_ray[:, None, :]).all(2) & valid if vt_ray is not None else None
+    extra = {}
+    if is_t is not None:
+        has = is_t.any(1)
+        jt = is_t.to(torch.int64).argmax(1)
+        z_t = 1.0 - non.gather(1, jt[:, None])[:, 0]
+        g2 = torch.where(has, -torch.log2(z_t.clamp_min(1e-12)), torch.zeros_like(z_t))
+        extra["g2"] = g2.numpy()
+        order = torch.argsort(ps, 1, descending=True)
+        for M in (1, 2, 4):
+            top = torch.zeros_like(ps, dtype=torch.bool).scatter_(1, order[:, :M], True)
+            WM = (ps * non * top.double()).sum(1)
+            in_top = top.gather(1, jt[:, None])[:, 0]
+            gm = -torch.log2((1 - WM).clamp_min(1e-12)) + torch.where(in_top, torch.zeros_like(g2), g2)
+            extra[f"g_top{M}"] = torch.where(has, gm, torch.zeros_like(gm)).numpy()
+        extra["has_true"] = has.numpy()
+    return W.numpy(), W1.numpy(), ps.sum(1).numpy(), float(canon[:, (dv == 0).all(1)].float().mean()), extra
 
 
 def wrapper(model, fs, mix, z, o_f, d_f, lat_base, s_f, vt_true, vp_t, mid_true, ne, posq, lat_state,
             win: float = 8.0, mdl=None):
     if len(ne):
-        W, W1, cover, c0 = canon_mass(model, mix, z, o_f, d_f, lat_base, s_f, ne, posq, win)
+        W, W1, cover, c0, ex = canon_mass(model, mix, z, o_f, d_f, lat_base, s_f, ne, posq, win, vt_ray=vp_t[ne])
         a = ACC.setdefault(f"{float(posq)}", {"W": [], "W1": [], "cover": [], "dv0_canon": []})
         a["W"].append(W)
         a["W1"].append(W1)
         a["cover"].append(cover)
         a["dv0_canon"].append(c0)
+        for k, v in ex.items():
+            a.setdefault(k, []).append(v)
     return ORIG(model, fs, mix, z, o_f, d_f, lat_base, s_f, vt_true, vp_t, mid_true, ne, posq, lat_state,
                 win=win, mdl=mdl)
 
@@ -115,7 +136,14 @@ def main():
         W, W1, cov = (np.concatenate(d[k]) for k in ("W", "W1", "cover"))
         W, W1 = np.clip(W, 0, 1 - 1e-12), np.clip(W1, 0, 1 - 1e-12)
         g, g1 = -np.log2(1 - W), -np.log2(1 - W1)
-        out[q] = dict(returns=int(len(W)), gain_bpp_k2=float(g.mean()), gain_bpp_k1=float(g1.mean()),
+        ext = {k: float(np.concatenate(d[k]).mean()) for k in ("g2", "g_top1", "g_top2", "g_top4") if k in d}
+        if "has_true" in d:
+            ext["has_true"] = float(np.concatenate(d["has_true"]).mean())
+        print(f"   stage 2 alone {ext.get('g2', float('nan')):.4f}, stage 1 on the top 1 / 2 / 4 segments "
+              f"{ext.get('g_top1', float('nan')):.4f} / {ext.get('g_top2', float('nan')):.4f} / "
+              f"{ext.get('g_top4', float('nan')):.4f} bit/return (true segment among the candidates "
+              f"{ext.get('has_true', float('nan')):.3f})", flush=True)
+        out[q] = dict(returns=int(len(W)), gain_bpp_k2=float(g.mean()), gain_bpp_k1=float(g1.mean()), **ext,
                       W_mean=float(W.mean()), W_q=[float(x) for x in np.quantile(W, [0.5, 0.9, 0.99])],
                       window_mass_mean=float(cov.mean()), dv0_canonical=float(np.mean(d["dv0_canon"])))
         print(f"posQ {q}: {len(W)} returns; W mean {W.mean():.4f} (q50 / q90 / q99 {np.quantile(W, 0.5):.4f} / "

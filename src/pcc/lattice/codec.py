@@ -778,8 +778,12 @@ class LatState:
     15 classes cover -7..7; the escape used to get only the CDF floor (~16 bits) and the magnitude 4 bits per hex digit
     + 4, which put the real lateral cost 0.2-2.7% above the estimate on the test frames (EXP-0167)."""
 
-    def __init__(self, edge: bool = False):
+    def __init__(self, edge: bool = False, canon: bool = False):
         self.esc = np.array([[1, 64]] * 3, dtype=np.int64)        # per axis [escapes, symbols] (prior ~1.6%)
+        # HB-221 (2026-12-23): renormalise the lateral classes over the canonical codes (see code_lateral); needs edge
+        self.canon = bool(canon)
+        assert not self.canon or edge, "lat_canon needs lat_edge"
+        self.canon_miss = 0                                        # encoder: true codes the mask calls non-canonical
         self.mag = np.ones((3, 16), dtype=np.int64)                # per axis, min(|v| - 8, 15)
         # HB-176 (2026-12-18): "edge" mode - the model's 15 classes as trained (corrections clamped to +-7: an edge class
         # means |v| >= 7 that way), then at an edge a flag "beyond 7" with an adaptive probability per axis, then the
@@ -808,16 +812,75 @@ class LatState:
             self.esc[a] = np.maximum(self.esc[a] // 2, 1)
 
 
-def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None, st_lat: LatState | None = None) -> torch.Tensor:
+def canon_mask(o: torch.Tensor, d: torch.Tensor, vp: torch.Tensor, posq: float) -> torch.Tensor:
+    """HB-221 (2026-12-23): (B, 3, 3, 3) bool - is (ray voxel vp, lateral dv) for dv in {-1, 0, 1}^3 (axis order x, y, z
+    = the lateral axes) the canonical code of its voxel v = vp + dv? Canonical (HB-145, split: center, as
+    build_context): the ray voxel at the projection of v's centre on the ray. Encoder and decoder compute it from the
+    decoded ray voxel, so it decodes."""
+    ks = torch.tensor([-1.0, 0.0, 1.0], dtype=torch.float64)
+    dv = torch.stack(torch.meshgrid(ks, ks, ks, indexing="ij"), -1).reshape(27, 3)
+    o, d, vp = o.double(), d.double(), vp.double()
+    v = vp[:, None, :] + dv[None]                                                  # (B, 27, 3)
+    cen = (v * posq - OFF_MM) / 1000.0
+    s = ((cen - o[:, None, :]) * d[:, None, :]).sum(-1)                            # (B, 27)
+    r = torch.round(((o[:, None, :] + s[..., None] * d[:, None, :]) * 1000.0 + OFF_MM) / posq)
+    return (r == vp[:, None, :]).all(-1).reshape(-1, 3, 3, 3)
+
+
+def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None, st_lat: LatState | None = None,
+                 canon: tuple | None = None) -> torch.Tensor:
     """Lateral correction (B, 3) int64, axes in turn; symbol 15 = escape (|value| > 7) then sign and magnitude. With
     st_lat (the real codec since 2026-12-10) the escape has an adaptive probability (the model's 15 classes are scaled by
     1 - p_esc) and the magnitude an adaptive 16-ary distribution (min(|v| - 8, 15), then the rest in hex digits)."""
     B = z.shape[0]
     hz = model.lat_trunk(torch.cat([z, lat_f.float()], 1))
     cls_list, out = [], torch.zeros(B, 3, dtype=torch.int64)
+    cn = None
+    if canon is not None and st_lat is not None and st_lat.canon and B > 0:
+        # HB-221: q(c0, c1, c2) = p(c0, c1, c2) x [the code is canonical] for the 27 codes with |dv| <= 1 (the rest
+        # unchanged), coded axis by axis with its marginals: the heads of axes 1 / 2 for the 3 / 9 prefixes in -1..1
+        cm = canon_mask(*canon)                                                    # (B, 3, 3, 3)
+        nb = [6, 7, 8]
+        oh = lambda c: F.one_hot(torch.full((B,), c, dtype=torch.int64), 15).to(hz.dtype)   # noqa: E731
+        p1n = torch.stack([torch.exp(F.log_softmax(model.lat_heads[1](torch.cat([hz, oh(c0)], 1)).double(), 1))
+                           for c0 in nb], 1)                                       # (B, 3, 15)
+        p2n = torch.stack([torch.stack([torch.exp(F.log_softmax(model.lat_heads[2](
+            torch.cat([hz, oh(c0), oh(c1)], 1)).double(), 1)) for c1 in nb], 1) for c0 in nb], 1)   # (B, 3, 3, 15)
+        nc = (~cm).double()
+        m1 = (p2n[..., 6:9] * nc).sum(-1)                                          # (B, 3, 3) non-canonical c2 mass
+        m0 = (p1n[..., 6:9] * m1).sum(-1)                                          # (B, 3)
+        cn = (cm, p1n, p2n, m0, m1)
+        if dvox_true is not None:
+            dt = dvox_true
+            inn = (dt.abs() <= 1).all(1)
+            if inn.any():
+                ii = (dt[inn] + 1).to(torch.int64)
+                ok = cm[inn.nonzero().flatten(), ii[:, 0], ii[:, 1], ii[:, 2]]
+                st_lat.canon_miss += int((~ok).sum())
     for a_ in range(3):
         inp = torch.cat([hz] + [F.one_hot(c, 15).to(hz.dtype) for c in cls_list], 1)
         pr = torch.exp(F.log_softmax(model.lat_heads[a_](inp).double(), 1))
+        if cn is not None:
+            cm, p1n, p2n, m0, m1 = cn
+            pr = pr.clone()
+            if a_ == 0:
+                pr[:, 6:9] = pr[:, 6:9] * (1.0 - m0)
+            elif a_ == 1:
+                c0 = cls_list[0]
+                i0 = ((c0 >= 6) & (c0 <= 8)).nonzero().flatten()
+                if len(i0):
+                    k0 = c0[i0] - 6
+                    q = p1n[i0, k0].clone()
+                    q[:, 6:9] = q[:, 6:9] * (1.0 - m1[i0, k0])
+                    pr[i0] = q
+            else:
+                c0, c1 = cls_list
+                i01 = ((c0 >= 6) & (c0 <= 8) & (c1 >= 6) & (c1 <= 8)).nonzero().flatten()
+                if len(i01):
+                    k0, k1 = c0[i01] - 6, c1[i01] - 6
+                    q = p2n[i01, k0, k1].clone()
+                    q[:, 6:9] = q[:, 6:9] * cm[i01, k0, k1].double()
+                    pr[i01] = q
         if st_lat is not None and st_lat.edge:                     # HB-176: the clamped class, then beyond / magnitude
             ct = None if dvox_true is None else dvox_true[:, a_].clamp(-7, 7) + 7
             s = cd.code(cdf_from_probs(pr), ct, "lateral")
@@ -1664,6 +1727,15 @@ def choose_symbols(model, fs: FreeState, mix, z, o_f, d_f, lat_base, s_f, vt_tru
     inf = torch.full_like(lm, float("inf"))
     cost_keep = torch.where(valid & small, -(lm + lp_keep), inf)
     cost_move = torch.where(valid & torch.from_numpy(in_set), -(lm + lp_zero), inf)
+    if lat_state is not None and getattr(lat_state, "canon", False):
+        # HB-221: only canonical codes decode at their price - no other split of the same voxel, and a move only to a
+        # candidate whose own (segment, 0) is canonical (the ray voxel at its centre's projection is itself)
+        is_true = (r == vp_t[ne][:, None, :]).all(2)
+        cost_keep = torch.where(is_true, cost_keep, inf)
+        cen = (r * posq - OFF_MM) / 1000.0
+        sp = ((cen - of[:, None, :]) * df[:, None, :]).sum(-1)
+        rr = torch.round(((of[:, None, :] + sp[..., None] * df[:, None, :]) * 1000.0 + OFF_MM) / posq)
+        cost_move = torch.where((rr == r).all(-1), cost_move, inf)
     vt_key = FreeState.pack(vt.to(torch.int64).numpy())
     # the decisions on NumPy (2026-12-18; the same choices as the loop over torch rows before)
     ar = np.arange(B)
@@ -1879,7 +1951,8 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
     mdl = on_device(model, dev)
     rows = [o for o, _ in kw["rows_above"]]
     hist = 72 if (kw.get("hyp") or kw.get("selfsim")) else HIST
-    lat_state = LatState(edge=bool(kw.get("lat_edge")))         # HB-176: the escape from the model's edge classes
+    lat_state = LatState(edge=bool(kw.get("lat_edge")),         # HB-176: the escape from the model's edge classes
+                         canon=bool(kw.get("lat_canon")))        # HB-221: renormalise over the canonical codes
     ray_state = RayState()
     fs = FreeState(p_true, st.posq) if (free and p_true is not None) else None
     posq = st.posq
@@ -2004,7 +2077,8 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                                    spread[V][:, None]], 1)
                 if len(neV):
                     dv_true = None if vt_true is None else (vt_true[G] - vpV[neV]).to(torch.int64)
-                    dvV[neV] = code_lateral(cd, model, z[G], lat_f[neV], dv_true, lat_state)
+                    dvV[neV] = code_lateral(cd, model, z[G], lat_f[neV], dv_true, lat_state,
+                                            canon=(o_f[G], d_f[G], vpV[neV], posq) if lat_state.canon else None)
                 return vpV, dvV
 
             if ray is None:
@@ -2148,6 +2222,8 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
     stats["steps"] = n_steps
     if fs is not None:
         stats["moved"], stats["resplit"] = fs.moved, fs.resplit
+    if lat_state.canon and p_true is not None:
+        stats["canon_miss"] = lat_state.canon_miss                   # HB-221: should stay 0
 
 
 # ------------------------------------------------------------------------------------------------- entry points

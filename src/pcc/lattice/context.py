@@ -208,7 +208,7 @@ def build_context(b: dict, posq: float, prev: int = 4,
                   geo_surprise: bool = False, temporal_rows: tuple = (0,), temporal_scans: int = 1,
                   prev_dedup: bool = False, grid: int = 0, row_key: str = "nominal", temporal_both: int = 0,
                   az_feat: str = "decoded", grid_src: str = "decoded", grid_prev: str = "grid", head_offsets: float = 0.0,
-                  head_ground: bool = False, lat_edge: bool = False, units: dict | None = None,
+                  head_ground: bool = False, lat_edge: bool = False, lat_canon: bool = False, units: dict | None = None,
                   stagger: float = 0.0, laser_keep: int = 1, laser_flip: bool = False, h_off: float = 0.0,
                   hdr_table: str | None = None, temporal_motion: bool = False,
                   temporal_consistency: bool = False, temporal_fallback: bool = False) -> dict:
@@ -304,6 +304,8 @@ def build_context(b: dict, posq: float, prev: int = 4,
     az_feat (HB-174): "decoded" (default) or "smoothed" - the azimuth of the frame's own neighbours in the slot feature
     dphi and in the choice of U / UL of the base prediction. grid_src (HB-166b / HB-174): the grid's columns from the
     decoded (default) or the smoothed azimuths. Training / estimate only.
+    lat_canon (HB-221, 2026-12-23): the real codec renormalises the lateral classes over the canonical codes - codec
+    only, ignored here.
     lat_edge (HB-176, 2026-12-18): the real codec's lateral escape from the model's edge classes - codec only, ignored
     here (the model is trained on the clamped classes either way).
     hdr_table (HB-194, 2026-12-19): the real codec's compact header table (codec.HDR_TABLES) - codec only, ignored.

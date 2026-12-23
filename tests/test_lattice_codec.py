@@ -99,6 +99,44 @@ def test_roundtrip_crop_center_split(posq, run="EXP-0161"):
     assert vox.shape == vin.shape and (vox == vin).all()
 
 
+@pytest.mark.parametrize("posq", [64.0, 4.0])
+def test_roundtrip_crop_canon(posq, run="EXP-0255"):
+    """HB-221 (2026-12-23): renormalising the lateral classes over the canonical codes (lat_canon) decodes every return
+    to its voxel in order (plain) and the same voxel set (with the encoder's choices, now canonical only); every true
+    code is canonical under the mask, and the plain stream is not longer than without it."""
+    from pcc.lattice import codec
+    from pcc.lattice.data import LatticeFrames, collate
+    from pcc.lattice.model import OFF_MM
+    from train_lattice import load_config, make_model
+
+    ck = ROOT / "outputs/runs" / run / "ckpt_final.pt"
+    if not ck.exists():
+        pytest.skip("no checkpoint")
+    cfg = load_config(str(next((ROOT / "configs/lattice").glob(f"{run}_*.yaml"))))
+    model, kw = make_model(cfg["model"])
+    kw = dict(kw, lat_edge=True)
+    model.load_state_dict(torch.load(ck, map_location="cpu")["model"])
+    model.eval()
+    f = str(sorted((ROOT / "data/semantickitti/sequences/08/velodyne").glob("*.bin"))[400])
+    b = collate([LatticeFrames([f], h_off=float(kw.get("h_off", 0.0)))[0]])          # 0255: h_off (HB-192)
+    keep = (b["laser"] < 6) & (b["u"] < 300)
+    b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
+    kc = dict(kw, lat_canon=True)
+    s0, _ = codec.encode(model, kw, b, posq)
+    s1, st1 = codec.encode(model, kc, b, posq)
+    assert st1.get("canon_miss", -1) == 0
+    vox, _ = codec.decode(model, kc, s1)
+    vin = np.round((b["p"].numpy() * 1000.0 + OFF_MM) / posq).astype(np.int64)
+    assert vox.shape == vin.shape and (vox == vin).all()
+    assert len(s1) <= len(s0)
+    s2, st2 = codec.encode(model, kc, b, posq, free=True)
+    assert st2["resplit"] == 0
+    vox2, _ = codec.decode(model, kc, s2)
+    vu = np.unique(vin, axis=0)
+    vo = np.unique(vox2, axis=0)
+    assert vo.shape == vu.shape and (vo == vu).all()
+
+
 NUSC = ROOT / "data/nuscenes/samples/LIDAR_TOP"
 
 
