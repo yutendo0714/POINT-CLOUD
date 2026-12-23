@@ -131,7 +131,9 @@ EXP-0287 lattice configs/lattice/EXP-0287_lattice_dev_fast_intra_splitray.yaml
 EXP-0283 lattice configs/lattice/EXP-0283_lattice_dev_fast_intra_width1024.yaml
 # 2026-12-23 21h: HB-221 - the inter counterpart of EXP-0287 (0256 + split: ray); only if EXP-0287 is adopted -
 # remove this line otherwise (docs/experiments/EXP-0288_split_ray_dev_inter.md, criteria fixed before)
-EXP-0288 lattice configs/lattice/EXP-0288_lattice_dev_fast_inter_splitray.yaml
+# 2026-12-24 07h: removed - EXP-0287 (split ray) was not adopted (-0.007% vs 0255 with form C, 13/30), so its
+# inter counterpart does not run (as its doc fixed before)
+# EXP-0288 lattice configs/lattice/EXP-0288_lattice_dev_fast_inter_splitray.yaml
 EXP-0284 lattice configs/lattice/EXP-0284_lattice_dev_fast_inter_width1024.yaml
 # HB-154: the fast inter lattice on nuScenes (val), pair 0230
 EXP-0245 lattice configs/lattice/EXP-0245_lattice_nusc_fast_inter.yaml

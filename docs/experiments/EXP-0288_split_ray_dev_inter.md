@@ -5,7 +5,7 @@
 - wandb: EXP-0288（学習したら）
 - 設定: [configs/lattice/EXP-0288_lattice_dev_fast_inter_splitray.yaml](../../configs/lattice/EXP-0288_lattice_dev_fast_inter_splitray.yaml)（EXP-0256 ＋ `model.split: ray`。展開した設定の違いはこれだけ）
 - 出力: `outputs/runs/EXP-0288/`
-- 状態: 準備（2026-12-23 21 時、CPU の 3 歩 ＋ 評価 ＋ 保存は通った 21:16）。[EXP-0287](EXP-0287_split_ray_dev.md) を採ったときだけ走らせる（EXP-0287 の基準に書いたとおり）。キューでは 0283 の後に置き、0287 を採らなければ外す
+- 状態: **走らせない（2026-12-24 07 時）**。EXP-0287 を採らなかったため（事前に決めたとおり）。キューの行はコメントにした。準備: CPU の 3 歩 ＋ 評価 ＋ 保存は通った（2026-12-23 21:16）
 
 ## 目的・仮説
 - EXP-0287（フレーム内、0255 ＋ split: ray）のフレーム間の版。F4 の dev の形（0256、前のスキャンつき）でも、学習の目標を符号化器の正規の名前（形 C、`lat_canon: 2`）にそろえると実際のバイト数が下がるかを見る。
