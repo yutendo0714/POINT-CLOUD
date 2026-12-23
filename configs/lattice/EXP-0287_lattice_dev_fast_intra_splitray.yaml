@@ -1,0 +1,6 @@
+base: configs/lattice/EXP-0255_lattice_dev_fast_intra_msg_hoff.yaml
+exp_id: EXP-0287
+description: "HB-221 (2026-12-23): EXP-0255 (F2's tiled dev form: 8 sectors x 8 bands, messages, emitter offsets) trained with split: ray - a return whose voxel the predicted ray crosses is carried by that voxel's own segment with lateral 0, the others by the centre's projection (HB-145's split: center). The same names as the real codec's lat_canon 2 (ray first, renormalised over the canonical codes), which on 0255's weights already cut the real bytes against the current encoder (EXP-0286 form C). Same seed, data order and budget as 0255; compared on dev real bytes with lat_canon 2 (0255 vs 0287)."
+tags: [HB-221, HB-145, lattice, split, canonical-code, dev-protocol, tiles]
+model:
+  split: ray

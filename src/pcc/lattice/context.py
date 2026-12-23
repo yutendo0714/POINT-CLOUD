@@ -950,6 +950,18 @@ def build_context(b: dict, posq: float, prev: int = 4,
         t1, t2 = (vlo - o_f) / dd, (vlo + posq / 1000.0 - o_f) / dd
         tin_v = torch.minimum(t1, t2).max(1).values
         tout_v = torch.maximum(t1, t2).min(1).values
+        if split == "ray":
+            # HB-221 (2026-12-23, the codec's lat_canon 2): a voxel the ray crosses is carried by its own segment with
+            # lateral 0 (the others by the centre's projection, as "center"); the codec's on_ray / seg_of rule
+            vt_ = torch.round((p_t * 1000.0 + OFF_MM) / posq)
+            vlt = (vt_ * posq - posq / 2 - OFF_MM) / 1000.0
+            u1, u2 = (vlt - o_f) / dd, (vlt + posq / 1000.0 - o_f) / dd
+            tin_t = torch.minimum(u1, u2).max(1).values
+            tout_t = torch.maximum(u1, u2).min(1).values
+            onr = (tout_t - tin_t > 1e-9) & (tout_t > 0.02) & (tin_t < 200.0)
+            vp = torch.where(onr[:, None], vt_, vp)
+            tin_v = torch.where(onr, tin_t, tin_v)
+            tout_v = torch.where(onr, tout_t, tout_v)
         lo = torch.log(tin_v.clamp_min(1e-4))
         hi = torch.log(tout_v.clamp_min(2e-4))
         hi = torch.maximum(hi, lo + 1e-9)

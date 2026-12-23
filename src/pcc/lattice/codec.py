@@ -2072,7 +2072,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
             mid_true = vt_true = None
             if p_true is not None:
                 pt = torch.from_numpy(np.stack([p_true[k][i] for k, i in targets]))
-                if kw.get("split", "point") == "center":      # HB-145: the voxel centre's projection (as training)
+                if kw.get("split", "point") in ("center", "ray"):   # HB-145: the voxel centre's projection (as training)
                     s_f = (((torch.round((pt * 1000.0 + OFF_MM) / posq) * posq - OFF_MM) / 1000.0 - o_f) * d_f).sum(1)
                 else:
                     s_f = ((pt - o_f) * d_f).sum(1)
@@ -2080,7 +2080,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                 tin, tout = seg_of(vp_t[:, None], o_f, d_f, posq)
                 mid_true = 0.5 * (tin[:, 0] + tout[:, 0])
                 vt_true = torch.round((pt * 1000.0 + OFF_MM) / posq)
-                if lat_state.canon == 2:           # HB-221 ray first: the ray's own voxel is named (segment, 0)
+                if lat_state.canon == 2 or kw.get("split") == "ray":   # HB-221 ray first: (own segment, 0)
                     onr = on_ray(vt_true[:, None], o_f, d_f, posq)[:, 0]
                     if onr.any():
                         ti_, to_ = seg_of(vt_true[onr][:, None], o_f[onr], d_f[onr], posq)
