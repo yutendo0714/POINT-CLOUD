@@ -6,7 +6,7 @@
 - 設定: [configs/lattice/EXP-0287_lattice_dev_fast_intra_splitray.yaml](../../configs/lattice/EXP-0287_lattice_dev_fast_intra_splitray.yaml)（EXP-0255 ＋ `model.split: ray`。展開した設定の違いはこれだけ）
 - コード: `src/pcc/lattice/context.py`（split == "ray"）、テスト `tests/test_lattice_split_ray.py`
 - 出力: `outputs/runs/EXP-0287/`
-- 状態: 準備済み（CPU の 3 歩 ＋ 評価 ＋ 保存は通った、2026-12-23 19:54）。キューに入れるのは EXP-0286 の形 C の判定の後（C を採るときだけ）
+- 状態: **キューに入れた（2026-12-23 21:06、0247 の直後）**。EXP-0286 で形 C を採った（−0.85%）ため。評価は学習の後に `scripts/exp/jobs/EXP_0287_real.sh`（セッション pcc-ana-0287wait が待つ）で自動に。準備: CPU の 3 歩 ＋ 評価 ＋ 保存は通った（19:54）
 
 ## 目的・仮説
 - [EXP-0286](EXP-0286_canon_renorm_dev_real.md) の形 C（符号化器と復号器が「光線が通るボクセルはその区間と補正 0」を正規の名前にし、それ以外の名前の確率を捨てる）は、0255 の重み（中心の投影の名前で学習）のままで効く。
@@ -27,7 +27,9 @@
 
 ## 実行コマンド
 ```bash
-# キュー（EXP-0286 の C を採った後に）: EXP-0287 lattice configs/lattice/EXP-0287_lattice_dev_fast_intra_splitray.yaml
+# キュー: EXP-0287 lattice configs/lattice/EXP-0287_lattice_dev_fast_intra_splitray.yaml（0247 の直後）
+bash scripts/exp/jobs/EXP_0287_real.sh      # 学習の後、形 C の実際のバイト数（3 セッション）
+python scripts/analysis/exp0286_compare.py --dir outputs/runs/EXP-0287 --variant real_C --ref C --ref-dir outputs/runs/EXP-0286
 ```
 
 ## 結果

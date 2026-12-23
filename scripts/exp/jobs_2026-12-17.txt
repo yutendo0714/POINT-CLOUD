@@ -122,6 +122,10 @@ EXP-0273 lattice configs/lattice/EXP-0273_lattice_dev_fast_inter_fallback.yaml
 # 2026-12-19 1:30: HB-175 after the finals - on top of the adopted HB-176 edge mode the untrained offsets lose
 # (+0.08 / +0.24 / +0.30%), so the finals do not wait for it; the retrained test still runs
 EXP-0247 lattice configs/lattice/EXP-0247_lattice_dev_fast_intra_heads.yaml
+# 2026-12-23 21h: HB-221 - EXP-0286 adopted form C (the ray-first canonical names, no training: -0.85% real bytes
+# on 0255). EXP-0287 = 0255 + split: ray (the training targets with the same names); criteria fixed before in
+# docs/experiments/EXP-0287_split_ray_dev.md (real bytes with form C, 0287 vs 0255); CPU 3 steps ok (~3.7 h)
+EXP-0287 lattice configs/lattice/EXP-0287_lattice_dev_fast_intra_splitray.yaml
 # 2026-12-23 15h: HB-214's next step, approved by the user (EXP-0283-0284 doc, readings fixed before the runs): width
 # 1024 on F2's / F4's tiled dev forms 0255 / 0256, trunk activation checkpointing (~9-12 h each)
 EXP-0283 lattice configs/lattice/EXP-0283_lattice_dev_fast_intra_width1024.yaml

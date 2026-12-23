@@ -32,9 +32,11 @@ def main():
     ap.add_argument("--variant", default="B", help="B (lat_canon 1) or C (lat_canon 2, added 2026-12-23 19:45); "
                                                    "IC with --ref IA: the inter form 0256")
     ap.add_argument("--ref", default="A")
+    ap.add_argument("--ref-dir", default=None, help="the reference rows' directory (default --dir), e.g. EXP-0287 "
+                                                    "against EXP-0286's form C")
     a = ap.parse_args()
     d = ROOT / a.dir
-    A, B = rows(d, a.ref), rows(d, a.variant)
+    A, B = rows(ROOT / (a.ref_dir or a.dir), a.ref), rows(d, a.variant)
     keys = sorted(set(A) & set(B))
     if not keys:
         print("no common rows yet")
