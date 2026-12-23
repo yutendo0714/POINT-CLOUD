@@ -29,10 +29,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default="outputs/runs/EXP-0286")
     ap.add_argument("--out", default=None)
-    ap.add_argument("--variant", default="B", help="B (lat_canon 1) or C (lat_canon 2, added 2026-12-23 19:45)")
+    ap.add_argument("--variant", default="B", help="B (lat_canon 1) or C (lat_canon 2, added 2026-12-23 19:45); "
+                                                   "IC with --ref IA: the inter form 0256")
+    ap.add_argument("--ref", default="A")
     a = ap.parse_args()
     d = ROOT / a.dir
-    A, B = rows(d, "A"), rows(d, a.variant)
+    A, B = rows(d, a.ref), rows(d, a.variant)
     keys = sorted(set(A) & set(B))
     if not keys:
         print("no common rows yet")
