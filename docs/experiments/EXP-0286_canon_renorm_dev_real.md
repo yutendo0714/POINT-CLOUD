@@ -37,9 +37,16 @@
 - 同じフレーム・率での確かめ（上の 30 組に含まれる 1 組を、基準を決める前に見た）: 選び直しなしで 3.5429（そのまま比 −2.48%）、選び直しありで 3.5310（A 比 −1.26%、復号して可逆）。横の補正 0.297 → 0.100、距離 3.067 → 3.174。
 - **C の基準（B と同じ。C を 30 組で測る前に決めた）**: C / A の率ごとの比の幾何平均が −0.3% 以下、30 組の 8 割以上で C が少ない、復号した C のビット列がすべて可逆 → 採る。幾何平均が −0.1% より大きい → 採らない。その間 → ユーザーと決める。B の判定は B の基準のまま別に出す。
 
+## 追加: フレーム間の形（F4 の dev の形 0256、2026-12-23 20 時、結果の前に決めた）
+- 同じ A と C を 0256（タイルのフレーム間、前のスキャンは GT の姿勢）で、同じ 6 フレーム × 5 率。C は各率の最初のフレームを復号。往復のテスト（`test_roundtrip_inter_canon`、選び直しなし・あり）は通った。
+- 基準はフレーム内の C と同じ（幾何平均 −0.3% 以下・30 組の 8 割・可逆で採る、−0.1% より大きければ採らない）。フレーム内と別に判定し、フレーム間の構成（F3 / F4）に入れるかはこちらで決める。
+
 ## 実行コマンド
 ```bash
-bash scripts/exp/jobs/EXP_0286_canon_real.sh      # 3 つのセッション pcc-ana-canonreal{1,2,3}
+bash scripts/exp/jobs/EXP_0286_canon_real.sh      # A と B: 3 つのセッション pcc-ana-canonreal{1,2,3}
+bash scripts/exp/jobs/EXP_0286_canonC_real.sh     # C: pcc-ana-canonC{1,2,3}
+bash scripts/exp/jobs/EXP_0286_inter_real.sh      # フレーム間の A と C（0256）: pcc-ana-canonI{1,2,3}
+python scripts/analysis/exp0286_compare.py --variant B      # / --variant C
 ```
 
 ## 結果
