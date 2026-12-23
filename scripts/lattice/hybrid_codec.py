@@ -295,7 +295,7 @@ def main():
                     Ls = [int(Lmap[f][f"{q:g}_interior"])]
             side_state = None
             for L in Ls:
-                ckw = {k_: v for k_, v in kw.items() if k_ not in ("lat_edge", "lat_canon", "lat_canon_rng", "units", "hdr_table")}
+                ckw = {k_: v for k_, v in kw.items() if k_ not in ("lat_edge", "lat_canon", "lat_canon_rng", "lat_canon_tau", "units", "hdr_table")}
                 side_l = side_all
                 if isinstance(L, tuple):                  # HB-200: the per-sector split (rows with gaps)
                     Lsec = np.array(L[1])

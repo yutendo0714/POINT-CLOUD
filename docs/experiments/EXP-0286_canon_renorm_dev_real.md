@@ -45,6 +45,12 @@
 - 最後の nuScenes の構成（0243、フレーム間、`lat_edge`・`nusc_hdl32`・前の走査の返りのマスク）で、A と C を val の 8 キーフレーム（200 おき）× 5 率。val は nuScenes の dev（ADR-0016）。C は各率の最初のフレームを復号。
 - 基準は KITTI の C と同じ（幾何平均 −0.3% 以下・組の 8 割・可逆で採る、−0.1% より大きければ採らない）。nuScenes の表に入れるかはこちらで決める。
 
+## 追加: 形 D（光線の名前は、ボクセルを通る長さが 0.2 posQ 以上のときだけ、2026-12-24 07 時、C の判定の後に決めた）
+- **きっかけ**（[renamed_tradeoff_firstpass.py](../../scripts/analysis/renamed_tradeoff_firstpass.py)、0255、08/000000、モデルの費用で比べた、学習なし）: モード 2 が中心の投影の名前から光線の名前に変えた返り（posQ 4 / 16 / 64 で 7.3 / 5.8 / 6.0%）のうち、光線がボクセルの角をかすめるだけ（通る長さ < 0.1 posQ）の返りでは、中心の投影の名前の方が 1〜4 bit 安い（75〜97% の返りで）。通る長さ ≥ 0.3 posQ では光線の名前の方が安い。境目 0.2 posQ で、posQ 4 / 16 / 64 に 0.070 / 0.020 / 0.034 bpp 下がる見込み（3 率のどれでも最良か、ほぼ最良の境目）。
+- **形 D**: `lat_canon: 2` ＋ `lat_canon_tau: 0.2`。光線が通り、かつ通る長さが 0.2 posQ 以上のボクセルだけ（その区間, 0）を正規の名前にし、ほかは中心の投影の名前。復号側も `seg_of` で同じ長さを計算する。往復のテストは通った（フレーム内 posQ 64 / 4、フレーム間の選び直しあり）。
+- 境目 0.2 は 08/000000（下の 30 組に含まれる 6 フレームの 1 つ）だけで選んだ。
+- **D の基準（D を 30 組で測る前に決めた）**: D / C の率ごとの比（6 フレームの平均の bpp の比）の幾何平均が −0.3% 以下、30 組の 8 割以上で D が少ない、復号した D のビット列がすべて可逆 → 採る（C の代わりに D を使う。フレーム間と nuScenes は同じ形で確かめてから）。幾何平均が −0.1% より大きい → 採らない（C のまま）。その間 → ユーザーと決める。
+
 ## 実行コマンド
 ```bash
 bash scripts/exp/jobs/EXP_0286_canon_real.sh      # A と B: 3 つのセッション pcc-ana-canonreal{1,2,3}
@@ -52,6 +58,8 @@ bash scripts/exp/jobs/EXP_0286_canonC_real.sh     # C: pcc-ana-canonC{1,2,3}
 bash scripts/exp/jobs/EXP_0286_inter_real.sh      # フレーム間の A と C（0256）: pcc-ana-canonI{1,2,3}
 bash scripts/exp/jobs/EXP_0286_nusc_real.sh       # nuScenes の A と C（0243、val）: pcc-ana-canonN{1,2}
 python scripts/analysis/exp0286_compare.py --variant B      # / --variant C
+bash scripts/exp/jobs/EXP_0286_canonD_real.sh     # 形 D（0255）: pcc-ana-canonD{1,2,3}
+python scripts/analysis/exp0286_compare.py --ref C --variant D
 ```
 
 ## 結果
