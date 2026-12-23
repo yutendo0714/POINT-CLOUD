@@ -667,9 +667,12 @@ def _lm(mix, rows: torch.Tensor | None, a: torch.Tensor, b: torch.Tensor) -> tor
     return log_mass(lw, mu, sc, a.to(dev), b.to(dev)).cpu()
 
 
-def code_range(cd, mix, o_f, d_f, posq: float, mid_true: torch.Tensor | None) -> torch.Tensor:
+def code_range(cd, mix, o_f, d_f, posq: float, mid_true: torch.Tensor | None, rw: tuple | None = None) -> torch.Tensor:
     """The voxel along the ray for B points: mix = (log weights, means, scales) in log depth; mid_true (B,) the
-    true voxel's mid depth (encoder) or None (decoder). Returns the voxel (B, 3) float64."""
+    true voxel's mid depth (encoder) or None (decoder). Returns the voxel (B, 3) float64.
+    rw (HB-221, 2026-12-23): (model, z, lat_rest, M) - in the last stage, the M most likely segments of each point get
+    their mass times their canonical lateral mass Z (canon_logz; lat_rest = the lateral features after frac and
+    log depth: |d|, the previous return's correction and flag, the spread)."""
     B = o_f.shape[0]
     lo = torch.full((B,), S0, dtype=torch.float64)
     hi = torch.full((B,), S1, dtype=torch.float64)
@@ -722,6 +725,24 @@ def code_range(cd, mix, o_f, d_f, posq: float, mid_true: torch.Tensor | None) ->
     # the valid segments are contiguous (the removed ones have no length), so the CDF at a_[0] and the b_'s suffices
     lm = _lm_bnd(mix, None, torch.cat([a_[:, :1], b_], 1))
     lm = torch.where(valid, lm, torch.full_like(lm, -float("inf")))
+    if rw is not None and B > 0:
+        model_, z_, rest_, M_ = rw
+        M_ = min(int(M_), n_all)
+        top = torch.topk(lm, M_, dim=1).indices                                # (B, M) - ties by index, both sides
+        ta, tb = a_.gather(1, top), b_.gather(1, top)
+        tv = valid.gather(1, top)
+        tm = 0.5 * (ta + tb)
+        vpc = vox_at(tm, o_f, d_f, posq)                                       # (B, M, 3)
+        pos = o_f[:, None, :] + tm[..., None] * d_f[:, None, :]
+        frac = ((pos * 1000.0 + OFF_MM) / posq - vpc).clamp(-1, 1)
+        smid = tm.clamp_min(0.5)
+        lf = torch.cat([frac, rest_[:, None, :3].expand(B, M_, 3), (torch.log(smid) / 4.0)[..., None],
+                        rest_[:, None, 3:].expand(B, M_, rest_.shape[1] - 3)], 2).reshape(B * M_, -1)
+        lz = canon_logz(model_, z_[:, None, :].expand(B, M_, z_.shape[1]).reshape(B * M_, -1), lf,
+                        o_f[:, None, :].expand(B, M_, 3).reshape(-1, 3), d_f[:, None, :].expand(B, M_, 3).reshape(-1, 3),
+                        vpc.reshape(-1, 3), posq).reshape(B, M_)
+        lz = torch.where(tv, lz, torch.zeros_like(lz))
+        lm = lm.scatter_add(1, top, lz.to(lm.dtype))
     idx_true = None
     if mid_true is not None:
         inside = valid & (a_ <= mid_true[:, None]) & (mid_true[:, None] < b_)
@@ -825,6 +846,25 @@ def canon_mask(o: torch.Tensor, d: torch.Tensor, vp: torch.Tensor, posq: float) 
     s = ((cen - o[:, None, :]) * d[:, None, :]).sum(-1)                            # (B, 27)
     r = torch.round(((o[:, None, :] + s[..., None] * d[:, None, :]) * 1000.0 + OFF_MM) / posq)
     return (r == vp[:, None, :]).all(-1).reshape(-1, 3, 3, 3)
+
+
+def canon_logz(model, z: torch.Tensor, lat_f: torch.Tensor, o: torch.Tensor, d: torch.Tensor, vp: torch.Tensor,
+               posq: float) -> torch.Tensor:
+    """HB-221 range stage (2026-12-23): log of the lateral mass on canonical codes, Z = 1 - sum over the non-canonical
+    dv in {-1, 0, 1}^3 of p(dv | segment), for N candidate (row, segment) pairs given as their z, lateral features, ray
+    and ray voxel vp. Encoder and decoder evaluate the same candidates."""
+    N = z.shape[0]
+    hz = model.lat_trunk(torch.cat([z, lat_f.float()], 1))
+    nb = [6, 7, 8]
+    oh = lambda c: F.one_hot(torch.full((N,), c, dtype=torch.int64), 15).to(hz.dtype)   # noqa: E731
+    p0 = torch.exp(F.log_softmax(model.lat_heads[0](hz).double(), 1))[:, 6:9]          # (N, 3)
+    p1n = torch.stack([torch.exp(F.log_softmax(model.lat_heads[1](torch.cat([hz, oh(c0)], 1)).double(), 1))[:, 6:9]
+                       for c0 in nb], 1)                                                 # (N, 3, 3)
+    p2n = torch.stack([torch.stack([torch.exp(F.log_softmax(model.lat_heads[2](
+        torch.cat([hz, oh(c0), oh(c1)], 1)).double(), 1))[:, 6:9] for c1 in nb], 1) for c0 in nb], 1)  # (N, 3, 3, 3)
+    nc = (~canon_mask(o, d, vp, posq)).double()
+    w = (p0[:, :, None, None] * p1n[:, :, :, None] * p2n * nc).sum((1, 2, 3))
+    return torch.log((1.0 - w).clamp_min(1e-6))
 
 
 def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None, st_lat: LatState | None = None,
@@ -2056,7 +2096,13 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                 G = V[neV]
                 if len(neV):
                     mix_ne = tuple(x_[G.to(x_.device)] for x_ in mix)
-                    vpV[neV] = code_range(cd, mix_ne, o_f[G], d_f[G], posq, None if mid_true is None else mid_true[G])
+                    rw = None
+                    if lat_state.canon and int(kw.get("lat_canon_rng", 0)) > 0:      # HB-221's range stage
+                        dpr, okr = st.dprev_flat(tg[V.numpy()][neV.numpy()], ti[V.numpy()][neV.numpy()])
+                        rest = torch.cat([d_f[G].abs(), dpr, okr[:, None], spread[G][:, None]], 1)
+                        rw = (model, z[G], rest, int(kw["lat_canon_rng"]))
+                    vpV[neV] = code_range(cd, mix_ne, o_f[G], d_f[G], posq, None if mid_true is None else mid_true[G],
+                                          rw=rw)
                 eiV = escV.nonzero().flatten()
                 for ax in range(3):
                     if len(eiV):

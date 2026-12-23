@@ -82,7 +82,7 @@ def lattice_main(a):
     model.load_state_dict(torch.load(ROOT / "outputs/runs" / a.run / "ckpt_final.pt", map_location="cpu")["model"])
     model.eval()
     fb = load_fb_base(str(cfg["model"]["fb_base"]), "cpu") if cfg["model"].get("fb_base") else None
-    ckw = {k_: v for k_, v in kw.items() if k_ not in ("lat_edge", "lat_canon", "units", "hdr_table")}
+    ckw = {k_: v for k_, v in kw.items() if k_ not in ("lat_edge", "lat_canon", "lat_canon_rng", "units", "hdr_table")}
     choice = json.loads(CHOICE.read_text())
     files = frames(a)
     out = OUT / f"hyb2_lattice_{a.run}{a.tag}_s{a.shard}of{a.shards}.json"

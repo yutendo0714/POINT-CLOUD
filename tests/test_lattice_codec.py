@@ -99,8 +99,9 @@ def test_roundtrip_crop_center_split(posq, run="EXP-0161"):
     assert vox.shape == vin.shape and (vox == vin).all()
 
 
+@pytest.mark.parametrize("rng", [0, 2])
 @pytest.mark.parametrize("posq", [64.0, 4.0])
-def test_roundtrip_crop_canon(posq, run="EXP-0255"):
+def test_roundtrip_crop_canon(posq, rng, run="EXP-0255"):
     """HB-221 (2026-12-23): renormalising the lateral classes over the canonical codes (lat_canon) decodes every return
     to its voxel in order (plain) and the same voxel set (with the encoder's choices, now canonical only); every true
     code is canonical under the mask, and the plain stream is not longer than without it."""
@@ -121,7 +122,7 @@ def test_roundtrip_crop_canon(posq, run="EXP-0255"):
     b = collate([LatticeFrames([f], h_off=float(kw.get("h_off", 0.0)))[0]])          # 0255: h_off (HB-192)
     keep = (b["laser"] < 6) & (b["u"] < 300)
     b = {k: (v[keep] if torch.is_tensor(v) and v.shape[:1] == keep.shape else v) for k, v in b.items()}
-    kc = dict(kw, lat_canon=True)
+    kc = dict(kw, lat_canon=True, lat_canon_rng=rng)           # rng: the range stage's top segments (0: off)
     s0, _ = codec.encode(model, kw, b, posq)
     s1, st1 = codec.encode(model, kc, b, posq)
     assert st1.get("canon_miss", -1) == 0
