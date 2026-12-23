@@ -115,10 +115,17 @@ EXP-0269 lattice configs/lattice/EXP-0269_lattice_dev_32lasers_inter.yaml
 # laser_keep 1 (0238 + 12 temporal slots + prev_dedup); with 0238 / 0250 / 0269 a 2 x 2 in one line (EXP-0269-0274 doc)
 EXP-0274 lattice configs/lattice/EXP-0274_lattice_dev_64lasers_inter.yaml
 # 2026-12-22 HB-213: chain starts (no own-laser history) predicted from the previous scan in the tiled inter model, pair 0256
+# 2026-12-23 15h: HB-209's 2 x 2 (EXP-0269-0274 doc, fixed before the results) right after EXP-0274, on the GPU (-lat:
+# nothing from the queue next to it; my chain's fine-tune may run beside it, ~5 GB)
+ANA-HB209-2x2-lat cmd scripts/exp/jobs/ANA_hb209_2x2.sh
 EXP-0273 lattice configs/lattice/EXP-0273_lattice_dev_fast_inter_fallback.yaml
 # 2026-12-19 1:30: HB-175 after the finals - on top of the adopted HB-176 edge mode the untrained offsets lose
 # (+0.08 / +0.24 / +0.30%), so the finals do not wait for it; the retrained test still runs
 EXP-0247 lattice configs/lattice/EXP-0247_lattice_dev_fast_intra_heads.yaml
+# 2026-12-23 15h: HB-214's next step, approved by the user (EXP-0283-0284 doc, readings fixed before the runs): width
+# 1024 on F2's / F4's tiled dev forms 0255 / 0256, trunk activation checkpointing (~9-12 h each)
+EXP-0283 lattice configs/lattice/EXP-0283_lattice_dev_fast_intra_width1024.yaml
+EXP-0284 lattice configs/lattice/EXP-0284_lattice_dev_fast_inter_width1024.yaml
 # HB-154: the fast inter lattice on nuScenes (val), pair 0230
 EXP-0245 lattice configs/lattice/EXP-0245_lattice_nusc_fast_inter.yaml
 # 2026-12-22 16:45 HB-217 (EXP-0276-0279 doc): the cut types by intervention - 8 x 16 and 16 x 8 tiles, intra and inter,
