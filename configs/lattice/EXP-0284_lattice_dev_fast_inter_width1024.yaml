@@ -1,0 +1,8 @@
+base: configs/lattice/EXP-0256_lattice_dev_fast_inter_msg_hoff.yaml
+exp_id: EXP-0284
+description: "HB-214's next step (approved by the user on 2026-12-23 after EXP-0282). F4's dev form EXP-0256 (previous-scan slots, 8 azimuth sectors x 8 laser bands, messages, emitter offsets) with only the trunk MLP widened 512 -> 1024 (depth 4). Trunk activation checkpointing (the same computation) so that it fits 16 GB. Same seed, data order and budget as 0256; dev: trained on 00-07, 09, 10, evaluated on 08 every 10th scan. Readings fixed before the run in the EXP-0283-0284 doc."
+tags: [HB-214, lattice, capacity, tiles, temporal, inter, base-tuning-approved, dev-protocol]
+model:
+  width: 1024
+train:
+  checkpoint_trunk: true

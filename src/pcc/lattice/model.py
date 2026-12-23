@@ -23,6 +23,7 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils.checkpoint as tcheckpoint
 
 OFF_MM = 131072.0
 TWO_PI = 2.0 * math.pi
@@ -269,7 +270,12 @@ class LatticeRangeModel(nn.Module):
         """The range mixture: (z, logit with -inf for invalid anchors, mu, log_s clamped) - the components are the K free
         ones, then the anchors (slots, then the physical hypotheses)."""
         x = torch.cat([ctx["f_slot"].flatten(1), ctx["f_glob"], self.emb(ctx["laser"].clamp(0, self.emb.num_embeddings - 1))], 1)
-        z = self.mlp(x)
+        if self.training and getattr(self, "ckpt_trunk", False) and torch.is_grad_enabled():
+            # EXP-0283 / 0284 (2026-12-23): the trunk's activations are recomputed in the backward pass instead of
+            # stored (the same computation; ~7 GB less at width 1024 with 2 scans per step)
+            z = tcheckpoint.checkpoint(self.mlp, x, use_reentrant=False)
+        else:
+            z = self.mlp(x)
         h = self.head(z).double()
         K = self.K
         logit, dmu, log_s = h[:, :K], h[:, K:2 * K], h[:, 2 * K:]

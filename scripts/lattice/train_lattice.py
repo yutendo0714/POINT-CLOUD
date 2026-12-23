@@ -371,6 +371,9 @@ def main():
         model.load_state_dict(torch.load(src, map_location="cpu")["model"])
         print(f"[lattice] initialised from {src}", flush=True)
     model.to(device)
+    model.ckpt_trunk = bool(tcfg.get("checkpoint_trunk", False))   # EXP-0283 / 0284: recompute the trunk in backward
+    if model.ckpt_trunk:
+        print("[lattice] trunk activation checkpointing on (the same computation, less memory)", flush=True)
     fb = None
     if cfg["model"].get("fb_base"):
         fb = load_fb_base(str(cfg["model"]["fb_base"]), device)
