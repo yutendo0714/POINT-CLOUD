@@ -12,7 +12,14 @@ Groups (diagnostic - the class and the kind use the true values, they are not de
          < 1% / < 10% / more), head (no previous return of the laser in the frame)
   dist   range < 10 / 10-20 / 20-40 / >= 40 m
   laser  the laser's row 0-15 (top) / 16-31 / 32-47 / 48-63 (bottom)
-  hard   the reference's bits of the point, in deciles of the reference (per posQ)
+  hard   the reference's bits of the point, in deciles of the reference (per posQ). Selecting on the reference's
+         own bits favours the new model in the top deciles (regression to the mean) - hard_sym below does not
+  hard_sym  deciles of the mean of the two models' bits (symmetric)
+Decodable groups (2026-12-23 14h, the reading's question 'can a decoder tell these points apart'; per posQ, from
+the reference's context, used for both runs):
+  msg0   the argmax of the message (HB-181) of the laser's previous return: which edge kind explained it
+  agree  min |log-depth difference| between the laser's previous return and the returns of the row above
+  chain  median |second difference| of the log depths along the laser's previous returns (roughness)
 
   python scripts/analysis/pair_point_bits.py dump --run EXP-0254 --device cpu --out outputs/runs/ANA-HB214/pp_0254.npz
   python scripts/analysis/pair_point_bits.py compare outputs/runs/ANA-HB214/pp_0254.npz outputs/runs/ANA-HB214/pp_0282.npz \
@@ -47,6 +54,39 @@ GROUPS = {
 KINDS = ["smooth", "slope", "step", "head"]
 DISTS = ["< 10 m", "10-20 m", "20-40 m", ">= 40 m"]
 LASERS = ["0-15 (top)", "16-31", "32-47", "48-63 (bottom)"]
+MSGS = ["free", "same laser", "row above 1", "row above 2", "row above 3", "previous scan", "hypotheses",
+        "no message (no previous)", "model has no messages"]
+AGREES = ["< 0.5%", "0.5-2%", "2-10%", ">= 10%", "no pair"]
+CHAINS = ["< 0.002", "0.002-0.01", "0.01-0.05", ">= 0.05", "short chain"]
+PER_Q = {"msg0": MSGS, "agree": AGREES, "chain": CHAINS}
+
+
+def decodable_groups(ctx: dict, model) -> dict:
+    """Per point: msg0 / agree / chain codes (see the module doc) from a context with messages."""
+    kinds = np.array(ctx["slot_kind"])
+    ok = ctx["ok"].cpu().numpy()
+    ls = ctx["ls_nb"].double().cpu().numpy()
+    N = ok.shape[0]
+    same_i, above_i = np.where(kinds == 0)[0], np.where(kinds == 1)[0]
+    j0 = int(same_i[0])
+    if getattr(model, "messages", False):
+        m0 = ctx["f_slot"][:, j0, -7:].float().cpu().numpy()
+        msg0 = np.where(ok[:, j0] & (m0.sum(1) > 0), m0.argmax(1), 7)
+    else:
+        msg0 = np.full(N, 8)
+    d = np.abs(ls[:, above_i] - ls[:, [j0]])
+    d[~(ok[:, above_i] & ok[:, [j0]])] = np.inf
+    dmin = d.min(1) if len(above_i) else np.full(N, np.inf)
+    agree = np.where(np.isinf(dmin), 4, np.digitize(np.where(np.isinf(dmin), 0, dmin), [0.005, 0.02, 0.1]))
+    L, O = ls[:, same_i], ok[:, same_i]
+    sd = np.abs(L[:, :-2] - 2 * L[:, 1:-1] + L[:, 2:])
+    okd = O[:, :-2] & O[:, 1:-1] & O[:, 2:]
+    cnt = okd.sum(1)
+    sd = np.where(okd, sd, np.inf)
+    srt = np.sort(sd, 1)
+    med = srt[np.arange(N), np.maximum(cnt - 1, 0) // 2]          # lower median of the valid ones
+    chain = np.where(cnt == 0, 4, np.digitize(np.where(cnt == 0, 0, med), [0.002, 0.01, 0.05]))
+    return {"msg0": msg0.astype(np.uint8), "agree": agree.astype(np.uint8), "chain": chain.astype(np.uint8)}
 
 
 def dump(a):
@@ -67,6 +107,7 @@ def dump(a):
     for g, ids in enumerate(GROUPS.values()):
         lut[ids] = g
     bits = {f"{q:g}": [] for q in a.posq}
+    dec = {f"{k}_q{q:g}": [] for q in a.posq for k in PER_Q}
     sem, kind, dist, laser_g, frame = [], [], [], [], []
     with torch.no_grad():
         for i in range(len(ds)):
@@ -89,9 +130,12 @@ def dump(a):
             frame.append(np.full(len(p), i, np.uint16))
             bd = {k_: v.to(a.device) for k_, v in b.items()}
             for q in a.posq:
-                model(with_messages(with_feedback(build_context(bd, q, **kw), fb, bd, q, kw), model))
+                ctx = with_messages(with_feedback(build_context(bd, q, **kw), fb, bd, q, kw), model)
+                model(ctx)
                 rng, lat = (x.float().cpu().numpy() for x in model.last_parts)
                 bits[f"{q:g}"].append((rng + lat).astype(np.float32))
+                for k_, v_ in decodable_groups(ctx, model).items():
+                    dec[f"{k_}_q{q:g}"].append(v_)
             print(i, f.parent.parent.name, f.stem, len(p),
                   " ".join(f"q{q}:{bits[q][-1].mean():.3f}" for q in bits), flush=True)
     out = ROOT / a.out
@@ -99,7 +143,8 @@ def dump(a):
     np.savez_compressed(out, run=a.run, files=np.array(files), posq=np.array(list(bits)),
                         sem=np.concatenate(sem), kind=np.concatenate(kind), dist=np.concatenate(dist),
                         laser=np.concatenate(laser_g), frame=np.concatenate(frame),
-                        **{f"bits_q{q}": np.concatenate(v) for q, v in bits.items()})
+                        **{f"bits_q{q}": np.concatenate(v) for q, v in bits.items()},
+                        **{k: np.concatenate(v) for k, v in dec.items()})
     print("wrote", out)
 
 
@@ -122,11 +167,18 @@ def compare(a):
              "frames_lower": float((per_frame < 0).mean()), "points_lower": float((d < 0).mean()), "groups": {}}
         print(f"\nposQ {q}: {x.mean():.4f} -> {y.mean():.4f} bits/pt ({dtot / tot:+.2%}); frames lower "
               f"{r['frames_lower']:.0%}, points lower {r['points_lower']:.0%}")
-        dec = np.quantile(x, np.linspace(0.1, 0.9, 9))
-        hard = np.digitize(x, dec)
-        groups = dict(names, hard=[f"d{k + 1}" for k in range(10)])
+        hard = np.digitize(x, np.quantile(x, np.linspace(0.1, 0.9, 9)))
+        mid = 0.5 * (x + y)
+        hard_sym = np.digitize(mid, np.quantile(mid, np.linspace(0.1, 0.9, 9)))
+        dl = [f"d{k + 1}" for k in range(10)]
+        groups = dict(names, hard=dl, hard_sym=dl)
+        extra = {"hard": hard, "hard_sym": hard_sym}
+        for k_, labels_ in PER_Q.items():
+            if f"{k_}_q{q}" in A.files:
+                groups[k_] = labels_
+                extra[k_] = A[f"{k_}_q{q}"]
         for gname, labels in groups.items():
-            g = hard if gname == "hard" else A[gname]
+            g = extra[gname] if gname in extra else A[gname]
             rows = []
             print(f"  {gname:6s} {'':26s} {'points':>7s} {'bits':>7s} {'ref':>6s} {'new':>6s} {'change':>7s} "
                   f"{'of the change':>13s} {'ratio':>6s}")
