@@ -726,7 +726,8 @@ def code_range(cd, mix, o_f, d_f, posq: float, mid_true: torch.Tensor | None, rw
     lm = _lm_bnd(mix, None, torch.cat([a_[:, :1], b_], 1))
     lm = torch.where(valid, lm, torch.full_like(lm, -float("inf")))
     if rw is not None and B > 0:
-        model_, z_, rest_, M_ = rw
+        model_, z_, rest_, M_ = rw[:4]
+        mode_ = rw[4] if len(rw) > 4 else 1
         M_ = min(int(M_), n_all)
         top = torch.topk(lm, M_, dim=1).indices                                # (B, M) - ties by index, both sides
         ta, tb = a_.gather(1, top), b_.gather(1, top)
@@ -740,7 +741,7 @@ def code_range(cd, mix, o_f, d_f, posq: float, mid_true: torch.Tensor | None, rw
                         rest_[:, None, 3:].expand(B, M_, rest_.shape[1] - 3)], 2).reshape(B * M_, -1)
         lz = canon_logz(model_, z_[:, None, :].expand(B, M_, z_.shape[1]).reshape(B * M_, -1), lf,
                         o_f[:, None, :].expand(B, M_, 3).reshape(-1, 3), d_f[:, None, :].expand(B, M_, 3).reshape(-1, 3),
-                        vpc.reshape(-1, 3), posq).reshape(B, M_)
+                        vpc.reshape(-1, 3), posq, mode_).reshape(B, M_)
         lz = torch.where(tv, lz, torch.zeros_like(lz))
         lm = lm.scatter_add(1, top, lz.to(lm.dtype))
     idx_true = None
@@ -802,7 +803,7 @@ class LatState:
     def __init__(self, edge: bool = False, canon: bool = False):
         self.esc = np.array([[1, 64]] * 3, dtype=np.int64)        # per axis [escapes, symbols] (prior ~1.6%)
         # HB-221 (2026-12-23): renormalise the lateral classes over the canonical codes (see code_lateral); needs edge
-        self.canon = bool(canon)
+        self.canon = int(canon)          # 1: the centre's projection (HB-145); 2: the ray's own voxel first (dv = 0)
         assert not self.canon or edge, "lat_canon needs lat_edge"
         self.canon_miss = 0                                        # encoder: true codes the mask calls non-canonical
         self.mag = np.ones((3, 16), dtype=np.int64)                # per axis, min(|v| - 8, 15)
@@ -833,11 +834,21 @@ class LatState:
             self.esc[a] = np.maximum(self.esc[a] // 2, 1)
 
 
-def canon_mask(o: torch.Tensor, d: torch.Tensor, vp: torch.Tensor, posq: float) -> torch.Tensor:
+RAY_EPS = 1e-9          # HB-221 mode 2: the ray crosses a voxel when its segment there is longer than this (m)
+
+
+def on_ray(v: torch.Tensor, o: torch.Tensor, d: torch.Tensor, posq: float) -> torch.Tensor:
+    """(B, J) bool: does the ray (o, d) cross voxel v (B, J, 3) inside the coded depth range [S0, S1)?"""
+    tin, tout = seg_of(v, o, d, posq)
+    return (tout - tin > RAY_EPS) & (tout > S0) & (tin < S1)
+
+
+def canon_mask(o: torch.Tensor, d: torch.Tensor, vp: torch.Tensor, posq: float, mode: int = 1) -> torch.Tensor:
     """HB-221 (2026-12-23): (B, 3, 3, 3) bool - is (ray voxel vp, lateral dv) for dv in {-1, 0, 1}^3 (axis order x, y, z
-    = the lateral axes) the canonical code of its voxel v = vp + dv? Canonical (HB-145, split: center, as
-    build_context): the ray voxel at the projection of v's centre on the ray. Encoder and decoder compute it from the
-    decoded ray voxel, so it decodes."""
+    = the lateral axes) the canonical code of its voxel v = vp + dv? Mode 1 (HB-145, split: center, as build_context):
+    the ray voxel at the projection of v's centre on the ray. Mode 2 (ray first): a voxel the ray crosses is named by
+    its own segment with dv = 0; the others by the centre's projection. Encoder and decoder compute it from the decoded
+    ray voxel, so it decodes."""
     ks = torch.tensor([-1.0, 0.0, 1.0], dtype=torch.float64)
     dv = torch.stack(torch.meshgrid(ks, ks, ks, indexing="ij"), -1).reshape(27, 3)
     o, d, vp = o.double(), d.double(), vp.double()
@@ -845,11 +856,15 @@ def canon_mask(o: torch.Tensor, d: torch.Tensor, vp: torch.Tensor, posq: float) 
     cen = (v * posq - OFF_MM) / 1000.0
     s = ((cen - o[:, None, :]) * d[:, None, :]).sum(-1)                            # (B, 27)
     r = torch.round(((o[:, None, :] + s[..., None] * d[:, None, :]) * 1000.0 + OFF_MM) / posq)
-    return (r == vp[:, None, :]).all(-1).reshape(-1, 3, 3, 3)
+    ok = (r == vp[:, None, :]).all(-1)
+    if mode == 2:
+        zero = (dv == 0).all(1)[None].expand_as(ok)
+        ok = torch.where(zero, torch.ones_like(ok), ok & ~on_ray(v, o, d, posq))
+    return ok.reshape(-1, 3, 3, 3)
 
 
 def canon_logz(model, z: torch.Tensor, lat_f: torch.Tensor, o: torch.Tensor, d: torch.Tensor, vp: torch.Tensor,
-               posq: float) -> torch.Tensor:
+               posq: float, mode: int = 1) -> torch.Tensor:
     """HB-221 range stage (2026-12-23): log of the lateral mass on canonical codes, Z = 1 - sum over the non-canonical
     dv in {-1, 0, 1}^3 of p(dv | segment), for N candidate (row, segment) pairs given as their z, lateral features, ray
     and ray voxel vp. Encoder and decoder evaluate the same candidates."""
@@ -862,7 +877,7 @@ def canon_logz(model, z: torch.Tensor, lat_f: torch.Tensor, o: torch.Tensor, d: 
                        for c0 in nb], 1)                                                 # (N, 3, 3)
     p2n = torch.stack([torch.stack([torch.exp(F.log_softmax(model.lat_heads[2](
         torch.cat([hz, oh(c0), oh(c1)], 1)).double(), 1))[:, 6:9] for c1 in nb], 1) for c0 in nb], 1)  # (N, 3, 3, 3)
-    nc = (~canon_mask(o, d, vp, posq)).double()
+    nc = (~canon_mask(o, d, vp, posq, mode)).double()
     w = (p0[:, :, None, None] * p1n[:, :, :, None] * p2n * nc).sum((1, 2, 3))
     return torch.log((1.0 - w).clamp_min(1e-6))
 
@@ -879,7 +894,7 @@ def code_lateral(cd, model, z, lat_f, dvox_true: torch.Tensor | None, st_lat: La
     if canon is not None and st_lat is not None and st_lat.canon and B > 0:
         # HB-221: q(c0, c1, c2) = p(c0, c1, c2) x [the code is canonical] for the 27 codes with |dv| <= 1 (the rest
         # unchanged), coded axis by axis with its marginals: the heads of axes 1 / 2 for the 3 / 9 prefixes in -1..1
-        cm = canon_mask(*canon)                                                    # (B, 3, 3, 3)
+        cm = canon_mask(*canon, mode=st_lat.canon)                                 # (B, 3, 3, 3)
         nb = [6, 7, 8]
         oh = lambda c: F.one_hot(torch.full((B,), c, dtype=torch.int64), 15).to(hz.dtype)   # noqa: E731
         p1n = torch.stack([torch.exp(F.log_softmax(model.lat_heads[1](torch.cat([hz, oh(c0)], 1)).double(), 1))
@@ -1772,10 +1787,11 @@ def choose_symbols(model, fs: FreeState, mix, z, o_f, d_f, lat_base, s_f, vt_tru
         # candidate whose own (segment, 0) is canonical (the ray voxel at its centre's projection is itself)
         is_true = (r == vp_t[ne][:, None, :]).all(2)
         cost_keep = torch.where(is_true, cost_keep, inf)
-        cen = (r * posq - OFF_MM) / 1000.0
-        sp = ((cen - of[:, None, :]) * df[:, None, :]).sum(-1)
-        rr = torch.round(((of[:, None, :] + sp[..., None] * df[:, None, :]) * 1000.0 + OFF_MM) / posq)
-        cost_move = torch.where((rr == r).all(-1), cost_move, inf)
+        if lat_state.canon == 1:              # mode 2: every (segment, 0) is canonical (the ray's own voxel)
+            cen = (r * posq - OFF_MM) / 1000.0
+            sp = ((cen - of[:, None, :]) * df[:, None, :]).sum(-1)
+            rr = torch.round(((of[:, None, :] + sp[..., None] * df[:, None, :]) * 1000.0 + OFF_MM) / posq)
+            cost_move = torch.where((rr == r).all(-1), cost_move, inf)
     vt_key = FreeState.pack(vt.to(torch.int64).numpy())
     # the decisions on NumPy (2026-12-18; the same choices as the loop over torch rows before)
     ar = np.arange(B)
@@ -1992,7 +2008,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
     rows = [o for o, _ in kw["rows_above"]]
     hist = 72 if (kw.get("hyp") or kw.get("selfsim")) else HIST
     lat_state = LatState(edge=bool(kw.get("lat_edge")),         # HB-176: the escape from the model's edge classes
-                         canon=bool(kw.get("lat_canon")))        # HB-221: renormalise over the canonical codes
+                         canon=int(kw.get("lat_canon") or 0))    # HB-221: renormalise over the canonical codes
     ray_state = RayState()
     fs = FreeState(p_true, st.posq) if (free and p_true is not None) else None
     posq = st.posq
@@ -2064,6 +2080,15 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                 tin, tout = seg_of(vp_t[:, None], o_f, d_f, posq)
                 mid_true = 0.5 * (tin[:, 0] + tout[:, 0])
                 vt_true = torch.round((pt * 1000.0 + OFF_MM) / posq)
+                if lat_state.canon == 2:           # HB-221 ray first: the ray's own voxel is named (segment, 0)
+                    onr = on_ray(vt_true[:, None], o_f, d_f, posq)[:, 0]
+                    if onr.any():
+                        ti_, to_ = seg_of(vt_true[onr][:, None], o_f[onr], d_f[onr], posq)
+                        vp_t[onr] = vt_true[onr]
+                        tin[onr], tout[onr] = ti_, to_
+                        mid_true[onr] = 0.5 * (ti_[:, 0] + to_[:, 0])
+                        s_f = s_f.clone()
+                        s_f[onr] = mid_true[onr]
             # escape (2026-12-09): a point the predicted ray cannot reach (behind its apex or beyond S1 - 4 of 2.8 M
             # test points, a frame whose laser split merged two lasers - or a degenerate segment) is sent as its raw
             # voxel; the flag costs ~3.5e-4 bit for the others (16-symbol CDF floor)
@@ -2100,7 +2125,7 @@ def code_geometry(cd, model, kw: dict, st: FrameState, p_true: list[np.ndarray] 
                     if lat_state.canon and int(kw.get("lat_canon_rng", 0)) > 0:      # HB-221's range stage
                         dpr, okr = st.dprev_flat(tg[V.numpy()][neV.numpy()], ti[V.numpy()][neV.numpy()])
                         rest = torch.cat([d_f[G].abs(), dpr, okr[:, None], spread[G][:, None]], 1)
-                        rw = (model, z[G], rest, int(kw["lat_canon_rng"]))
+                        rw = (model, z[G], rest, int(kw["lat_canon_rng"]), lat_state.canon)
                     vpV[neV] = code_range(cd, mix_ne, o_f[G], d_f[G], posq, None if mid_true is None else mid_true[G],
                                           rw=rw)
                 eiV = escV.nonzero().flatten()
